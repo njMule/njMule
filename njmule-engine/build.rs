@@ -5,10 +5,8 @@
 //! the release this engine belongs to; on Windows it also becomes the executable's version information.
 
 use std::fs;
-use std::path::Path;
 
-const RESOURCES: &str = "../packaging/windows/njmule.rc";
-const ICONS: &str = "../branding/generated";
+const ICON: &str = "../branding/generated/njmule.ico";
 
 fn main() -> Result<(), String> {
     let file = "../VERSION";
@@ -26,6 +24,8 @@ fn main() -> Result<(), String> {
     println!("cargo::rustc-env=NJMULE_VERSION={version}");
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         windows_resources(&version)?;
+        // The Visual C++ runtime goes into the executable: Windows has the Universal CRT, not always vcruntime140.dll.
+        static_vcruntime::metabuild();
     }
     Ok(())
 }
@@ -34,21 +34,28 @@ fn main() -> Result<(), String> {
 /// a newer versioned one: an upgrade to an executable without version information skips it, then removing the
 /// previous version deletes the old one.
 fn windows_resources(version: &str) -> Result<(), String> {
-    println!("cargo::rerun-if-changed={RESOURCES}");
-    println!("cargo::rerun-if-changed={ICONS}/njmule.ico");
-    let out = std::env::var("OUT_DIR").map_err(|e| format!("OUT_DIR: {e}"))?;
-    let text = fs::read_to_string(RESOURCES).map_err(|e| format!("{RESOURCES}: {e}"))?;
-    let rendered = Path::new(&out).join("njmule.rc");
-    fs::write(&rendered, text.replace("${project.version}", version))
-        .map_err(|e| format!("{}: {e}", rendered.display()))?;
-    let icons = dunce::canonicalize(ICONS).map_err(|e| format!("{ICONS}: {e}"))?;
+    println!("cargo::rerun-if-changed={ICON}");
+    let icon = dunce::canonicalize(ICON).map_err(|e| format!("{ICON}: {e}"))?;
     // The numbers of 1.2.3-beta.1 are 1, 2 and 3: a file version has no pre-release part.
     let mut numbers = version.split(['-', '+']).next().unwrap_or_default().split('.');
-    let macros = ["NJ_MAJOR", "NJ_MINOR", "NJ_PATCH"].map(|name| {
+    let numeric = [48, 32, 16].iter().fold(0u64, |packed, shift| {
         let number: u16 = numbers.next().and_then(|n| n.parse().ok()).unwrap_or(0);
-        format!("{name}={number}")
+        packed | (u64::from(number) << shift)
     });
-    embed_resource::compile_for(&rendered, ["njmule"], embed_resource::ParamsMacrosAndIncludeDirs(macros, [icons]))
-        .manifest_required()
+    let copyright = "Copyright (C) 2026 Salvatore Coppola and the njMule contributors. GPL-3.0-or-later.";
+    winresource::WindowsResource::new()
+        .set_language(0x0409)
+        .set_icon(&icon.to_string_lossy())
+        .set_version_info(winresource::VersionInfo::FILEVERSION, numeric)
+        .set_version_info(winresource::VersionInfo::PRODUCTVERSION, numeric)
+        .set("FileVersion", version)
+        .set("ProductVersion", version)
+        .set("ProductName", "njMule")
+        .set("FileDescription", "njMule")
+        .set("CompanyName", "njMule")
+        .set("InternalName", "njmule")
+        .set("OriginalFilename", "njmule.exe")
+        .set("LegalCopyright", copyright)
+        .compile_for("njmule")
         .map_err(|e| format!("cannot embed the Windows resources: {e}"))
 }

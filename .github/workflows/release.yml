@@ -129,6 +129,10 @@ jobs:
                       $info = $exe.VersionInfo
                       $found = "{0}.{1}.{2}" -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
                       if ($found -ne $env:NUMERIC) { throw "$($exe.Name) has file version '$found', not $env:NUMERIC" }
+                      # Windows has the Universal CRT, not always the Visual C++ runtime: it is linked in.
+                      if ([Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($exe.FullName)) -match '(?i)vcruntime140\w*\.dll') {
+                          throw "$($exe.Name) needs $($Matches[0])"
+                      }
                   }
             - name: Smoke test
               shell: pwsh

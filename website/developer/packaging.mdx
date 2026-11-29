@@ -60,9 +60,10 @@ What the installer does:
   and runs the engine's commands without a console window.
 - Every executable carries a file version (the numbers of `VERSION`): Windows Installer replaces an
   installed file that has one only with a newer versioned file, so an upgrade to an unversioned
-  program would leave it out and then remove the old one. `njmule-engine/build.rs` links
-  `packaging/windows/njmule.rc` into `njmule.exe`, Tauri versions `njmule-gui.exe`, and
-  `cargo xtask native-service` compiles `njmule-service.rc`; the release workflow checks all three.
+  program would leave it out and then remove the old one. `njmule-engine/build.rs` gives
+  `njmule.exe` its icon and version information (`winresource`), Tauri versions `njmule-gui.exe`,
+  and `cargo xtask native-service` compiles `packaging/windows/njmule-service.rc`; the release
+  workflow checks all three.
 
 To build it, build the engine, desktop window, service host and `THIRD-PARTY.txt`, then run WiX
 from the root of the repository:
