@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-11-29
+
 ### Fixed
 
 - On Windows, updating the installed njMule from 0.4.0 to 0.5.0 removed `njmule.exe`, so njMule
