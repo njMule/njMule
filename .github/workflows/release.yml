@@ -123,6 +123,13 @@ jobs:
                   New-Item -ItemType Directory -Force stage\bin | Out-Null
                   Copy-Item njmule-engine/target/release/njmule.exe, njmule-desktop/src-tauri/target/release/njmule-gui.exe, build/windows/njmule-service.exe stage\bin
                   stage\bin\njmule.exe --version
+                  # Windows Installer keeps an installed program that has a version over a new one without: an
+                  # upgrade would skip it, then delete the old one with the previous version.
+                  foreach ($exe in Get-ChildItem stage\bin\*.exe) {
+                      $info = $exe.VersionInfo
+                      $found = "{0}.{1}.{2}" -f $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart
+                      if ($found -ne $env:NUMERIC) { throw "$($exe.Name) has file version '$found', not $env:NUMERIC" }
+                  }
             - name: Smoke test
               shell: pwsh
               run: ./.github/scripts/desktop-smoke-test.ps1 stage\bin

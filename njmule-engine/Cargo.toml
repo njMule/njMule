@@ -93,6 +93,10 @@ yaml-rust2 = { version = "0.13.0", default-features = false }
 zeroize = "1.9.1"
 rpassword = "7.5.5"
 
+[build-dependencies]
+dunce = "1.0.5"
+embed-resource = "3.0.12"
+
 [dev-dependencies]
 blake2 = "0.11.0"
 hex = "0.4"

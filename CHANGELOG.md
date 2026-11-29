@@ -10,6 +10,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- On Windows, updating the installed njMule from 0.4.0 to 0.5.0 removed `njmule.exe`, so njMule
+  could not start afterwards. The program now carries its version again, and the next update
+  installs it. Copies already updated to 0.5.0 cannot update themselves: install the new version
+  by hand.
+
 ## [0.5.0] - 2026-11-26
 
 ### Changed
