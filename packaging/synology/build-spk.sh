@@ -38,8 +38,7 @@ for size in 16 24 32 48 64 72 256; do
     install -m 644 "$root/branding/generated/njmule-$size.png" "$pkg/app/images/njmule-$size.png"
 done
 # The executable holds musl linked statically: its license and the Rust crate notices go with it.
-install -m 644 "$root/LICENSE" "$root/NOTICE" "$here/licenses/musl-COPYRIGHT" \
-    "$here/licenses/zlib-LICENSE" "$pkg/doc/"
+install -m 644 "$root/LICENSE" "$root/NOTICE" "$here/licenses/musl-COPYRIGHT" "$pkg/doc/"
 if [[ -f "$root/THIRD-PARTY.txt" ]]; then
     install -m 644 "$root/THIRD-PARTY.txt" "$pkg/doc/"
 fi

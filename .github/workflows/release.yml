@@ -243,7 +243,7 @@ jobs:
             - name: Install the web view and nfpm
               run: |
                   sudo apt-get update -qq
-                  sudo apt-get install -y -qq --no-install-recommends build-essential zlib1g-dev \
+                  sudo apt-get install -y -qq --no-install-recommends build-essential \
                       libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libayatana-appindicator3-dev libxdo-dev \
                       xvfb fonts-dejavu-core
                   curl --proto =https --tlsv1.2 -sSfL --retry 5 --retry-delay 15 --retry-all-errors \
@@ -358,8 +358,8 @@ jobs:
                   name="njmule-${VERSION}-linux-x64-static"
                   mkdir -p "archive/${name}"
                   install -m 755 "$exe" "archive/${name}/njmule"
-                  cp LICENSE NOTICE THIRD-PARTY.txt README.md CHANGELOG.md packaging/synology/licenses/musl-COPYRIGHT \
-                      packaging/synology/licenses/zlib-LICENSE "archive/${name}/"
+                  cp LICENSE NOTICE THIRD-PARTY.txt README.md CHANGELOG.md \
+                      packaging/synology/licenses/musl-COPYRIGHT "archive/${name}/"
                   printf 'kind=static-tar\n' > "archive/${name}/install.properties"
                   tar -C archive -cJf "dist/${name}.tar.xz" "${name}"
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
