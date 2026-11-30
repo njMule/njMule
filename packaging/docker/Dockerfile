@@ -13,7 +13,7 @@
 # the build context "binary", a directory with amd64/njmule (static) and arm64/njmule, and builds
 # both platforms of the image from them.
 
-FROM node:26.13.0-slim@sha256:5adad64f9a1fca2d51972caa65983634c8a774eb300d72b20f7f2a0f60368072 AS ui
+FROM node:26.13.1-slim@sha256:abe7e5a82b61a8ef67b315b85497c9e65173387ccf2f4a029248184b8e020be5 AS ui
 WORKDIR /src
 COPY njmule-engine/assets/openapi.yaml njmule-engine/assets/openapi.yaml
 COPY njmule-ui/ njmule-ui/
