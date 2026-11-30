@@ -20,7 +20,7 @@ COPY njmule-ui/ njmule-ui/
 WORKDIR /src/njmule-ui
 RUN npm ci && npm run build && npm run translations && npm run flags && npm run compress
 
-FROM rust:1.99.1@sha256:8a4e90c7946b74626488b1446f712c0fe0ed1a596cbd3d871684bc9c5433ae07 AS build
+FROM rust:1.100.0@sha256:e84068000361bf3d4a5ba2b7647f62893528b1eb9f847d7a23b493f5ce8ea254 AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY . .
