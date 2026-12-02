@@ -41,6 +41,12 @@ A quiet uninstall (`msiexec /x … /quiet`) asks nothing and keeps the profile. 
 installation for every user also removes the [Windows service](./server/windows-service.mdx); the
 service's own profile in `%ProgramData%\njMule`, with its downloads, stays.
 
+**Installed with Scoop:**
+
+1. To delete your profile too, run `njmule --remove-profile` first.
+2. Run `scoop uninstall njmule`. It closes a running njMule, gives the ed2k links back and keeps
+   your profile and completed downloads.
+
 **Unpacked from the zip archive:**
 
 1. Give the ed2k links back and turn the start at login off first: `njmule --restore-links`.

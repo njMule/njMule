@@ -83,6 +83,7 @@ What happens in step 3 depends on how njMule was installed:
 | Windows installer (`.msi`), for you | Runs the installer once njMule has stopped, then starts njMule again |
 | Windows installer, for every user | The same, after Windows asks for the administrator's rights; never on its own |
 | Windows zip, Linux `.tar.xz` (the static one too) | Replaces the files of its folder, then starts njMule again |
+| Scoop (Windows) | Tells of the new version; update with `scoop update njmule` |
 | macOS disk image | Replaces the whole `njMule.app`, then starts it again |
 | Debian or RPM package | Downloads and checks the package, and tells where it is; you install it with `sudo apt install ./…deb` or `sudo dnf install ./…rpm` |
 | Synology package | Nothing to download on the NAS, as the Package Center installs from your computer: download the new `.spk` from the release page and install it in the Package Center with **Manual Install** |

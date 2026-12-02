@@ -437,6 +437,7 @@ function Stages(): ReactNode {
 // ---------------------------------------------------------------- install: pick a system, get its file and its steps
 
 type System = 'windows' | 'macos' | 'linux' | 'docker' | 'synology' | 'sources';
+type WindowsMethod = 'msi' | 'scoop';
 type Package = 'deb' | 'rpm' | 'tar';
 type Processor = 'x64' | 'arm64';
 
@@ -459,16 +460,36 @@ const SYSTEMS: {
     icon: IconName;
     page: string;
     link: string;
-    offer: (version: string, linux: [Package, Processor]) => Offer;
+    offer: (version: string, linux: [Package, Processor], windows: WindowsMethod) => Offer;
 }[] = [
     {
         key: 'windows',
         name: 'Windows',
-        formats: 'MSI · zip',
+        formats: 'MSI · Scoop · zip',
         icon: 'DESKTOP',
         page: '/docs/getting-started/install-windows',
         link: 'Installing on Windows',
-        offer: (version) => {
+        offer: (version, _linux, method) => {
+            if (method === 'scoop') {
+                return {
+                    title: 'Installed with Scoop',
+                    command:
+                        'scoop bucket add njmule https://github.com/njMule/scoop-bucket\nscoop install njmule/njmule',
+                    others: [],
+                    facts: ['x64, Arm64 in emulation', 'No administrator rights', 'Updated with scoop update njmule'],
+                    shell: 'powershell',
+                    steps: [
+                        {
+                            text: 'Add the njMule bucket:',
+                            command: 'scoop bucket add njmule https://github.com/njMule/scoop-bucket',
+                        },
+                        { text: 'Install njMule:', command: 'scoop install njmule/njmule' },
+                        {
+                            text: 'Start njMule from the Start menu or with njmule-gui: the first-start wizard offers to bring your eMule along.',
+                        },
+                    ],
+                };
+            }
             const msi = releaseFile(version, 'windows', 'msi');
             return {
                 title: 'Installed with a double-click',
@@ -667,6 +688,7 @@ function Install(): ReactNode {
     const version = useVersion();
     const [system, setSystem] = useState<System>('windows');
     const [yours, setYours] = useState<System>();
+    const [windows, setWindows] = useState<WindowsMethod>('msi');
     const [linux, setLinux] = useState<[Package, Processor]>(['deb', 'x64']);
     const tabs = useRef<(HTMLButtonElement | null)[]>([]);
     useEffect(() => {
@@ -678,7 +700,7 @@ function Install(): ReactNode {
         }
     }, []);
     const chosen = SYSTEMS.find((s) => s.key === system)!;
-    const offer = chosen.offer(version, linux);
+    const offer = chosen.offer(version, linux, windows);
     // Arrows, Home and End move between the systems as between tabs.
     const onKeyDown = (e: KeyboardEvent): void => {
         const at = SYSTEMS.indexOf(chosen);
@@ -749,6 +771,19 @@ function Install(): ReactNode {
                         {system === 'sources' ? 'for developers' : `for ${chosen.name}`}
                     </span>
                     <h3>{offer.title}</h3>
+                    {system === 'windows' && (
+                        <div className={styles.choices}>
+                            <Choice
+                                label="Method"
+                                options={[
+                                    ['msi', 'MSI'],
+                                    ['scoop', 'Scoop'],
+                                ]}
+                                value={windows}
+                                onChange={setWindows}
+                            />
+                        </div>
+                    )}
                     {system === 'linux' && (
                         <div className={styles.choices}>
                             <Choice
@@ -780,7 +815,7 @@ function Install(): ReactNode {
                         </a>
                     )}
                     {offer.command && (
-                        <CodeBlock language="bash" className={styles.firstCommand}>
+                        <CodeBlock language={offer.shell} className={styles.firstCommand}>
                             {offer.command}
                         </CodeBlock>
                     )}
