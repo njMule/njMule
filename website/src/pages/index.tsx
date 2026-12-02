@@ -438,6 +438,7 @@ function Stages(): ReactNode {
 
 type System = 'windows' | 'macos' | 'linux' | 'docker' | 'synology' | 'sources';
 type WindowsMethod = 'msi' | 'scoop';
+type MacosMethod = 'dmg' | 'homebrew';
 type Package = 'deb' | 'rpm' | 'tar';
 type Processor = 'x64' | 'arm64';
 
@@ -460,7 +461,7 @@ const SYSTEMS: {
     icon: IconName;
     page: string;
     link: string;
-    offer: (version: string, linux: [Package, Processor], windows: WindowsMethod) => Offer;
+    offer: (version: string, linux: [Package, Processor], windows: WindowsMethod, macos: MacosMethod) => Offer;
 }[] = [
     {
         key: 'windows',
@@ -515,24 +516,50 @@ const SYSTEMS: {
     {
         key: 'macos',
         name: 'macOS',
-        formats: 'DMG · Apple silicon',
+        formats: 'DMG · Homebrew · Apple silicon',
         icon: 'LAPTOP',
         page: '/docs/getting-started/install-macos',
         link: 'Installing on macOS',
-        offer: (version) => ({
-            title: 'Dragged to Applications',
-            download: { label: 'Download the disk image', file: releaseFile(version, 'macos', 'dmg') },
-            others: [],
-            facts: ['Apple silicon', 'macOS 13 or later', 'Intel Macs: the Docker image'],
-            shell: 'bash',
-            steps: [
-                { text: 'Open the disk image and drag njMule to Applications.' },
-                {
-                    text: 'At its first start macOS stops it, as it is not notarized: in System Settings → Privacy & Security, choose Open Anyway.',
-                },
-                { text: 'Keep the disk image: its Uninstall njMule removes the app, and your data if you ask.' },
-            ],
-        }),
+        offer: (version, _linux, _windows, method) => {
+            if (method === 'homebrew') {
+                return {
+                    title: 'Installed with Homebrew',
+                    command: 'brew install --cask njmule/tap/njmule',
+                    others: [],
+                    facts: [
+                        'Apple silicon, macOS 13 or later',
+                        'Installs njMule.app and links njmule',
+                        'Intel Macs: the Docker image',
+                    ],
+                    shell: 'bash',
+                    steps: [
+                        {
+                            text: 'Install njMule from the official tap:',
+                            command: 'brew install --cask njmule/tap/njmule',
+                        },
+                        {
+                            text: 'At its first start macOS stops it, as it is not notarized: choose Open Anyway in System Settings → Privacy & Security, or clear the quarantine flag:',
+                            command: 'xattr -dr com.apple.quarantine /Applications/njMule.app',
+                        },
+                        { text: 'Open njMule from Applications, or run njmule in Terminal.' },
+                    ],
+                };
+            }
+            return {
+                title: 'Dragged to Applications',
+                download: { label: 'Download the disk image', file: releaseFile(version, 'macos', 'dmg') },
+                others: [],
+                facts: ['Apple silicon', 'macOS 13 or later', 'Intel Macs: the Docker image'],
+                shell: 'bash',
+                steps: [
+                    { text: 'Open the disk image and drag njMule to Applications.' },
+                    {
+                        text: 'At its first start macOS stops it, as it is not notarized: in System Settings → Privacy & Security, choose Open Anyway.',
+                    },
+                    { text: 'Keep the disk image: its Uninstall njMule removes the app, and your data if you ask.' },
+                ],
+            };
+        },
     },
     {
         key: 'linux',
@@ -689,6 +716,7 @@ function Install(): ReactNode {
     const [system, setSystem] = useState<System>('windows');
     const [yours, setYours] = useState<System>();
     const [windows, setWindows] = useState<WindowsMethod>('msi');
+    const [macos, setMacos] = useState<MacosMethod>('dmg');
     const [linux, setLinux] = useState<[Package, Processor]>(['deb', 'x64']);
     const tabs = useRef<(HTMLButtonElement | null)[]>([]);
     useEffect(() => {
@@ -700,7 +728,7 @@ function Install(): ReactNode {
         }
     }, []);
     const chosen = SYSTEMS.find((s) => s.key === system)!;
-    const offer = chosen.offer(version, linux, windows);
+    const offer = chosen.offer(version, linux, windows, macos);
     // Arrows, Home and End move between the systems as between tabs.
     const onKeyDown = (e: KeyboardEvent): void => {
         const at = SYSTEMS.indexOf(chosen);
@@ -781,6 +809,19 @@ function Install(): ReactNode {
                                 ]}
                                 value={windows}
                                 onChange={setWindows}
+                            />
+                        </div>
+                    )}
+                    {system === 'macos' && (
+                        <div className={styles.choices}>
+                            <Choice
+                                label="Method"
+                                options={[
+                                    ['dmg', 'DMG'],
+                                    ['homebrew', 'Homebrew'],
+                                ]}
+                                value={macos}
+                                onChange={setMacos}
                             />
                         </div>
                     )}

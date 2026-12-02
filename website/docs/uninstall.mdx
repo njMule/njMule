@@ -73,6 +73,15 @@ Without the disk image, quit njMule and drag it from Applications to the Trash: 
 nothing by itself. To delete the data first, run
 `/Applications/njMule.app/Contents/MacOS/njmule --remove-profile`.
 
+**Installed with Homebrew:**
+
+```bash
+brew uninstall --cask njmule/tap/njmule         # keeps your profile
+brew uninstall --cask --zap njmule/tap/njmule   # also removes profile, caches and logs
+```
+
+Your completed downloads in `~/Downloads/njMule` always stay.
+
 </TabItem>
 <TabItem value="linux" label="Linux">
 

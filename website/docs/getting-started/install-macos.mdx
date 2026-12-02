@@ -1,11 +1,11 @@
 ---
 title: Install on macOS
-description: Install njMule on a Mac with Apple silicon from its disk image, open it past Gatekeeper, use its command line and uninstall it.
+description: Install njMule on a Mac with Apple silicon from its disk image or with Homebrew, open it past Gatekeeper, use its command line and uninstall it.
 ---
 
 njMule for macOS is an app for Macs with Apple silicon (arm64), on macOS 13 or later, shipped in a
-disk image. There is no build for Intel Macs; the [Docker image](install-docker.mdx) is an
-alternative there.
+disk image and through the official [Homebrew](https://brew.sh) tap. There is no build for Intel
+Macs; the [Docker image](install-docker.mdx) is an alternative there.
 
 ## Download
 
@@ -24,6 +24,19 @@ can [check the download](verify-downloads.mdx) before you open it.
 
 Besides the app, the disk image holds **Uninstall njMule**: keep the disk image if you may want it
 later (see [Uninstall](#uninstall)).
+
+## Install with Homebrew
+
+If you use [Homebrew](https://brew.sh), install njMule from the official
+[njMule tap](https://github.com/njMule/homebrew-tap):
+
+```bash
+brew install --cask njmule/tap/njmule
+```
+
+This installs `/Applications/njMule.app` and links `njmule` into your `PATH`. Because njMule is
+signed ad hoc and not notarized by Apple, see [Open it the first time](#open-it-the-first-time)
+before its first launch.
 
 ## Open it the first time
 
@@ -75,7 +88,8 @@ logs in `~/Library/Logs/njMule`. Completed downloads go to `~/Downloads/njMule`.
 njMule tells you when a new version is out, and can download it and replace the whole app for you
 (**Restart to update**), keeping the old one until the new one has started well: see
 [Updates](../updates.mdx). You can also drag the app of a newer disk image onto Applications,
-replacing the old one; your settings and downloads stay where they are.
+replacing the old one, or run `brew upgrade --cask njmule/tap/njmule` if you installed with
+Homebrew; your settings and downloads stay where they are.
 
 ## Uninstall
 
@@ -88,5 +102,6 @@ replacing the old one; your settings and downloads stay where they are.
 
 If njMule is still running, it closes it first, once njMule has saved its state. It then turns
 **Start njMule when I log in** off, moves njMule to the Trash and, if you selected the line, the
-three folders of your data too. Your completed downloads always stay. See
+three folders of your data too. With Homebrew, run `brew uninstall --cask njmule/tap/njmule` (pass
+`--zap` to also remove your profile, caches and logs). Your completed downloads always stay. See
 [Uninstall](../uninstall.mdx).
