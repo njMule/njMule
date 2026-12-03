@@ -439,6 +439,7 @@ function Stages(): ReactNode {
 type System = 'windows' | 'macos' | 'linux' | 'docker' | 'synology' | 'sources';
 type WindowsMethod = 'msi' | 'scoop';
 type MacosMethod = 'dmg' | 'homebrew';
+type DockerMethod = 'docker' | 'unraid';
 type Package = 'deb' | 'rpm' | 'tar';
 type Processor = 'x64' | 'arm64';
 
@@ -461,7 +462,13 @@ const SYSTEMS: {
     icon: IconName;
     page: string;
     link: string;
-    offer: (version: string, linux: [Package, Processor], windows: WindowsMethod, macos: MacosMethod) => Offer;
+    offer: (
+        version: string,
+        linux: [Package, Processor],
+        windows: WindowsMethod,
+        macos: MacosMethod,
+        docker: DockerMethod,
+    ) => Offer;
 }[] = [
     {
         key: 'windows',
@@ -612,33 +619,58 @@ const SYSTEMS: {
     {
         key: 'docker',
         name: 'Docker',
-        formats: 'amd64 · arm64',
+        formats: 'amd64 · arm64 · Unraid',
         icon: 'CONTAINER',
         page: '/docs/getting-started/install-docker',
         link: 'Installing with Docker',
-        offer: (version) => ({
-            title: 'One container, its web interface on port 4711',
-            command: `docker pull ${IMAGE}:${version}`,
-            others: [],
-            facts: ['amd64 and arm64', 'Password from a secret', '4662/tcp · 4672/udp · 4711/tcp'],
-            shell: 'bash',
-            steps: [
-                {
-                    text: 'Make a folder for the completed downloads, and a file whose first line is the web interface password.',
-                },
-                {
-                    text: 'Start the container:',
-                    command: [
-                        'docker run -d --name njmule --restart unless-stopped --stop-timeout 30 \\',
-                        '    -p 4662:4662/tcp -p 4672:4672/udp -p 4711:4711/tcp \\',
-                        '    -v njmule:/njmule -v ~/njmule/incoming:/njmule/incoming \\',
-                        '    -v ~/njmule/webui_password:/run/secrets/njmule_webui_password:ro \\',
-                        `    ${IMAGE}:${version}`,
-                    ].join('\n'),
-                },
-                { text: 'Open port 4711 of the host in a browser and log in. The guide has a Compose file too.' },
-            ],
-        }),
+        offer: (version, _linux, _windows, _macos, method) => {
+            if (method === 'unraid') {
+                return {
+                    title: 'Official Docker template for Unraid',
+                    command: 'https://github.com/njMule/unraid-templates',
+                    others: [],
+                    facts: ['Runs as nobody:users (99:100)', 'Password from a file', '4662/tcp · 4672/udp · 4711/tcp'],
+                    shell: 'bash',
+                    steps: [
+                        {
+                            text: 'Create the appdata and downloads folders with the web interface password file, owned by 99:100:',
+                            command: [
+                                'mkdir -p /mnt/user/appdata/njmule /mnt/user/downloads/njmule',
+                                "printf '%s\\n' 'a password of 8 characters or more' > /mnt/user/appdata/njmule/webui_password.txt",
+                                'chown -R 99:100 /mnt/user/appdata/njmule /mnt/user/downloads/njmule',
+                            ].join('\n'),
+                        },
+                        {
+                            text: 'Add templates/njmule.xml from github.com/njMule/unraid-templates to /boot/config/plugins/dockerMan/templates-user/ (or install it from Community Applications).',
+                        },
+                        { text: 'Start the container from the Docker tab, then open port 4711 of your Unraid server.' },
+                    ],
+                };
+            }
+            return {
+                title: 'One container, its web interface on port 4711',
+                command: `docker pull ${IMAGE}:${version}`,
+                others: [],
+                facts: ['amd64 and arm64', 'Password from a secret', '4662/tcp · 4672/udp · 4711/tcp'],
+                shell: 'bash',
+                steps: [
+                    {
+                        text: 'Make a folder for the completed downloads, and a file whose first line is the web interface password.',
+                    },
+                    {
+                        text: 'Start the container:',
+                        command: [
+                            'docker run -d --name njmule --restart unless-stopped --stop-timeout 30 \\',
+                            '    -p 4662:4662/tcp -p 4672:4672/udp -p 4711:4711/tcp \\',
+                            '    -v njmule:/njmule -v ~/njmule/incoming:/njmule/incoming \\',
+                            '    -v ~/njmule/webui_password:/run/secrets/njmule_webui_password:ro \\',
+                            `    ${IMAGE}:${version}`,
+                        ].join('\n'),
+                    },
+                    { text: 'Open port 4711 of the host in a browser and log in. The guide has a Compose file too.' },
+                ],
+            };
+        },
     },
     {
         key: 'synology',
@@ -717,6 +749,7 @@ function Install(): ReactNode {
     const [yours, setYours] = useState<System>();
     const [windows, setWindows] = useState<WindowsMethod>('msi');
     const [macos, setMacos] = useState<MacosMethod>('dmg');
+    const [docker, setDocker] = useState<DockerMethod>('docker');
     const [linux, setLinux] = useState<[Package, Processor]>(['deb', 'x64']);
     const tabs = useRef<(HTMLButtonElement | null)[]>([]);
     useEffect(() => {
@@ -728,7 +761,7 @@ function Install(): ReactNode {
         }
     }, []);
     const chosen = SYSTEMS.find((s) => s.key === system)!;
-    const offer = chosen.offer(version, linux, windows, macos);
+    const offer = chosen.offer(version, linux, windows, macos, docker);
     // Arrows, Home and End move between the systems as between tabs.
     const onKeyDown = (e: KeyboardEvent): void => {
         const at = SYSTEMS.indexOf(chosen);
@@ -845,6 +878,19 @@ function Install(): ReactNode {
                                 ]}
                                 value={linux[1]}
                                 onChange={(v) => setLinux((l) => [l[0], v])}
+                            />
+                        </div>
+                    )}
+                    {system === 'docker' && (
+                        <div className={styles.choices}>
+                            <Choice
+                                label="Method"
+                                options={[
+                                    ['docker', 'Docker'],
+                                    ['unraid', 'Unraid'],
+                                ]}
+                                value={docker}
+                                onChange={setDocker}
                             />
                         </div>
                     )}

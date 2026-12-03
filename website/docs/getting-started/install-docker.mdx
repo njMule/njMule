@@ -1,6 +1,6 @@
 ---
 title: Install with Docker
-description: Run njMule's headless engine and web interface in Docker or Docker Compose, with its volume, password secret, ports and host names.
+description: Run njMule's headless engine and web interface in Docker, Docker Compose or Unraid, with its volume, password secret, ports and host names.
 ---
 
 The image `ghcr.io/njmule/njmule` ([its page on GitHub](https://github.com/njMule/njMule/pkgs/container/njmule))
@@ -107,6 +107,28 @@ mkdir -p incoming temp
 sudo chown 1000:1000 incoming temp
 docker compose up -d
 ```
+
+## Run it on Unraid
+
+An official Unraid Docker template is maintained in
+[`njMule/unraid-templates`](https://github.com/njMule/unraid-templates) (`templates/njmule.xml`),
+pre-configured to run `ghcr.io/njmule/njmule` as `nobody:users` (`--user 99:100 --stop-timeout 30`).
+
+1. Create the appdata and downloads folders with a password file for the web interface (at least 8
+   characters on its first line), owned by `99:100`:
+
+   ```bash
+   mkdir -p /mnt/user/appdata/njmule /mnt/user/downloads/njmule
+   printf '%s\n' 'a password of 8 characters or more' > /mnt/user/appdata/njmule/webui_password.txt
+   chown -R 99:100 /mnt/user/appdata/njmule /mnt/user/downloads/njmule
+   ```
+
+2. Install njMule from Unraid's Community Applications (or copy `templates/njmule.xml` into
+   `/boot/config/plugins/dockerMan/templates-user/` and add the container from the **Docker** tab).
+3. Open `http://<unraid-ip>:4711/` and log in with the password from `webui_password.txt`.
+
+To reach the web interface by a host name or behind a reverse proxy, append `--webui-host <name>`
+(and `--webui-proxy <address>`) to **Post Arguments** in the Unraid template.
 
 ## Data and permissions
 
