@@ -974,6 +974,9 @@ function Install(): ReactNode {
                     <Link href={`${REPOSITORY}/releases`}>
                         Every version on GitHub <NjIcon name="OPEN_EXTERNAL" size={18} />
                     </Link>
+                    <Link href="https://sourceforge.net/projects/njmule/">
+                        SourceForge mirror <NjIcon name="OPEN_EXTERNAL" size={18} />
+                    </Link>
                 </li>
             </ul>
         </section>

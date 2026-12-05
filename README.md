@@ -55,8 +55,9 @@ SOCKS and HTTP proxies, binding to a VPN interface and IP filters. The
 
 ## Download
 
-Every package is on the **[latest release](https://github.com/njMule/njMule/releases/latest)**,
-with its checksums, minisign signature and software bill of materials; the Docker image is on the
+Every package is on the **[latest release](https://github.com/njMule/njMule/releases/latest)**
+(mirrored on [SourceForge](https://sourceforge.net/projects/njmule/)), with its checksums,
+minisign signature and software bill of materials; the Docker image is on the
 **[GitHub Container Registry](https://github.com/njMule/njMule/pkgs/container/njmule)**.
 
 | System | Packages | Guide |
