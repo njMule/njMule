@@ -82,3 +82,7 @@ updates:
               patterns:
                   - "tauri"
                   - "tauri-*"
+      # glib stays on 0.18, the version GTK 3 (tao) links.
+      ignore:
+          - dependency-name: "glib"
+            update-types: ["version-update:semver-major", "version-update:semver-minor"]
