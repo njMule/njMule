@@ -11,7 +11,7 @@ import Icon from '../ui/Icon.vue';
 
 // The keys that do something, with what they do.
 const open = defineModel<boolean>('open', { required: true });
-// Whether Ctrl+Q quits here: in the desktop app outside macOS.
+// Whether the desktop quit shortcut (Ctrl+Q, or ⌘Q on macOS) applies here.
 const props = defineProps<{ quit: boolean }>();
 const transfers = `${t('IDS_EM_TRANS')}: `;
 const rows = [

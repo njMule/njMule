@@ -62,6 +62,24 @@ describe('the key that quits', () => {
         thenItQuits(false);
     });
 
+    it('should not quit on Ctrl+Alt+Q', () => {
+        givenTheSystem('Win32');
+        givenTheKeys({ key: 'q', ctrlKey: true, altKey: true });
+
+        whenTheKeyIsRead();
+
+        thenItQuits(false);
+    });
+
+    it('should not quit on a repeated Ctrl+Q', () => {
+        givenTheSystem('Linux x86_64');
+        givenTheKeys({ key: 'q', ctrlKey: true, repeat: true });
+
+        whenTheKeyIsRead();
+
+        thenItQuits(false);
+    });
+
     it('should not quit on Q alone', () => {
         givenTheSystem('Linux x86_64');
         givenTheKeys({ key: 'q' });

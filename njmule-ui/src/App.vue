@@ -6,13 +6,13 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import { TooltipProvider } from 'reka-ui';
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import { answer, api, endpoint } from './api/client';
-import { ask } from './ask';
+import { ask, question } from './ask';
 import { duration, rate, size } from './format';
 import { language, t } from './i18n';
 import { fileLinks } from './links';
 import { connection, folders, on, preferences, running, serverName, shared, status, uploads } from './model/engine';
 import { networkWords } from './network';
-import { current, mac, PLACES, searchRequest, shortcut, withShortcutKey } from './places';
+import { current, PLACES, searchRequest, shortcut, withShortcutKey } from './places';
 import { isQuitKey } from './quit';
 import { searches } from './search';
 import { chats, friends } from './chats';
@@ -345,6 +345,9 @@ function chime(): void {
 
 // Closing the window ends njMule, asked first: the shell leaves it to the window only while the options ask for it.
 async function quitIfWanted(): Promise<void> {
+    if (question.value !== null) {
+        return;
+    }
     const answer = await ask({
         title: t('nj.exit.title'),
         text: t('nj.exit.text'),
@@ -509,7 +512,7 @@ onUnmounted(() => {
             <StatusStrip />
             <Toasts />
             <CommandPalette v-model:open="paletteOpen" v-model:text="paletteText" :commands="commands" :typed="typed" />
-            <ShortcutsDialog v-model:open="shortcutsOpen" :quit="platform.desktop && !mac()" />
+            <ShortcutsDialog v-model:open="shortcutsOpen" :quit="platform.desktop" />
             <ImportDialog v-model:open="importOpen" :platform="platform" />
             <FirstRunWizard v-model:open="wizardOpen" :platform="platform" @done="wizardDone" />
             <AskDialog />
