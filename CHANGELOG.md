@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.2] - 2026-12-07
+
 ### Added
 
 - On Windows and Linux, Ctrl+Q quits the desktop app, asking first as closing the window does; the
