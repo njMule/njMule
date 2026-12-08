@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-08
+
 ### Added
 
 - Configurable upload slot controls under **Options → Bandwidth**: a maximum number of simultaneous
