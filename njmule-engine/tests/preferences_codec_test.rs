@@ -60,6 +60,8 @@ fn should_round_trip_through_the_file() {
         upnp: false,
         download_capacity_kibps: 4096,
         upload_capacity_kibps: 512,
+        max_upload_slots: 6,
+        upload_slot_speed_kibps: 40,
         min_free_space_mib: 2048,
         proxy: ProxySettings {
             kind: ProxyType::Socks,
@@ -91,6 +93,8 @@ fn should_round_trip_through_the_file() {
     let text = fs::read_to_string(&file).unwrap();
     for part in [
         "net.tcpPort=12345",
+        "upload.maxSlots=6",
+        "upload.slotSpeedKiBps=40",
         "update.mode=DOWNLOAD",
         "update.installAt=EXIT_OR_NIGHT",
         "update.nightHours=01\\:00-04\\:30",

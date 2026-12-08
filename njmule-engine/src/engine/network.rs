@@ -1610,6 +1610,7 @@ impl Network {
             self.downloads.set_download_limit(self.applied.max_download_kibps, &ours);
             self.after_downloads();
         }
+        self.uploads.set_settings(upload_settings(&self.applied, self.friend_slot));
         if was.max_connections != self.applied.max_connections
             || was.new_connections_per_five_seconds != self.applied.new_connections_per_five_seconds
         {
@@ -3159,6 +3160,8 @@ fn now_seconds() -> u64 {
 fn upload_settings(preferences: &Preferences, friend_slot: Option<[u8; 16]>) -> upload_manager::Settings {
     upload_manager::Settings {
         max_upload_kibps: preferences.max_upload_kibps,
+        max_slots: usize::try_from(preferences.max_upload_slots).unwrap_or(usize::MAX),
+        slot_speed_kibps: preferences.upload_slot_speed_kibps,
         queue_size: usize::try_from(preferences.upload_queue_size).unwrap_or(usize::MAX),
         obfuscation: preferences.obfuscation != ObfuscationMode::Disabled,
         friend_slot,

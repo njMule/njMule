@@ -370,6 +370,8 @@ impl Uploads {
             offset: Arc::default(),
             settings: Arc::new(Mutex::new(Settings {
                 max_upload_kibps: 0,
+                max_slots: 0,
+                slot_speed_kibps: 0,
                 queue_size: 100,
                 obfuscation: false,
                 friend_slot: None,
@@ -418,14 +420,27 @@ impl Uploads {
     // Steps.
 
     fn given_the_settings(&self, max_upload_kibps: u32, queue_size: usize) {
-        *self.settings.lock().unwrap() =
-            Settings { max_upload_kibps, queue_size, obfuscation: false, friend_slot: None };
+        *self.settings.lock().unwrap() = Settings {
+            max_upload_kibps,
+            max_slots: 0,
+            slot_speed_kibps: 0,
+            queue_size,
+            obfuscation: false,
+            friend_slot: None,
+        };
     }
 
     // The friend slot goes to the client of `seed`, whose user hash is all `seed`.
     fn given_the_settings_with_the_friend_slot(&self, max_upload_kibps: u32, queue_size: usize, seed: u8) {
         let friend_slot = Some([seed; 16]);
-        *self.settings.lock().unwrap() = Settings { max_upload_kibps, queue_size, obfuscation: false, friend_slot };
+        *self.settings.lock().unwrap() = Settings {
+            max_upload_kibps,
+            max_slots: 0,
+            slot_speed_kibps: 0,
+            queue_size,
+            obfuscation: false,
+            friend_slot,
+        };
     }
 
     async fn given_the_client_asked(&mut self, seed: u8) {
@@ -2746,7 +2761,14 @@ impl SteppedUploads {
         let (reads_in, reads) = mpsc::unbounded_channel();
         let (events_in, events) = mpsc::unbounded_channel();
         let credits = Credits::load(dir.path(), Box::new(|| 0));
-        let settings = Settings { max_upload_kibps, queue_size: 100, obfuscation: false, friend_slot: None };
+        let settings = Settings {
+            max_upload_kibps,
+            max_slots: 0,
+            slot_speed_kibps: 0,
+            queue_size: 100,
+            obfuscation: false,
+            friend_slot: None,
+        };
         let manager = UploadManager::new(reads_in, credits, settings);
         let ours = Hello::of(OURS, 0, 4662, &plain("njMule"), 0, 0);
         Self {
@@ -2790,6 +2812,37 @@ impl SteppedUploads {
 
     fn given_the_limit(&mut self, max_upload_kibps: u32) {
         self.settings.max_upload_kibps = max_upload_kibps;
+        self.manager.set_settings(self.settings);
+    }
+
+    fn given_slot_controls(&mut self, max_slots: usize, slot_speed_kibps: u32) {
+        self.settings.max_slots = max_slots;
+        self.settings.slot_speed_kibps = slot_speed_kibps;
+        self.manager.set_settings(self.settings);
+    }
+
+    async fn when_clients_ask_for_uploads(&mut self, count: u8) {
+        let file = self.file.as_ref().unwrap().hash;
+        for seed in 1..=count {
+            self.connect_client(seed, 0x0100_0000 + u32::from(seed)).await;
+            self.deliver_to_manager(seed, client_messages::for_file(client::STARTUPLOADREQ, &file));
+            let _ = self.read_client_packet(seed).await;
+        }
+    }
+
+    fn then_open_and_waiting_counts_are(&self, slots: usize, waiting: usize) {
+        assert_eq!(self.manager.slot_count(), slots, "open upload slots");
+        assert_eq!(self.manager.waiting_count(), waiting, "waiting clients");
+    }
+
+    fn then_total_bytes_sent_stay_within_the_limit(&self, kibps: u32, seconds: u64) {
+        let total: u64 = self.received_per_client.values().sum();
+        let expected = u64::from(kibps) * 1024 * seconds;
+        let slack = 13_000;
+        assert!(
+            total <= expected + slack && total + slack >= expected,
+            "expected about {expected} total bytes in {seconds}s at {kibps} KiB/s, got {total}"
+        );
     }
 
     async fn given_a_client_with_a_slot(&mut self, seed: u8) {
@@ -3040,4 +3093,67 @@ async fn should_requeue_a_slot_after_a_part_even_with_pipelined_block_requests()
     uploads.when_the_client_pipelines_blocks_across_the_part_limit(1).await;
 
     uploads.then_the_slot_was_requeued_right_after_the_session_limit();
+}
+
+#[tokio::test]
+async fn should_cap_simultaneous_slots_at_the_configured_maximum() {
+    for (limit, max_slots, clients, expected_slots) in [(250, 4, 8u8, 4), (250, 1, 3u8, 1), (0, 12, 14u8, 12)] {
+        let mut uploads = SteppedUploads::new(limit);
+        uploads.given_an_incompressible_shared_file("cap.zip", ed2k::EMBLOCKSIZE as usize);
+        uploads.given_slot_controls(max_slots, 0);
+
+        uploads.when_clients_ask_for_uploads(clients).await;
+
+        uploads.then_open_and_waiting_counts_are(expected_slots, usize::from(clients) - expected_slots);
+    }
+}
+
+#[tokio::test]
+async fn should_size_upload_slots_from_the_configured_per_slot_speed() {
+    let mut uploads = SteppedUploads::new(250);
+    uploads.given_an_incompressible_shared_file("per-slot.zip", ed2k::EMBLOCKSIZE as usize);
+    uploads.given_slot_controls(0, 50);
+
+    uploads.when_clients_ask_for_uploads(8).await;
+
+    uploads.then_open_and_waiting_counts_are(5, 3);
+}
+
+#[tokio::test]
+async fn should_cap_a_single_slot_at_the_configured_per_slot_speed() {
+    let mut uploads = SteppedUploads::new(250);
+    uploads.given_an_incompressible_shared_file("single-cap.zip", MAX_BLOCK as usize);
+    uploads.given_slot_controls(0, 25);
+    uploads.given_a_client_with_a_slot(1).await;
+
+    uploads.when_the_client_requests_a_block_and_ticks_pass(1, MAX_BLOCK, 40).await;
+
+    uploads.then_bytes_sent_stay_within_the_limit(1, 25, 4);
+}
+
+#[tokio::test]
+async fn should_combine_maximum_slots_and_per_slot_speed_under_the_overall_limit() {
+    let mut uploads = SteppedUploads::new(60);
+    uploads.given_an_incompressible_shared_file("both.zip", ed2k::EMBLOCKSIZE as usize);
+    uploads.given_slot_controls(4, 25);
+
+    uploads.when_clients_ask_for_uploads(5).await;
+
+    // 60 / 25 = 2 slots even though max_slots is 4.
+    uploads.then_open_and_waiting_counts_are(2, 3);
+}
+
+#[tokio::test]
+async fn should_enforce_the_overall_upload_limit_above_the_sum_of_per_slot_speeds() {
+    let mut uploads = SteppedUploads::new(250);
+    uploads.given_an_incompressible_shared_file("overall.zip", MAX_BLOCK as usize);
+    uploads.given_slot_controls(2, 30);
+    uploads.given_a_client_with_a_slot(1).await;
+    uploads.given_a_client_with_a_slot(2).await;
+    // Lower the overall limit below 2 * 30 = 60 KiB/s while both slots are open.
+    uploads.given_the_limit(40);
+
+    uploads.when_clients_request_blocks_and_ticks_pass(&[1, 2], MAX_BLOCK, 40).await;
+
+    uploads.then_total_bytes_sent_stay_within_the_limit(40, 4);
 }

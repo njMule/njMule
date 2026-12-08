@@ -96,6 +96,22 @@ describe('settings', () => {
         thenTheTextReads('nj.settings.defaultDir');
     });
 
+    it('should name the defaults of the upload slot options as automatic', () => {
+        givenTheDefault(rowOf('upload.maxSlots'), '0');
+        whenTheDefaultIsWritten();
+        thenTheTextReads('nj.settings.automatic');
+
+        givenTheDefault(rowOf('upload.slotSpeedKiBps'), '0');
+        whenTheDefaultIsWritten();
+        thenTheTextReads('nj.settings.automatic');
+    });
+
+    it('should format a non-zero default of the per-slot upload speed as a rate', () => {
+        givenTheDefault(rowOf('upload.slotSpeedKiBps'), '50');
+        whenTheDefaultIsWritten();
+        thenTheTextReads('rate(51200)');
+    });
+
     it('should tell every reason a change waits, and the value to fix', () => {
         whenTheWaitIsTold(true, true, 'UDP');
         thenTheTextReads('nj.settings.pendingReconnect nj.settings.pendingRestart nj.settings.fixFirst(UDP)');

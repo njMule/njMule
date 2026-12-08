@@ -213,6 +213,7 @@ function hear(field: Field): void {
             :unit="unitOf(field)"
             :units="field.kind === 'line' ? ['MBIT'] : ['KB', 'MB']"
             :none="field.kind === 'limit' ? unlimited(field) : undefined"
+            :none-label="field.noneLabel"
             :about="field.kind === 'line' ? about(field) : undefined"
             :tip="tipOf(field)"
             :invalid="wrong(field)"

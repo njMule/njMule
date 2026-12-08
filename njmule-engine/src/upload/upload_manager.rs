@@ -84,11 +84,14 @@ const RATE_SECONDS: usize = 5;
 const HEADER: u64 = 6;
 const MIN_COMPRESSIBLE: u64 = 32;
 
-/// What the uploads need from the preferences: the upload limit, 0 for none, how many clients may wait, whether the
-/// clients we call are reached obfuscated when they take it, and the friend served before anyone else.
+/// What the uploads need from the preferences: the upload limit, 0 for none, optional maximum simultaneous slots and
+/// per-slot speed cap (0 for automatic), how many clients may wait, whether the clients we call are reached obfuscated
+/// when they take it, and the friend served before anyone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub max_upload_kibps: u32,
+    pub max_slots: usize,
+    pub slot_speed_kibps: u32,
     pub queue_size: usize,
     pub obfuscation: bool,
     pub friend_slot: Option<[u8; 16]>,
@@ -207,10 +210,18 @@ struct Slot {
     out: VecDeque<Item>,
     sent: u64,
     rate: Option<RateMeter>,
+    // Signed per-slot tick budget when a per-slot upload speed is configured; none otherwise.
+    budget: Option<i64>,
     reading: bool,
     // Whether the client asked for a block we have, and since when it has nothing to send.
     requested: bool,
     idle_since: Instant,
+}
+
+impl Slot {
+    fn has_budget(&self) -> bool {
+        self.budget.is_none_or(|left| left > 0)
+    }
 }
 
 pub struct UploadManager {
@@ -287,6 +298,13 @@ impl UploadManager {
             self.budget = None;
         } else if self.budget.is_none() {
             self.budget = Some(0);
+        }
+        for slot in &mut self.slots {
+            if settings.slot_speed_kibps == 0 {
+                slot.budget = None;
+            } else if slot.budget.is_none() {
+                slot.budget = Some(0);
+            }
         }
     }
 
@@ -646,15 +664,10 @@ impl UploadManager {
     /// One step of the queue: the budget renewed, slots fed, ended and filled.
     pub fn tick(&mut self, settings: Settings, find: Find<'_>, now: Instant) {
         self.settings = settings;
-        let limit = i64::from(settings.max_upload_kibps);
-        self.budget = if limit == 0 {
-            None
-        } else {
-            let per_second = limit.saturating_mul(1024);
-            let per_tick = per_second.checked_div(10).unwrap_or(0);
-            let carried = self.budget.unwrap_or(0);
-            Some(carried.saturating_add(per_tick).min(per_second))
-        };
+        self.budget = refill_budget(self.budget, settings.max_upload_kibps);
+        for slot in &mut self.slots {
+            slot.budget = refill_budget(slot.budget, settings.slot_speed_kibps);
+        }
         self.bans.retain(|_, until| now < *until);
         self.waiting.retain(|_, client| {
             now.saturating_duration_since(client.last_ask) <= PURGE_AFTER && find(&client.file).is_some()
@@ -1059,6 +1072,9 @@ impl UploadManager {
                 let Some(slot) = self.slots.get_mut(at) else {
                     continue;
                 };
+                if !slot.has_budget() {
+                    continue;
+                }
                 let Some(session) = self.sessions.get(&slot.link) else {
                     continue;
                 };
@@ -1072,8 +1088,11 @@ impl UploadManager {
                 progress = true;
                 next_turn = at.saturating_add(1).checked_rem(count).unwrap_or(0);
                 let wire = u64::try_from(item.packet.length()).unwrap_or(u64::MAX).saturating_add(HEADER);
+                let spent = i64::try_from(wire).unwrap_or(i64::MAX);
                 if let Some(left) = &mut self.budget {
-                    let spent = i64::try_from(wire).unwrap_or(i64::MAX);
+                    *left = left.saturating_sub(spent);
+                }
+                if let Some(left) = &mut slot.budget {
                     *left = left.saturating_sub(spent);
                 }
                 if session.link().send_data(item.packet) {
@@ -1192,6 +1211,7 @@ impl UploadManager {
             out: VecDeque::new(),
             sent: 0,
             rate: RateMeter::new(RATE_SECONDS),
+            budget: (self.settings.slot_speed_kibps > 0).then_some(0),
             reading: false,
             requested: false,
             idle_since: now,
@@ -1203,21 +1223,37 @@ impl UploadManager {
         let calling = self.waiting.values().filter(|client| client.connecting).count();
         let open = self.slots.len().saturating_add(calling);
         let extra = usize::from(extra);
-        if open >= MAX_SLOTS {
+        let configured_cap = self.settings.max_slots > 0;
+        let hard_cap = if configured_cap { self.settings.max_slots.min(MAX_SLOTS) } else { MAX_SLOTS };
+        if open >= hard_cap {
             return false;
+        }
+        let limit = u64::from(self.settings.max_upload_kibps);
+        let slot_speed = u64::from(self.settings.slot_speed_kibps);
+        let bonus = if configured_cap { 0 } else { extra };
+        if slot_speed > 0 {
+            let allowed = if limit == 0 {
+                if configured_cap { hard_cap } else { UNLIMITED_SLOTS.saturating_add(bonus) }
+            } else {
+                usize::try_from(limit.checked_div(slot_speed).unwrap_or(0))
+                    .unwrap_or(usize::MAX)
+                    .max(1)
+                    .saturating_add(bonus)
+            };
+            return open < allowed.min(hard_cap);
         }
         if open < MIN_SLOTS {
             return true;
         }
-        let limit = u64::from(self.settings.max_upload_kibps);
         if limit == 0 {
-            return open < UNLIMITED_SLOTS.saturating_add(extra);
+            let target = if configured_cap { hard_cap } else { UNLIMITED_SLOTS.saturating_add(bonus) };
+            return open < target;
         }
         let open_now = u64::try_from(open).unwrap_or(u64::MAX);
         let per_slot = if open <= 3 { 3_072 } else { open_now.saturating_mul(1_024).min(25_600) };
         let allowed =
             usize::try_from(limit.saturating_mul(1_024).checked_div(per_slot).unwrap_or(0)).unwrap_or(usize::MAX);
-        open < allowed.max(MIN_SLOTS).saturating_add(extra)
+        open < allowed.max(MIN_SLOTS).saturating_add(bonus).min(hard_cap)
     }
 
     fn is_open(&self, link: LinkId) -> bool {
@@ -1297,6 +1333,17 @@ impl<'a> Scoring<'a> {
             },
         }
     }
+}
+
+fn refill_budget(current: Option<i64>, limit_kibps: u32) -> Option<i64> {
+    let limit = i64::from(limit_kibps);
+    if limit == 0 {
+        return None;
+    }
+    let per_second = limit.saturating_mul(1024);
+    let per_tick = per_second.checked_div(10).unwrap_or(0);
+    let carried = current.unwrap_or(0);
+    Some(carried.saturating_add(per_tick).min(per_second))
 }
 
 fn split_payload(packets: Vec<Packet>, length: u64) -> Vec<Item> {

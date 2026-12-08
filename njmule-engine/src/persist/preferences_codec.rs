@@ -111,6 +111,8 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             |p, v| p.new_connections_per_five_seconds = v,
         ),
         int_key("upload.queueSize", |p| p.upload_queue_size, |p, v| p.upload_queue_size = v),
+        int_key("upload.maxSlots", |p| p.max_upload_slots, |p, v| p.max_upload_slots = v),
+        int_key("upload.slotSpeedKiBps", |p| p.upload_slot_speed_kibps, |p, v| p.upload_slot_speed_kibps = v),
         bool_key("download.previewFirst", |p| p.preview_first, |p, v| p.preview_first = v),
         text_key("preview.player", |p| p.video_player.clone(), |p, v| p.video_player = v),
         text_key("preview.args", |p| p.video_player_args.clone(), |p, v| p.video_player_args = v),

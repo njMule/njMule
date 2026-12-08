@@ -636,6 +636,27 @@ async fn should_send_the_file_its_client_switched_to_in_a_slot() {
     lab.stop().await;
 }
 
+#[tokio::test]
+async fn should_apply_configured_upload_slot_limits_through_preferences() {
+    let mut lab = Lab::new();
+    lab.given_an_engine_sharing_a_file_at_kibps(250).await;
+    lab.engine()
+        .update_preferences(&BTreeMap::from([
+            ("upload.maxSlots".to_owned(), "2".to_owned()),
+            ("upload.slotSpeedKiBps".to_owned(), "50".to_owned()),
+        ]))
+        .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    lab.given_the_clients_ask_for_the_file(&[15, 16, 17]).await;
+    lab.given_the_client_gets_a_slot(15).await;
+    lab.given_the_client_gets_a_slot(16).await;
+
+    lab.when_the_client_asks_for_an_upload(17).await;
+
+    lab.then_the_answer_is_the_queue_rank(1);
+    lab.stop().await;
+}
+
 struct Lab {
     dir: tempfile::TempDir,
     engine: Option<Engine>,

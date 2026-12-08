@@ -83,6 +83,8 @@ export interface Field {
     requiredWhen?: Condition;
     /** The words a command line may hold, filled in when it runs. */
     placeholders?: string[];
+    /** Label of the "0" checkbox on a limit field; defaults to "No limit". */
+    noneLabel?: string;
 }
 
 /** A button of a row, which acts rather than sets. */
@@ -369,6 +371,26 @@ export const PAGES: Page[] = [
                 rows: [
                     one({ key: 'limits.downloadKiBps', kind: 'limit', min: 1 }, { label: 'nj.settings.download' }),
                     one({ key: 'limits.uploadKiBps', kind: 'limit', min: 1 }, { label: 'nj.settings.upload' }),
+                ],
+            },
+            {
+                title: 'nj.settings.uploadSlots',
+                rows: [
+                    one(
+                        { key: 'upload.maxSlots', kind: 'number', min: 0, max: 100 },
+                        {
+                            label: 'nj.settings.maxUploadSlots',
+                            hint: 'nj.settings.maxUploadSlotsHint',
+                            defaultWords: 'nj.settings.automatic',
+                        },
+                    ),
+                    one(
+                        { key: 'upload.slotSpeedKiBps', kind: 'limit', min: 1, noneLabel: 'nj.settings.automatic' },
+                        {
+                            label: 'nj.settings.uploadSlotSpeed',
+                            hint: 'nj.settings.uploadSlotSpeedHint',
+                        },
+                    ),
                 ],
             },
         ],
@@ -849,7 +871,9 @@ export function defaultWords(
             return d;
         case 'limit':
         case 'line':
-            return d === '0' && field.kind === 'limit' ? t('nj.rate.noLimit') : rate(Number(d) * 1024);
+            return d === '0' && field.kind === 'limit'
+                ? t(field.noneLabel ?? 'nj.rate.noLimit')
+                : rate(Number(d) * 1024);
         default:
             return '';
     }

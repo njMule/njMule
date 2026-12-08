@@ -65,6 +65,8 @@ pub const MAX_NEW_CONNECTIONS: u32 = 1_000;
 pub const DEFAULT_UPLOAD_QUEUE: u32 = 5_000;
 pub const MIN_UPLOAD_QUEUE: u32 = 100;
 pub const MAX_UPLOAD_QUEUE: u32 = 100_000;
+/// Simultaneous upload slots at most; 0 chooses automatically from the upload limit.
+pub const MAX_UPLOAD_SLOTS: u32 = 100;
 
 /// The rates are in KiB/s, 0 for unlimited; the directories none for the profile's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +120,10 @@ pub struct Preferences {
     pub search_spam_filter: bool,
     pub new_connections_per_five_seconds: u32,
     pub upload_queue_size: u32,
+    /// Maximum simultaneous upload slots; 0 chooses automatically.
+    pub max_upload_slots: u32,
+    /// Target and per-slot upload speed cap in KiB/s; 0 chooses automatically.
+    pub upload_slot_speed_kibps: u32,
     pub shared_files_visibility: SharedFilesVisibility,
     pub preview_first: bool,
     pub video_player: String,
@@ -204,6 +210,8 @@ impl Default for Preferences {
             search_spam_filter: true,
             new_connections_per_five_seconds: DEFAULT_NEW_CONNECTIONS,
             upload_queue_size: DEFAULT_UPLOAD_QUEUE,
+            max_upload_slots: 0,
+            upload_slot_speed_kibps: 0,
             shared_files_visibility: SharedFilesVisibility::Nobody,
             preview_first: false,
             video_player: String::new(),
@@ -259,6 +267,8 @@ impl Preferences {
         range("ipFilterLevel", self.ip_filter_level, 0, MAX_IP_FILTER_LEVEL)?;
         range("newConnectionsPerFiveSeconds", self.new_connections_per_five_seconds, 1, MAX_NEW_CONNECTIONS)?;
         range("uploadQueueSize", self.upload_queue_size, MIN_UPLOAD_QUEUE, MAX_UPLOAD_QUEUE)?;
+        range("maxUploadSlots", self.max_upload_slots, 0, MAX_UPLOAD_SLOTS)?;
+        range("uploadSlotSpeedKiBps", self.upload_slot_speed_kibps, 0, MAX_RATE_KIBPS)?;
         self.video_player = strip(&self.video_player).to_owned();
         self.video_player_args = strip(&self.video_player_args).to_owned();
         self.bind_interface = strip(&self.bind_interface).to_owned();

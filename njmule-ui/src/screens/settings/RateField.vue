@@ -18,6 +18,8 @@ defineProps<{
     units: RateUnit[];
     /** Whether "No limit" is ticked; no box without. */
     none?: boolean;
+    /** Translation key for the "0" checkbox; defaults to "No limit". */
+    noneLabel?: string;
     /** The speed in bytes too, for a line sold in bits. */
     about?: string;
     tip: string;
@@ -64,7 +66,7 @@ function unitName(unit: RateUnit): string {
                 type="checkbox"
                 :checked="none"
                 @change="emit('none', ($event.target as HTMLInputElement).checked)"
-            />{{ t('nj.rate.noLimit') }}
+            />{{ t(noneLabel ?? 'nj.rate.noLimit') }}
         </label>
         <span v-if="about" class="about">{{ about }}</span>
     </span>

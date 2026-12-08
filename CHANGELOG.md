@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Configurable upload slot controls under **Options → Bandwidth**: a maximum number of simultaneous
+  upload slots (`upload.maxSlots`) and a per-slot upload speed (`upload.slotSpeedKiBps`), while
+  always respecting the overall upload limit.
+
 ### Fixed
 
 - Upload rates now update packet by packet instead of jumping between `0 KB/s` and `36 KB/s` as

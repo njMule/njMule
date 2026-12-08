@@ -161,6 +161,15 @@ fn should_reject_an_invalid_maximum_of_connections() {
 }
 
 #[test]
+fn should_reject_upload_slot_controls_above_their_maximum() {
+    let too_many_slots = Preferences { max_upload_slots: 101, ..Preferences::default() }.validated();
+    let too_fast_slot = Preferences { upload_slot_speed_kibps: 10_000_001, ..Preferences::default() }.validated();
+
+    assert!(too_many_slots.unwrap_err().contains("maxUploadSlots"));
+    assert!(too_fast_slot.unwrap_err().contains("uploadSlotSpeedKiBps"));
+}
+
+#[test]
 fn should_reject_an_unknown_log_level() {
     let refused = Preferences { log_level: "LOUD".to_owned(), ..Preferences::default() }.validated();
 
