@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.4] - 2026-12-08
+
 ### Added
 
 - User log entries for shared folder scans and hashing progress (known files found, current file and
