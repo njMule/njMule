@@ -164,8 +164,12 @@ async function desktopPictures(page, folder, info, go) {
     await step('dialog-share-sensitive', async () => {
         await go('/shared');
         await page.getByRole('button', { name: 'Share a folder' }).click();
-        await dialog().locator('input').first().fill('D:\\');
-        await dialog().getByRole('button', { name: 'Share' }).click();
+        const option = dialog().locator('[role=option]').first();
+        await option.waitFor();
+        if ((await dialog().locator('input').first().inputValue()) === '') {
+            await option.click();
+        }
+        await dialog().getByRole('button', { name: 'Choose this folder' }).click();
         await page.waitForTimeout(500);
         await shotOf(dialog(), folder, 'dialog-share-sensitive');
     });
