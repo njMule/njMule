@@ -1082,6 +1082,7 @@ fn demo_status(down: u64, up: u64, profile: &Preferences) -> EngineStatus {
         forwarding: "off".to_owned(),
         router: String::new(),
         kad_port_taken: None,
+        hashing: None,
     }
 }
 

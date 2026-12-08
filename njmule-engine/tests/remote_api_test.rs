@@ -819,6 +819,16 @@ async fn should_refuse_to_check_a_folder_for_a_guest() {
 }
 
 #[tokio::test]
+async fn should_refuse_to_browse_folders_for_a_guest() {
+    let mut api = Api::new();
+    api.given_the_api_runs_for_its_callers().await;
+
+    api.when_called_as_guest("GET", "/api/v1/folders/browse").await;
+
+    api.then_the_status_is(403);
+}
+
+#[tokio::test]
 async fn should_refuse_the_network_interfaces_to_a_guest() {
     let mut api = Api::new();
     api.given_the_api_runs_for_its_callers().await;
@@ -1666,6 +1676,59 @@ async fn should_tell_what_a_path_names_on_the_engines_computer() {
         api.then_the_status_is(200);
         api.then_the_body_is(&json!({ "kind": kind }).to_string());
     }
+}
+
+#[tokio::test]
+async fn should_list_only_subfolders_in_order_when_browsing_a_folder() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_a_file("note.txt");
+    std::fs::create_dir(api.file("beta")).unwrap();
+    std::fs::create_dir(api.file("Alpha")).unwrap();
+
+    let encoded = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", &api.dir.path().to_string_lossy())
+        .finish();
+    api.when_called("GET", &format!("/api/v1/folders/browse?{encoded}"), "").await;
+
+    api.then_the_status_is(200);
+    let body: Value = serde_json::from_str(&api.body).unwrap();
+    let names: Vec<&str> = body["entries"].as_array().unwrap().iter().map(|e| e["name"].as_str().unwrap()).collect();
+    assert_eq!(names, vec!["Alpha", "beta"]);
+    assert_eq!(body["path"].as_str().unwrap(), api.dir.path().to_string_lossy());
+    assert!(body["parent"].is_string());
+}
+
+#[tokio::test]
+async fn should_list_filesystem_roots_when_browsing_without_a_path() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("GET", "/api/v1/folders/browse", "").await;
+
+    api.then_the_status_is(200);
+    let body: Value = serde_json::from_str(&api.body).unwrap();
+    assert!(body["parent"].is_null());
+    assert!(!body["entries"].as_array().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn should_refuse_browsing_a_file_or_missing_folder() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_a_file("talk.met");
+
+    let file_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", &api.file("talk.met").to_string_lossy())
+        .finish();
+    api.when_called("GET", &format!("/api/v1/folders/browse?{file_query}"), "").await;
+    api.then_the_status_is(400);
+
+    let missing_query = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", &api.file("does-not-exist").to_string_lossy())
+        .finish();
+    api.when_called("GET", &format!("/api/v1/folders/browse?{missing_query}"), "").await;
+    api.then_the_status_is(404);
 }
 
 #[tokio::test]

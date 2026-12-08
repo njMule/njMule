@@ -700,6 +700,7 @@ pub fn status(connected: bool) -> EngineStatus {
         forwarding: "off".to_owned(),
         router: String::new(),
         kad_port_taken: None,
+        hashing: None,
     }
 }
 

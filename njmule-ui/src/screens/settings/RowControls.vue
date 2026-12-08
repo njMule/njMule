@@ -124,7 +124,7 @@ async function browse(field: Field): Promise<void> {
     } else if (field.kind === 'program' || field.kind === 'command') {
         chosen = await platform.chooseFile(props.title, 'EXE', PROGRAM_EXTENSIONS);
     } else {
-        chosen = await platform.chooseFolder(props.title);
+        chosen = await platform.chooseFolder(props.title, shown(field));
     }
     if (chosen) {
         // A program chosen for a command line takes the place of the one typed, before the same arguments.

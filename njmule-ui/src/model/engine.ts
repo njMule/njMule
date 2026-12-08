@@ -216,7 +216,15 @@ async function readStatus(poll: number): Promise<void> {
             return;
         }
         statusPoll = poll;
+        const previous = status.value;
         status.value = s;
+        if (
+            !guest &&
+            previous !== null &&
+            (s.sharedFiles !== previous.sharedFiles || (previous.hashing !== undefined && s.hashing === undefined))
+        ) {
+            void read(api().GET('/shared'), shared);
+        }
         unreachable.value = '';
         if (s.server !== null && connection.value !== 'connected') {
             connection.value = 'connected';

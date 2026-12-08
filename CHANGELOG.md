@@ -10,6 +10,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- User log entries for shared folder scans and hashing progress (known files found, current file and
+  count while hashing, completion summary, and scan or hashing errors) plus a live hashing indicator
+  on the **Shared Files** screen and in `GET /api/v1/status`.
+- Server-side folder browser (`GET /api/v1/folders/browse`) so **Browse…** and **Share a folder**
+  work in the web interface (Docker, NAS, headless) and in remote desktop connections.
+
 ## [0.5.3] - 2026-12-08
 
 ### Added

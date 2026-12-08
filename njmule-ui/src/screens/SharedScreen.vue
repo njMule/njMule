@@ -27,10 +27,11 @@ import { filesHere, revealFile } from '../files';
 import { count, size } from '../format';
 import { t } from '../i18n';
 import { htmlLinks } from '../links';
-import { folders, readShared, shared, type SharedDirectory, type SharedFile } from '../model/engine';
+import { folders, readShared, shared, status, type SharedDirectory, type SharedFile } from '../model/engine';
 import type { Platform } from '../platform';
 import {
     fileKind,
+    hashingText,
     holds,
     mayHoldPersonalFiles,
     nameOf,
@@ -108,6 +109,7 @@ const shown = computed(() => {
     return inPlace.value.filter((f) => words.every((w) => f.name.toLowerCase().includes(w)));
 });
 const chosen = computed(() => shared.value.filter((f) => selected.value.includes(f.hash)));
+const hashingBanner = computed(() => hashingText(status.value?.hashing, t));
 
 function placeName(p: Place): string {
     switch (p.kind) {
@@ -259,37 +261,29 @@ watch(
 );
 
 async function chooseDirectory(): Promise<void> {
-    // A page, or a window on another computer's njMule, reaches no folder of the engine's computer: its path is typed,
-    // in the question.
-    const chosenFolder = filesHere(props.platform)
-        ? await props.platform.chooseFolder(t('nj.shared.shareFolder'))
-        : undefined;
-    // The system's dialog gives none when it is cancelled.
+    const chosenFolder = await props.platform.chooseFolder(t('nj.shared.shareFolder'));
     if (chosenFolder === null) {
         return;
     }
-    const typed = chosenFolder === undefined;
-    if (!typed && mayHoldPersonalFiles(chosenFolder)) {
+    if (mayHoldPersonalFiles(chosenFolder)) {
         await shareEverything(chosenFolder, true);
         return;
     }
     const first = await ask({
         title: t('nj.shared.shareTitle'),
         text: t('nj.shared.shareText'),
-        names: typed ? [] : [chosenFolder],
+        names: [chosenFolder],
         namesFirst: true,
-        field: typed ? { label: t('nj.shared.shareFolder'), value: '' } : undefined,
         check: { label: t('IDS_SHAREDIRSUB'), value: true },
         yes: t('nj.shared.share'),
         no: t('IDS_CANCEL'),
     });
-    if (first === null || (typed && first.field === '')) {
+    if (first === null) {
         return;
     }
-    const path = typed ? first.field : chosenFolder;
-    // A typed path is known only now; a folder the engine knows to be personal comes back as a conflict.
-    if ((typed && mayHoldPersonalFiles(path)) || !(await share(path, first.check, false))) {
-        await shareEverything(path, first.check);
+    // A folder the engine knows to be personal comes back as a conflict.
+    if (!(await share(chosenFolder, first.check, false))) {
+        await shareEverything(chosenFolder, first.check);
     }
 }
 
@@ -604,6 +598,12 @@ onMounted(() => void readDirectories());
                     </DropdownMenuPortal>
                 </DropdownMenuRoot>
             </div>
+            <Tip v-if="hashingBanner" :text="hashingBanner">
+                <div class="hashing-bar" role="status">
+                    <Icon name="HOURGLASS" />
+                    <span class="ellipsis" dir="auto">{{ hashingBanner }}</span>
+                </div>
+            </Tip>
             <DataTable
                 v-model:selected="selected"
                 name="shared"
@@ -775,6 +775,19 @@ onMounted(() => void readDirectories());
     display: flex;
     align-items: center;
     gap: 8px;
+}
+
+.hashing-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 6px 10px;
+    border-radius: 6px;
+    background: var(--color-accent-subtle);
+    color: var(--color-fg-default);
+    --nj-icon-color: var(--color-fg-muted);
+    --nj-icon-size: 16px;
+    min-width: 0;
 }
 
 .filter {

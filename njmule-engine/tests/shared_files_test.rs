@@ -991,7 +991,7 @@ impl Shares {
             }
             files.push(looked);
         }
-        self.take(Listing { files, folders: vec![self.incoming.clone()] });
+        self.take(Listing { files, folders: vec![self.incoming.clone()], warnings: Vec::new() });
     }
 
     fn when_the_shares_are_closed_and_scanned(&mut self) {
@@ -1007,6 +1007,7 @@ impl Shares {
             .map(|looked| match looked {
                 shared_files::Looked::Found(found) => found.name,
                 shared_files::Looked::Unreadable(path) => panic!("{} cannot be read", path.display()),
+                shared_files::Looked::Oversized(path) => panic!("{} is oversized", path.display()),
             })
             .collect();
     }

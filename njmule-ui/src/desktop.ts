@@ -5,10 +5,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Endpoint } from './api/client';
 import { iconPixels } from './file-icons';
-import { t } from './i18n';
+import { pickRemoteFolder } from './folder-picker';
 import type { AppMenuChoice, DesktopSettings, Platform, TrayChoice } from './platform';
 import { unreachable } from './remote';
-import { message } from './toasts';
 
 // The desktop app's window: the shell started the engine (or found it running) and does what the system offers.
 
@@ -99,10 +98,9 @@ function iconImage(data: Uint8Array): string | null {
 export const desktop: Platform = {
     desktop: true,
     endpoint: reached,
-    chooseFolder: async (title) => {
+    chooseFolder: async (title, initial) => {
         if (elsewhere) {
-            message(t('nj.remote.elsewhere'));
-            return null;
+            return pickRemoteFolder(title, initial);
         }
         return invoke<string | null>('choose_folder', { title });
     },

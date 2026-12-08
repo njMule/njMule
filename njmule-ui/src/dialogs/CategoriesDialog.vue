@@ -6,9 +6,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot } from 'reka-ui';
 import { computed, ref, watch } from 'vue';
 import { answer, api, type Schemas } from '../api/client';
-import { filesHere } from '../files';
 import { t } from '../i18n';
-import { categories, type Category } from '../model/engine';
+import { categories, folders, type Category } from '../model/engine';
 import type { Platform } from '../platform';
 import DotSelect from '../screens/transfers/DotSelect.vue';
 import { problem } from '../toasts';
@@ -151,7 +150,7 @@ async function remove(): Promise<void> {
 }
 
 async function browse(): Promise<void> {
-    const folder = await props.platform.chooseFolder(t('IDS_PW_INCOMING'));
+    const folder = await props.platform.chooseFolder(t('IDS_PW_INCOMING'), incoming.value || folders.value.incoming);
     if (folder !== null) {
         incoming.value = folder;
     }
@@ -200,7 +199,7 @@ async function browse(): Promise<void> {
                                         ><input v-model="incoming" dir="ltr" :placeholder="t('nj.settings.defaultDir')"
                                     /></span>
                                 </Tip>
-                                <button class="button" :disabled="!filesHere(platform)" @click.prevent="browse">
+                                <button class="button" @click.prevent="browse">
                                     <Icon name="FOLDER_OPEN" />{{ t('IDS_PW_BROWSE') }}
                                 </button>
                             </span>

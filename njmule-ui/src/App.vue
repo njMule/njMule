@@ -27,6 +27,7 @@ import StatisticsScreen from './screens/StatisticsScreen.vue';
 import TransfersScreen from './screens/TransfersScreen.vue';
 import RemoteDialog from './dialogs/RemoteDialog.vue';
 import AskDialog from './shell/AskDialog.vue';
+import FolderDialog from './shell/FolderDialog.vue';
 import Banner from './shell/Banner.vue';
 import CommandPalette from './shell/CommandPalette.vue';
 import ShortcutsDialog from './shell/ShortcutsDialog.vue';
@@ -516,6 +517,7 @@ onUnmounted(() => {
             <ImportDialog v-model:open="importOpen" :platform="platform" />
             <FirstRunWizard v-model:open="wizardOpen" :platform="platform" @done="wizardDone" />
             <AskDialog />
+            <FolderDialog />
             <AboutDialog />
             <UpdateDialog :platform="platform" :can-open-folders="canOpenFolders" />
             <RemoteDialog v-model:open="remoteOpen" :platform="platform" />

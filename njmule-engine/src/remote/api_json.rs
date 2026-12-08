@@ -313,6 +313,15 @@ pub fn status(status: &EngineStatus, incoming_free: Option<u64>, temp_free: Opti
         if let Some(port) = status.kad_port_taken {
             fields.insert("kadPortTaken".to_owned(), json!(port));
         }
+        // Present while shared files are being hashed.
+        if let Some(hashing) = &status.hashing {
+            let mut obj = Map::new();
+            obj.insert("remaining".to_owned(), json!(hashing.remaining));
+            if let Some(file) = &hashing.file {
+                obj.insert("file".to_owned(), json!(file));
+            }
+            fields.insert("hashing".to_owned(), Value::Object(obj));
+        }
     }
     out
 }

@@ -262,6 +262,31 @@ paths:
                       engine's computer.
         default:
           $ref: "#/components/responses/Error"
+  /folders/browse:
+    get:
+      operationId: browseFolders
+      tags: [engine]
+      summary: Lists the subfolders of a folder on the engine's computer.
+      description: >-
+        Used to choose a folder from a browser or remote desktop window. With no path (or an empty
+        one), lists the filesystem roots (drives on Windows, `/` elsewhere). Never lists files.
+      parameters:
+        - name: path
+          in: query
+          required: false
+          description: Folder on the engine's computer to list; empty or omitted for the roots.
+          schema:
+            type: string
+            maxLength: 4096
+      responses:
+        "200":
+          description: The current folder, its parent and its subfolders.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FolderListing"
+        default:
+          $ref: "#/components/responses/Error"
   /interfaces:
     get:
       operationId: listNetworkInterfaces
@@ -2923,6 +2948,19 @@ components:
             temp:
               type: integer
               format: int64
+        hashing:
+          type: object
+          description: Present while shared files are being hashed.
+          required:
+            - remaining
+          properties:
+            file:
+              type: string
+              description: Name of the file currently being hashed, once the hasher has picked it up.
+            remaining:
+              type: integer
+              minimum: 1
+              description: Files still to hash, including the current one.
     Server:
       type: object
       required:
@@ -3428,6 +3466,28 @@ components:
         temp:
           type: string
           description: Where the downloads' parts are kept until they are finished.
+    FolderListing:
+      type: object
+      required: [path, parent, entries]
+      properties:
+        path:
+          type: string
+          description: Absolute path of the folder listed, or empty when listing Windows drive roots.
+        parent:
+          type: ["string", "null"]
+          description: Path of the parent folder, empty to return to Windows drive roots, or null at the top.
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/FolderEntry"
+    FolderEntry:
+      type: object
+      required: [name, path]
+      properties:
+        name:
+          type: string
+        path:
+          type: string
     NetworkInterface:
       type: object
       required: [name, displayName, addresses]

@@ -290,6 +290,7 @@ mod shared_files_browser_results_test;
 mod shared_files_browser_test;
 mod shared_files_scan_test;
 mod shared_files_test;
+mod shared_hashing_log_test;
 mod socks5_udp_test;
 mod source_exchange_answer_test;
 mod source_exchange_test;

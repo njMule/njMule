@@ -4,6 +4,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
     fileKind,
+    hashingText,
     holds,
     mayHoldPersonalFiles,
     placeKey,
@@ -240,5 +241,38 @@ describe('the kind of a shared file', () => {
 
     function thenTheKindIs(expected: FileKind): void {
         expect(kind).toBe(expected);
+    }
+});
+
+describe('the hashing status text', () => {
+    const translate = (key: string, ...args: unknown[]) => [key, ...args].join(':');
+    let text = '';
+
+    it('should be empty while nothing is hashing', () => {
+        whenFormatting(undefined);
+        thenTheTextIs('');
+    });
+
+    it('should name the single file being hashed', () => {
+        whenFormatting({ file: 'film.mkv', remaining: 1 });
+        thenTheTextIs('nj.shared.hashingOne:film.mkv');
+    });
+
+    it('should name the file and remaining count when more files wait', () => {
+        whenFormatting({ file: 'film.mkv', remaining: 4 });
+        thenTheTextIs('nj.shared.hashing:film.mkv:4');
+    });
+
+    it('should show the count before the first file name arrives', () => {
+        whenFormatting({ remaining: 3 });
+        thenTheTextIs('nj.shared.hashingCount:3');
+    });
+
+    function whenFormatting(hashing: { file?: string; remaining: number } | undefined): void {
+        text = hashingText(hashing, translate);
+    }
+
+    function thenTheTextIs(expected: string): void {
+        expect(text).toBe(expected);
     }
 });

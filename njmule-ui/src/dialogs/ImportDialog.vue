@@ -6,7 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import type { ColumnDef } from '@tanstack/vue-table';
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui';
 import { computed, h, ref, shallowRef, watch } from 'vue';
-import { answer, api, ApiError, endpoint } from '../api/client';
+import { answer, api, ApiError } from '../api/client';
 import { t } from '../i18n';
 import {
     detail,
@@ -18,7 +18,7 @@ import {
     takeEmuleHistory,
     type ImportItem,
 } from '../import';
-import { engineHere, type Platform } from '../platform';
+import type { Platform } from '../platform';
 import { isFullPath } from '../screens/settings/inputs';
 import { problem } from '../toasts';
 import DataTable from '../ui/DataTable.vue';
@@ -47,8 +47,6 @@ const taken = ref(false);
 const takeOff = ref(true);
 const buttons = importButtons(navigator.platform);
 
-// A folder of the engine's computer is chosen from the system's dialog only in the desktop app on that computer.
-const canChoose = computed(() => props.platform.desktop && engineHere(endpoint().url));
 const valid = computed(() => directory.value.trim() !== '' && isFullPath(directory.value.trim()));
 const main = computed(() => (!checked.value ? 'check' : taken.value ? null : 'take'));
 
@@ -79,7 +77,7 @@ watch(
 );
 
 async function browse(): Promise<void> {
-    const folder = await props.platform.chooseFolder(t('nj.import.directory'));
+    const folder = await props.platform.chooseFolder(t('nj.import.directory'), directory.value);
     if (folder !== null) {
         directory.value = folder;
     }
@@ -202,7 +200,7 @@ const columns: ColumnDef<any, Row, any>[] = [
                                 autocomplete="off"
                                 :aria-invalid="directory.trim() !== '' && !valid"
                             />
-                            <button type="button" class="button" :disabled="!canChoose" @click="browse">
+                            <button type="button" class="button" @click="browse">
                                 <Icon name="FOLDER_OPEN" />{{ t('IDS_PW_BROWSE') }}
                             </button>
                         </div>

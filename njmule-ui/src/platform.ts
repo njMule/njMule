@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Endpoint } from './api/client';
+import { pickRemoteFolder } from './folder-picker';
 import type { Glance } from './tray';
 
 // What differs between the desktop app's window, where the shell (Tauri) does what the system offers, and a browser
@@ -28,7 +29,7 @@ export interface Platform {
     /** Where the engine answers and how to prove this interface to it. */
     endpoint(): Promise<Endpoint>;
     /** A folder of the computer the engine runs on, chosen by the user; null when none is or none can be. */
-    chooseFolder(title: string): Promise<string | null>;
+    chooseFolder(title: string, initial?: string): Promise<string | null>;
     /**
      * A file of this computer, chosen by the user among those named {@code kind} with one of the {@code extensions}
      * (any file without them); null when none is or none can be.
@@ -92,8 +93,8 @@ const browser: Platform = {
                   url: 'api/v1',
                   csrf: document.querySelector<HTMLMetaElement>('meta[name="njmule-csrf"]')?.content ?? '',
               },
-    // A page reaches no folder: the user types the path of the engine's computer.
-    chooseFolder: async () => null,
+    // A page browses folders on the engine's computer through the API; local file pickers stay desktop-only.
+    chooseFolder: (title, initial) => pickRemoteFolder(title, initial),
     chooseFile: async () => null,
     onLinks: () => {},
     openFolder: async () => false,

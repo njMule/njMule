@@ -218,6 +218,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/preferences/defaults", get(|| async { Json(api_json::preferences(&Preferences::default())) }))
         .route("/folders", get(folders::<E>))
         .route("/folders/check", post(check_folder))
+        .route("/folders/browse", get(browse_folders))
         .route("/categories", get(categories::<E>).put(set_categories::<E>))
         .route("/shutdown", post(shutdown))
         .route("/status", get(status::<E>))
@@ -452,6 +453,87 @@ async fn check_folder(Body(body): Body) -> Result<Json<Value>, ApiError> {
         }
     };
     Ok(Json(json!({"kind": kind})))
+}
+
+const MAX_BROWSE_ENTRIES: usize = 2_000;
+const MAX_BROWSE_RAW: usize = 20_000;
+
+/// Subfolders of `path` on the engine's computer, for choosing a folder from a browser or remote window.
+/// With no `path` (or an empty one), lists the filesystem roots (drives on Windows, `/` elsewhere).
+async fn browse_folders(Query(query): Query<BTreeMap<String, String>>) -> Result<Json<Value>, ApiError> {
+    let asked = query.get("path").map_or("", String::as_str).trim().to_owned();
+    if asked.contains('\0') {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Invalid folder path."));
+    }
+    tokio::task::spawn_blocking(move || list_subfolders(&asked))
+        .await
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Cannot read folder."))?
+        .map(Json)
+}
+
+fn list_subfolders(asked: &str) -> Result<Value, ApiError> {
+    #[cfg(windows)]
+    if asked.is_empty() {
+        let mut entries = Vec::new();
+        for letter in 'A'..='Z' {
+            let root = format!("{letter}:\\");
+            if std::fs::metadata(&root).is_ok_and(|meta| meta.is_dir()) {
+                entries.push(json!({ "name": root, "path": root }));
+            }
+        }
+        return Ok(json!({ "path": "", "parent": Value::Null, "entries": entries }));
+    }
+
+    let target = if asked.is_empty() {
+        PathBuf::from("/")
+    } else {
+        std::path::absolute(asked).map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid path: {e}")))?
+    };
+    if !target.is_dir() {
+        if target.exists() {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Not a folder: {}", target.display())));
+        }
+        return Err(ApiError::new(StatusCode::NOT_FOUND, format!("Folder not found: {}", target.display())));
+    }
+    let read = std::fs::read_dir(&target).map_err(|e| {
+        let status = if e.kind() == std::io::ErrorKind::PermissionDenied {
+            StatusCode::FORBIDDEN
+        } else {
+            StatusCode::BAD_REQUEST
+        };
+        ApiError::new(status, format!("Cannot read folder: {e}"))
+    })?;
+    let mut dirs: Vec<(String, String)> = Vec::new();
+    for entry in read.take(MAX_BROWSE_RAW).flatten() {
+        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
+        if !is_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path().to_string_lossy().into_owned();
+        dirs.push((name, path));
+    }
+    dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    dirs.truncate(MAX_BROWSE_ENTRIES);
+    let entries: Vec<Value> = dirs.into_iter().map(|(name, path)| json!({ "name": name, "path": path })).collect();
+    let parent = parent_of(&target);
+    Ok(json!({
+        "path": target.to_string_lossy(),
+        "parent": parent,
+        "entries": entries,
+    }))
+}
+
+fn parent_of(dir: &std::path::Path) -> Option<String> {
+    let parent = dir.parent().map(|p| p.to_string_lossy().into_owned());
+    #[cfg(windows)]
+    {
+        parent.or_else(|| Some(String::new()))
+    }
+    #[cfg(not(windows))]
+    {
+        parent
+    }
 }
 
 async fn shared_directories<E: NjMuleEngine>(State(engine): State<E>) -> Json<Value> {

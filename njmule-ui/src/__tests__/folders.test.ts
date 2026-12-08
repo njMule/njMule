@@ -85,9 +85,15 @@ describe('the Browse button of a path', () => {
         },
     );
 
-    it.each<Kind>(['folder', 'command'])('should leave a %s of another computer typed', (kind) => {
+    it('should browse a folder of another computer through the API', () => {
         givenAWindow(true, ELSEWHERE);
-        whenAskedWhetherItBrowses(kind);
+        whenAskedWhetherItBrowses('folder');
+        thenItBrowses(true);
+    });
+
+    it('should leave a command of another computer typed', () => {
+        givenAWindow(true, ELSEWHERE);
+        whenAskedWhetherItBrowses('command');
         thenItBrowses(false);
     });
 
@@ -97,7 +103,13 @@ describe('the Browse button of a path', () => {
         thenItBrowses(true);
     });
 
-    it.each<Kind>(['folder', 'sound'])('should leave a %s typed in a browser', (kind) => {
+    it('should browse a folder in a browser through the API', () => {
+        givenAWindow(false, HERE);
+        whenAskedWhetherItBrowses('folder');
+        thenItBrowses(true);
+    });
+
+    it.each<Kind>(['command', 'sound', 'program'])('should leave a %s typed in a browser', (kind) => {
         givenAWindow(false, HERE);
         whenAskedWhetherItBrowses(kind);
         thenItBrowses(false);

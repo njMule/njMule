@@ -7,6 +7,15 @@
 use crate::api::kad_info::KadInfo;
 use crate::api::server_info::ServerInfo;
 
+/// Shared files being hashed right now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HashingStatus {
+    /// Name of the file being hashed now, once the hasher has picked it up.
+    pub file: Option<String>,
+    /// Files still to hash, including the current one.
+    pub remaining: usize,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineStatus {
     /// The server we are logged in to.
@@ -47,4 +56,6 @@ pub struct EngineStatus {
     pub router: String,
     /// The UDP port Kad wants while another program holds it.
     pub kad_port_taken: Option<u16>,
+    /// Shared files being hashed right now; `None` while the hasher is idle.
+    pub hashing: Option<HashingStatus>,
 }

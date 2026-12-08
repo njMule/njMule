@@ -326,9 +326,15 @@ impl<'a, W: Write> RemoteControl<'a, W> {
             network_commands::size(u64_field(&s, "uploadBytesPerSecond")),
             network_commands::size(u64_field(&s, "uploaded"))
         );
+        let hashing = s
+            .get("hashing")
+            .and_then(|h| h.get("remaining"))
+            .and_then(Value::as_u64)
+            .filter(|&n| n > 0)
+            .map_or_else(String::new, |n| format!(" ({n} hashing)"));
         let _ = writeln!(
             self.out,
-            "Downloads: {}, uploads {}, queued {}, shared files {}",
+            "Downloads: {}, uploads {}, queued {}, shared files {}{hashing}",
             u64_field(&s, "downloads"),
             u64_field(&s, "uploads"),
             u64_field(&s, "queued"),

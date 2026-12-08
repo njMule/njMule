@@ -240,3 +240,19 @@ function privateInHome(
     }
     return false;
 }
+
+/** Live status text for the shared files being hashed now; empty while the hasher is idle. */
+export function hashingText(
+    hashing: { file?: string; remaining: number } | undefined,
+    translate: (key: string, ...args: unknown[]) => string,
+): string {
+    if (hashing === undefined || hashing.remaining <= 0) {
+        return '';
+    }
+    if (hashing.file) {
+        return hashing.remaining > 1
+            ? translate('nj.shared.hashing', hashing.file, hashing.remaining)
+            : translate('nj.shared.hashingOne', hashing.file);
+    }
+    return translate('nj.shared.hashingCount', hashing.remaining);
+}

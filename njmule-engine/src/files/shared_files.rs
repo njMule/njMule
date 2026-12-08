@@ -153,6 +153,8 @@ pub enum Looked {
     Found(Found),
     /// There but not to be looked at, such as a locked file: shared, it stays so.
     Unreadable(PathBuf),
+    /// Larger than the eD2K maximum file size; never shared.
+    Oversized(PathBuf),
 }
 
 /// What is never shared: what lies in or below the configuration folder and the other private ones, the home itself,
@@ -188,6 +190,8 @@ pub struct Listing {
     pub files: Vec<Looked>,
     /// The folders read: the shared ones and the subfolders of the trees, which changes in are watched for.
     pub folders: Vec<PathBuf>,
+    /// Warnings raised while listing: private or unreadable folders, files above the size limit.
+    pub warnings: Vec<String>,
 }
 
 /// What a scan or a hash changed.
@@ -588,6 +592,7 @@ impl SharedFiles {
                 Looked::Unreadable(path) => {
                     seen.insert(path);
                 }
+                Looked::Oversized(_) => {}
             }
         }
         let gone: Vec<SharedFile> = self.by_path.values().filter(|file| !seen.contains(&file.path)).cloned().collect();
@@ -848,6 +853,11 @@ impl SharedFiles {
         self.files.values()
     }
 
+    /// Number of files waiting to be hashed or being hashed now.
+    pub fn hashing_count(&self) -> usize {
+        self.hashing.len()
+    }
+
     pub fn get(&self, hash: &[u8; 16]) -> Option<&SharedFile> {
         self.files.get(hash)
     }
@@ -1032,23 +1042,37 @@ pub fn list(places: &Places) -> Listing {
     }
     let mut files = Vec::new();
     let mut read = Vec::new();
+    let mut warnings = Vec::new();
     for folder in folders {
         if !folder.is_dir() {
             continue;
         }
         if places.private.holds(&folder) {
-            tracing::warn!("Not sharing the private folder {}", folder.display());
+            let line = format!("Not sharing the private folder {}", folder.display());
+            tracing::warn!("{line}");
+            warnings.push(line);
             continue;
         }
         match files_in(&folder) {
             Ok(looked) => {
-                files.extend(looked);
+                for item in looked {
+                    if let Looked::Oversized(path) = &item {
+                        let line = format!("Skipped {}: larger than the eD2K size limit", path.display());
+                        tracing::warn!("{line}");
+                        warnings.push(line);
+                    }
+                    files.push(item);
+                }
                 read.push(folder);
             }
-            Err(e) => tracing::warn!("Cannot list the shared folder {}: {e}", folder.display()),
+            Err(e) => {
+                let line = format!("Cannot list the shared folder {}: {e}", folder.display());
+                tracing::warn!("{line}");
+                warnings.push(line);
+            }
         }
     }
-    Listing { files, folders: read }
+    Listing { files, folders: read, warnings }
 }
 
 /// The files of `folder` that may be shared, looked at one by one, without going into its folders: a file gone
@@ -1057,7 +1081,7 @@ pub fn files_in(folder: &Path) -> io::Result<impl Iterator<Item = Looked> + use<
     Ok(fs::read_dir(folder)?.filter_map(Result::ok).filter_map(|entry| {
         let path = entry.path();
         match look(&path) {
-            Ok(found) => found.map(Looked::Found),
+            Ok(looked) => looked,
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
                 tracing::debug!("Cannot look at {}: {e}", path.display());
@@ -1068,21 +1092,24 @@ pub fn files_in(folder: &Path) -> io::Result<impl Iterator<Item = Looked> + use<
 }
 
 // A file that may be shared: a complete file of our own, neither empty, hidden nor one other programs keep.
-fn look(path: &Path) -> io::Result<Option<Found>> {
+fn look(path: &Path) -> io::Result<Option<Looked>> {
     // Looked at again, not as the folder was listed: a file gone meanwhile is seen gone.
     let metadata = fs::symlink_metadata(path)?;
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
-    if !metadata.is_file()
-        || metadata.len() == 0
-        || metadata.len() > ed2k::MAX_FILE_SIZE
-        || is_hidden(name, &metadata)
-        || is_skipped(name)
-    {
+    if !metadata.is_file() || metadata.len() == 0 || is_hidden(name, &metadata) || is_skipped(name) {
         return Ok(None);
     }
-    Ok(Some(Found { path: path.to_path_buf(), name: name.to_owned(), size: metadata.len(), mtime: mtime(&metadata) }))
+    if metadata.len() > ed2k::MAX_FILE_SIZE {
+        return Ok(Some(Looked::Oversized(path.to_path_buf())));
+    }
+    Ok(Some(Looked::Found(Found {
+        path: path.to_path_buf(),
+        name: name.to_owned(),
+        size: metadata.len(),
+        mtime: mtime(&metadata),
+    })))
 }
 
 // The subfolders of a tree, without hidden or private ones, never through a link or a junction: so never out of the

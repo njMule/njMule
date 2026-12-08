@@ -5,14 +5,14 @@ SPDX-License-Identifier: GPL-3.0-or-later
 <script setup lang="ts">
 import { DialogContent, DialogDescription, DialogOverlay, DialogPortal, DialogRoot, DialogTitle } from 'reka-ui';
 import { computed, nextTick, ref, watch } from 'vue';
-import { answer, api, ApiError, endpoint } from '../api/client';
+import { answer, api, ApiError } from '../api/client';
 import { ask } from '../ask';
 import logo from '../assets/njmule-icon.svg';
 import { rate } from '../format';
 import { emuleProfile } from '../import';
 import { keptLanguage, language, LANGUAGES, t } from '../i18n';
 import { preferences } from '../model/engine';
-import { engineHere, type Platform } from '../platform';
+import type { Platform } from '../platform';
 import FieldInput from '../screens/settings/FieldInput.vue';
 import { isFullPath, nickRules, numberRules, rateKib, rateRules, rateText } from '../screens/settings/inputs';
 import RateField from '../screens/settings/RateField.vue';
@@ -126,8 +126,6 @@ const pageValid = computed(() => {
             return true;
     }
 });
-// A folder of the engine's computer is chosen from the system's dialog only in the desktop app on that computer.
-const canChoose = computed(() => props.platform.desktop && engineHere(endpoint().url));
 const portChoice = computed(() => `${tcp.value},${udp.value},${upnp.value}`);
 
 function stepName(p: WizardPage): string {
@@ -252,7 +250,7 @@ function enter(e: KeyboardEvent): void {
 }
 
 async function browseIncoming(): Promise<void> {
-    const folder = await props.platform.chooseFolder(t('IDS_PW_INCOMING'));
+    const folder = await props.platform.chooseFolder(t('IDS_PW_INCOMING'), incoming.value);
     if (folder !== null) {
         incoming.value = folder;
     }
@@ -260,20 +258,7 @@ async function browseIncoming(): Promise<void> {
 
 // A folder where personal or system files may be is asked about first, as in the shared files.
 async function addShared(): Promise<void> {
-    let folder: string | null;
-    if (canChoose.value) {
-        folder = await props.platform.chooseFolder(t('nj.shared.shareFolder'));
-    } else {
-        // A page reaches no folder: the path of the engine's computer is typed.
-        const typed = await ask({
-            title: t('nj.shared.shareTitle'),
-            text: t('nj.shared.shareText'),
-            field: { label: t('nj.shared.shareFolder'), value: '' },
-            yes: t('nj.shared.share'),
-            no: t('IDS_CANCEL'),
-        });
-        folder = typed === null || typed.field === '' ? null : typed.field;
-    }
+    const folder = await props.platform.chooseFolder(t('nj.shared.shareFolder'));
     if (folder === null || shared.value.some((s) => s.path === folder)) {
         return;
     }
@@ -464,7 +449,7 @@ async function share(path: string, everything: boolean): Promise<void> {
                                         autocomplete="off"
                                         :aria-invalid="!incomingValid"
                                     />
-                                    <button type="button" class="button" :disabled="!canChoose" @click="browseIncoming">
+                                    <button type="button" class="button" @click="browseIncoming">
                                         <Icon name="FOLDER_OPEN" />{{ t('IDS_PW_BROWSE') }}
                                     </button>
                                 </div>

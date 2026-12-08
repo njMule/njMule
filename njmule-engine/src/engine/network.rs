@@ -310,6 +310,7 @@ enum Tick {
     Second,
     Uploads,
     Search(Timer),
+    Hashing(Found),
     Hashed(Found, Result<FileHashes, String>),
     // What a scan of the shared folders read.
     Listed(Listing),
@@ -1457,6 +1458,7 @@ impl Network {
                 self.searches.timer(timer, &self.servers, connected, &mut effects);
                 self.search_effects(effects);
             }
+            Tick::Hashing(found) => self.shares_hashing(found),
             Tick::Hashed(found, hashes) => self.shares_hashed(found, hashes),
             Tick::Listed(listing) => self.shares_listed(listing),
             Tick::SharesChanged => self.shares_watched(),
@@ -2866,6 +2868,7 @@ impl Network {
             forwarding: self.upnp.answer.name().to_owned(),
             router: self.upnp.router.clone(),
             kad_port_taken: Some(self.kad.port_taken).filter(|port| *port != 0),
+            hashing: self.shares_hashing_status(),
         }
     }
 

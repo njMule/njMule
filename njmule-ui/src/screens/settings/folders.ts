@@ -39,12 +39,15 @@ export function checkPathSoon(path: string): void {
 }
 
 /**
- * Whether Browse chooses the path of an option of {@code kind} here: a folder or a command line of the engine's
- * computer only in the desktop app's window on that computer, a sound or a program of this one in any desktop window;
- * elsewhere the path is typed.
+ * Whether Browse chooses the path of an option of {@code kind}: folders on the engine's computer can always be browsed
+ * (natively on the engine's computer, through the API elsewhere); a command line only in the desktop app on the
+ * engine's computer, and a sound or program in any desktop window.
  */
 export function browsesHere(kind: Kind, platform: Platform): boolean {
-    return kind === 'folder' || kind === 'command' ? filesHere(platform) : platform.desktop;
+    if (kind === 'folder') {
+        return true;
+    }
+    return kind === 'command' ? filesHere(platform) : platform.desktop;
 }
 
 /** Whether a folder option can take {@code path}: empty for the default folder, or a path that names no file. */

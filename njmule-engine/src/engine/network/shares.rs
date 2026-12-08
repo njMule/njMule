@@ -14,6 +14,7 @@ use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
 
 use super::{Network, Tick};
+use crate::api::engine_status::HashingStatus;
 use crate::api::log_line::Level as LogLevel;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
@@ -47,6 +48,13 @@ pub(super) struct SharesSide {
     // since the shared files last took it.
     priorities: Arc<Mutex<HashMap<[u8; 16], UploadPriority>>>,
     counted: Arc<Mutex<HashMap<[u8; 16], Tally>>>,
+    // Log and live-status state for scans and hashing batches.
+    first_scan_logged: bool,
+    user_scan_requested: bool,
+    reported_warnings: HashSet<String>,
+    current_hashing: Option<String>,
+    batch_hashed: usize,
+    batch_failed: usize,
 }
 
 // Requests, slots and bytes of a file.
@@ -130,6 +138,9 @@ impl SharesSide {
         let started = std::thread::Builder::new().name("njmule-hasher".to_owned()).spawn(move || {
             // Ends once the network is gone.
             for found in files {
+                if ticks.send(Tick::Hashing(found.clone())).is_err() {
+                    return;
+                }
                 let hashes = shared_files::hash(&found).map_err(|e| e.to_string());
                 if ticks.send(Tick::Hashed(found, hashes)).is_err() {
                     return;
@@ -149,6 +160,12 @@ impl SharesSide {
             folders: (Vec::new(), Vec::new()),
             priorities: Arc::default(),
             counted: Arc::default(),
+            first_scan_logged: false,
+            user_scan_requested: false,
+            reported_warnings: HashSet::new(),
+            current_hashing: None,
+            batch_hashed: 0,
+            batch_failed: 0,
         }
     }
 
@@ -194,21 +211,111 @@ impl Network {
 
     pub(super) fn shares_listed(&mut self, listing: Listing) {
         self.shares.scanning = false;
+        let warnings: HashSet<String> = listing.warnings.iter().cloned().collect();
+        for warning in &listing.warnings {
+            if !self.shares.reported_warnings.contains(warning) {
+                self.user_log(LogLevel::Warning, warning.clone());
+            }
+        }
+        self.shares.reported_warnings = warnings;
         let changes = self.shared_files.scanned(listing);
+        let queued = changes.to_hash.len();
+        let known = self.shared_files.files().count();
+        let remaining = self.shared_files.hashing_count();
+        let announce = !self.shares.first_scan_logged || self.shares.user_scan_requested;
+        if queued > 0 {
+            if announce {
+                self.user_log(
+                    LogLevel::Info,
+                    format!(
+                        "Found {known} shared {}, hashing {remaining} new {}",
+                        plural(known, "file", "files"),
+                        plural(remaining, "file", "files"),
+                    ),
+                );
+            } else {
+                self.user_log(
+                    LogLevel::Info,
+                    format!("Found {queued} new {} to hash", plural(queued, "file", "files")),
+                );
+            }
+        } else if announce {
+            if remaining == 0 {
+                self.user_log(LogLevel::Info, format!("Found {known} shared {}", plural(known, "file", "files")));
+            } else {
+                self.user_log(
+                    LogLevel::Info,
+                    format!("Found {known} shared {}, {remaining} still hashing", plural(known, "file", "files")),
+                );
+            }
+        }
+        self.shares.first_scan_logged = true;
+        self.shares.user_scan_requested = false;
         self.shares_changed(changes);
         if std::mem::take(&mut self.shares.again) {
             self.scan_shares();
         }
     }
 
+    pub(super) fn shares_hashing(&mut self, found: Found) {
+        let remaining = self.shared_files.hashing_count();
+        self.shares.current_hashing = Some(found.name.clone());
+        let done = self.shares.batch_hashed.saturating_add(self.shares.batch_failed);
+        let total = done.saturating_add(remaining);
+        if total > 1 {
+            self.user_log(LogLevel::Info, format!("Hashing {} ({} of {total})", found.name, done.saturating_add(1)));
+        } else {
+            self.user_log(LogLevel::Info, format!("Hashing {}", found.name));
+        }
+    }
+
     pub(super) fn shares_hashed(&mut self, found: Found, hashes: Result<FileHashes, String>) {
+        let name = found.name.clone();
+        if self.shares.current_hashing.as_deref() == Some(name.as_str()) {
+            self.shares.current_hashing = None;
+        }
+        let error = hashes.as_ref().err().cloned();
         let changes = self.shared_files.hashed(found, hashes);
-        for sharing in &changes.sharing {
-            if let Sharing::Shared(file) = sharing {
-                tracing::info!("Sharing {}", file.name);
+        if let Some(reason) = error {
+            if changes.to_hash.is_empty() {
+                self.shares.batch_failed = self.shares.batch_failed.saturating_add(1);
+                self.user_log(LogLevel::Error, format!("Cannot hash {name}: {reason}"));
+            }
+        } else if changes.rescan {
+            self.user_log(LogLevel::Warning, format!("{name} changed while hashing, will retry"));
+        } else {
+            self.shares.batch_hashed = self.shares.batch_hashed.saturating_add(1);
+            for sharing in &changes.sharing {
+                if let Sharing::Shared(file) = sharing {
+                    tracing::info!("Sharing {}", file.name);
+                }
             }
         }
         self.shares_changed(changes);
+        if self.shared_files.hashing_count() == 0 && (self.shares.batch_hashed > 0 || self.shares.batch_failed > 0) {
+            if self.shares.batch_failed == 0 {
+                if self.shares.batch_hashed == 1 {
+                    self.user_log(LogLevel::Success, format!("Finished hashing {name}"));
+                } else {
+                    self.user_log(LogLevel::Success, format!("Finished hashing {} files", self.shares.batch_hashed));
+                }
+            } else {
+                self.user_log(
+                    LogLevel::Warning,
+                    format!(
+                        "Finished hashing: {} shared, {} failed",
+                        self.shares.batch_hashed, self.shares.batch_failed
+                    ),
+                );
+            }
+            self.shares.batch_hashed = 0;
+            self.shares.batch_failed = 0;
+        }
+    }
+
+    pub(super) fn shares_hashing_status(&self) -> Option<HashingStatus> {
+        let remaining = self.shared_files.hashing_count();
+        (remaining > 0).then(|| HashingStatus { file: self.shares.current_hashing.clone(), remaining })
     }
 
     /// Each second: a scan when one is due, the shared folders changed or the incoming or private folders are others,
@@ -249,12 +356,14 @@ impl Network {
         let (incoming, private) = self.share_folders();
         self.shared_files.set_folders(incoming, private);
         self.shared_files.add_directory(dir, subdirectories)?;
+        self.shares.user_scan_requested = true;
         self.scan_shares();
         Ok(())
     }
 
     pub(super) fn unshare_directory(&mut self, dir: &Path) -> Result<(), String> {
         self.shared_files.remove_directory(dir).map_err(|e| format!("Cannot save the shared folders: {e}"))?;
+        self.shares.user_scan_requested = true;
         self.scan_shares();
         Ok(())
     }
@@ -351,4 +460,8 @@ impl Network {
 fn later(wait: Duration) -> Instant {
     let now = Instant::now();
     now.checked_add(wait).unwrap_or(now)
+}
+
+fn plural<'a>(count: usize, one: &'a str, many: &'a str) -> &'a str {
+    if count == 1 { one } else { many }
 }
