@@ -2720,3 +2720,324 @@ async fn should_pass_a_clients_udp_test_request_to_kad_with_its_address() {
 
     uploads.then_kad_hears_of_the_udp_test("127.0.0.1", 4673, 5000, false).await;
 }
+
+// Deterministic driver for rate, budget and part-rotation scenarios: no wall-clock timer ticks,
+// every 100 ms tick advances the manager's clock by exactly upload_manager::TICK.
+struct SteppedUploads {
+    dir: tempfile::TempDir,
+    manager: UploadManager,
+    reads: mpsc::UnboundedReceiver<BlockRead>,
+    _events: mpsc::UnboundedReceiver<LinkEvent>,
+    events_in: mpsc::UnboundedSender<LinkEvent>,
+    ours: Hello,
+    file: Option<SharedFile>,
+    links: HashMap<LinkId, (LinkHandle, Hello)>,
+    clients: HashMap<u8, (LinkId, tokio::io::ReadHalf<tokio::io::DuplexStream>)>,
+    next_link: LinkId,
+    settings: Settings,
+    now: Instant,
+    received_per_client: HashMap<u8, u64>,
+    requeued_at_bytes: Option<u64>,
+}
+
+impl SteppedUploads {
+    fn new(max_upload_kibps: u32) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let (reads_in, reads) = mpsc::unbounded_channel();
+        let (events_in, events) = mpsc::unbounded_channel();
+        let credits = Credits::load(dir.path(), Box::new(|| 0));
+        let settings = Settings { max_upload_kibps, queue_size: 100, obfuscation: false, friend_slot: None };
+        let manager = UploadManager::new(reads_in, credits, settings);
+        let ours = Hello::of(OURS, 0, 4662, &plain("njMule"), 0, 0);
+        Self {
+            dir,
+            manager,
+            reads,
+            _events: events,
+            events_in,
+            ours,
+            file: None,
+            links: HashMap::new(),
+            clients: HashMap::new(),
+            next_link: 1,
+            settings,
+            now: Instant::now(),
+            received_per_client: HashMap::new(),
+            requeued_at_bytes: None,
+        }
+    }
+
+    fn given_an_incompressible_shared_file(&mut self, name: &str, size: usize) {
+        let path = self.dir.path().join(name);
+        let bytes = random(size, 7);
+        std::fs::write(&path, &bytes).unwrap();
+        let shared = SharedFile {
+            hash: [0xD1; 16],
+            name: name.to_owned(),
+            size: size as u64,
+            path,
+            mtime: 0,
+            part_hashes: Vec::new(),
+            aich_hash: None,
+        };
+        self.file = Some(shared);
+    }
+
+    fn finder(&self) -> impl Fn(&[u8; 16]) -> Option<Uploadable> + use<> {
+        let file = self.file.clone();
+        move |hash: &[u8; 16]| file.as_ref().filter(|f| f.hash == *hash).map(Uploadable::of)
+    }
+
+    fn given_the_limit(&mut self, max_upload_kibps: u32) {
+        self.settings.max_upload_kibps = max_upload_kibps;
+    }
+
+    async fn given_a_client_with_a_slot(&mut self, seed: u8) {
+        self.connect_client(seed, 0x0100_0000 + u32::from(seed)).await;
+        let file = self.file.as_ref().unwrap().hash;
+        self.deliver_to_manager(seed, client_messages::for_file(client::STARTUPLOADREQ, &file));
+        let packet = self.read_client_packet(seed).await;
+        assert_eq!((packet.protocol(), packet.opcode()), (protocol::EDONKEY, client::ACCEPTUPLOADREQ));
+    }
+
+    async fn given_a_waiting_firewalled_client(&mut self, seed: u8) {
+        self.connect_client(seed, LOW_ID + u32::from(seed)).await;
+        let file = self.file.as_ref().unwrap().hash;
+        self.deliver_to_manager(seed, client_messages::for_file(client::STARTUPLOADREQ, &file));
+        let packet = self.read_client_packet(seed).await;
+        assert_eq!((packet.protocol(), packet.opcode()), (protocol::EMULE, extended::QUEUERANKING));
+        let link = self.clients.get(&seed).unwrap().0;
+        self.manager.closed(link);
+    }
+
+    async fn connect_client(&mut self, seed: u8, client_id: u32) {
+        let (server_io, client_io) = tokio::io::duplex(4 << 20);
+        let (server_in, server_out) = tokio::io::split(server_io);
+        let (client_in, _client_out) = tokio::io::split(client_io);
+        let remote = SocketAddr::from((Ipv4Addr::new(10, 0, 0, seed), 4000 + u16::from(seed)));
+        let connection = TcpConnection::over(server_in, server_out, remote, None, frame_limits::client);
+        let id = self.next_link;
+        self.next_link += 1;
+        let handle = peer_link::start(id, connection, self.events_in.clone());
+        let nick = format!("peer-{seed}");
+        let peer = Hello::of([seed; 16], client_id, 4662 + u16::from(seed), &plain(&nick), 0, 0);
+        self.links.insert(id, (handle, peer));
+        self.clients.insert(seed, (id, client_in));
+    }
+
+    fn deliver_to_manager(&mut self, seed: u8, packet: Packet) {
+        let id = self.clients.get(&seed).unwrap().0;
+        let (handle, peer) = self.links.get(&id).unwrap().clone();
+        let find = self.finder();
+        let visible = || None;
+        let sources = |_: &[u8; 16]| None;
+        self.manager.received(&handle, &peer, true, &packet, &self.ours, &find, &visible, &sources, self.now);
+    }
+
+    async fn read_client_packet(&mut self, seed: u8) -> Packet {
+        let (_, input) = self.clients.get_mut(&seed).unwrap();
+        tokio::time::timeout(WAIT, read_packet(input, &frame_limits::client))
+            .await
+            .expect("packet in time")
+            .unwrap()
+            .expect("stream open")
+    }
+
+    async fn drain_client_data(&mut self, seed: u8) -> (u64, bool) {
+        let mut bytes = 0u64;
+        let mut ended = false;
+        let (_, input) = self.clients.get_mut(&seed).unwrap();
+        while let Ok(Ok(Some(packet))) =
+            tokio::time::timeout(Duration::from_millis(5), read_packet(input, &frame_limits::client)).await
+        {
+            match (packet.protocol(), packet.opcode()) {
+                (protocol::EDONKEY, client::SENDINGPART) => {
+                    let part = SendingPart::decode(&packet).unwrap();
+                    bytes += part.data.len() as u64;
+                }
+                (protocol::EDONKEY, client::OUTOFPARTREQS) => {
+                    ended = true;
+                }
+                _ => {}
+            }
+        }
+        *self.received_per_client.entry(seed).or_default() += bytes;
+        (bytes, ended)
+    }
+
+    async fn flush_reads(&mut self) {
+        let find = self.finder();
+        while let Ok(read) = self.reads.try_recv() {
+            self.manager.block_read(read, &find, self.now);
+        }
+    }
+
+    async fn step_ticks(&mut self, ticks: usize) {
+        let find = self.finder();
+        for _ in 0..ticks {
+            self.now += upload_manager::TICK;
+            self.manager.tick(self.settings, &find, self.now);
+            // Wait briefly for any spawned disk read to finish so the next tick sees its packets.
+            if let Ok(Some(read)) = tokio::time::timeout(Duration::from_millis(50), self.reads.recv()).await {
+                self.manager.block_read(read, &find, self.now);
+            }
+            self.flush_reads().await;
+            let seeds: Vec<u8> = self.clients.keys().copied().collect();
+            for seed in seeds {
+                self.drain_client_data(seed).await;
+            }
+        }
+    }
+
+    async fn when_the_client_requests_a_block_and_ticks_pass(&mut self, seed: u8, length: u64, ticks: usize) {
+        let file = self.file.as_ref().unwrap().hash;
+        self.deliver_to_manager(seed, blocks(file, &[Range { start: 0, end: length }]));
+        if let Some(read) = tokio::time::timeout(WAIT, self.reads.recv()).await.unwrap() {
+            let find = self.finder();
+            self.manager.block_read(read, &find, self.now);
+        }
+        self.step_ticks(ticks).await;
+    }
+
+    async fn when_clients_request_blocks_and_ticks_pass(&mut self, seeds: &[u8], length: u64, ticks: usize) {
+        let file = self.file.as_ref().unwrap().hash;
+        for &seed in seeds {
+            self.deliver_to_manager(seed, blocks(file, &[Range { start: 0, end: length }]));
+        }
+        let find = self.finder();
+        for _ in seeds {
+            if let Some(read) = tokio::time::timeout(WAIT, self.reads.recv()).await.unwrap() {
+                self.manager.block_read(read, &find, self.now);
+            }
+        }
+        self.step_ticks(ticks).await;
+    }
+
+    async fn when_the_client_pipelines_blocks_across_the_part_limit(&mut self, seed: u8) {
+        let file = self.file.as_ref().unwrap().hash;
+        let size = self.file.as_ref().unwrap().size;
+        let mut next_offset = 0u64;
+        // Keep three blocks queued ahead on the server, just like a real client.
+        let request_more = |this: &mut Self, offset: &mut u64| {
+            let mut ranges = Vec::new();
+            for _ in 0..3 {
+                if *offset >= size {
+                    break;
+                }
+                let end = (*offset + MAX_BLOCK).min(size);
+                ranges.push(Range { start: *offset, end });
+                *offset = end;
+            }
+            if !ranges.is_empty() {
+                this.deliver_to_manager(seed, blocks(file, &ranges));
+            }
+        };
+        request_more(self, &mut next_offset);
+        let find = self.finder();
+        for _ in 0..200 {
+            self.now += upload_manager::TICK;
+            self.manager.tick(self.settings, &find, self.now);
+            while let Ok(Some(read)) = tokio::time::timeout(Duration::from_millis(50), self.reads.recv()).await {
+                self.manager.block_read(read, &find, self.now);
+                // Pipeline the next batch before the current block finishes.
+                if next_offset < size {
+                    request_more(self, &mut next_offset);
+                }
+            }
+            let (_, ended) = self.drain_client_data(seed).await;
+            if ended {
+                self.requeued_at_bytes = Some(*self.received_per_client.get(&seed).unwrap_or(&0));
+                return;
+            }
+        }
+    }
+
+    fn then_both_slot_and_total_rates_are_positive_before_the_block_finishes(&mut self, seed: u8, block_length: u64) {
+        let got = *self.received_per_client.get(&seed).unwrap_or(&0);
+        assert!(got > 0 && got < block_length, "block still in flight: got {got} of {block_length}");
+        let uploads = self.manager.uploads(self.now);
+        let slot = uploads.iter().find(|u| u.user_hash == [seed; 16]).expect("slot present");
+        let total = self.manager.rate(self.now);
+        assert!(slot.rate > 0, "slot rate should be positive mid-block, was 0");
+        assert!(total > 0, "total upload rate should be positive mid-block, was 0");
+    }
+
+    fn then_bytes_sent_stay_within_the_limit(&self, seed: u8, kibps: u32, seconds: u64) {
+        let got = *self.received_per_client.get(&seed).unwrap_or(&0);
+        let expected = u64::from(kibps) * 1024 * seconds;
+        // One packet of slack (CHUNK = 10 KiB) for packet-granularity rounding.
+        let slack = 13_000;
+        assert!(
+            got <= expected + slack && got + slack >= expected,
+            "expected about {expected} bytes in {seconds}s at {kibps} KiB/s, got {got}"
+        );
+    }
+
+    fn then_the_slots_shared_the_bandwidth_evenly(&self, seeds: &[u8]) {
+        let amounts: Vec<u64> = seeds.iter().map(|s| *self.received_per_client.get(s).unwrap_or(&0)).collect();
+        let min = *amounts.iter().min().unwrap();
+        let max = *amounts.iter().max().unwrap();
+        assert!(min > 0, "every slot must receive data: {amounts:?}");
+        assert!(max - min <= 13_000, "round-robin should stay within one packet: {amounts:?}");
+    }
+
+    fn then_the_slot_was_requeued_right_after_the_session_limit(&self) {
+        let sent = self.requeued_at_bytes.expect("client must receive OUTOFPARTREQS");
+        assert!(
+            (upload_manager::SESSION_LIMIT..=upload_manager::SESSION_LIMIT + MAX_BLOCK).contains(&sent),
+            "expected requeue right after SESSION_LIMIT ({}), happened at {sent}",
+            upload_manager::SESSION_LIMIT
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_report_rate_while_a_block_is_still_being_sent() {
+    let mut uploads = SteppedUploads::new(20);
+    uploads.given_an_incompressible_shared_file("steady.zip", ed2k::EMBLOCKSIZE as usize);
+    uploads.given_a_client_with_a_slot(1).await;
+
+    // 30 ticks = 3.0 s at 20 KiB/s sends ~60 KiB: well before the 180 KiB block finishes.
+    uploads.when_the_client_requests_a_block_and_ticks_pass(1, ed2k::EMBLOCKSIZE, 30).await;
+
+    uploads.then_both_slot_and_total_rates_are_positive_before_the_block_finishes(1, ed2k::EMBLOCKSIZE);
+}
+
+#[tokio::test]
+async fn should_respect_the_upload_limit_over_ticks() {
+    let mut uploads = SteppedUploads::new(25);
+    uploads.given_an_incompressible_shared_file("limited.zip", MAX_BLOCK as usize);
+    uploads.given_a_client_with_a_slot(1).await;
+
+    // 40 ticks = 4.0 s at 25 KiB/s = 100 KiB. Without debt carry-over, each 100 ms tick sent a full 10 KiB packet (~400 KiB).
+    uploads.when_the_client_requests_a_block_and_ticks_pass(1, MAX_BLOCK, 40).await;
+
+    uploads.then_bytes_sent_stay_within_the_limit(1, 25, 4);
+}
+
+#[tokio::test]
+async fn should_rotate_slots_in_round_robin_across_ticks() {
+    let mut uploads = SteppedUploads::new(40);
+    uploads.given_an_incompressible_shared_file("shared.zip", ed2k::EMBLOCKSIZE as usize);
+    for seed in 1..=4 {
+        uploads.given_a_client_with_a_slot(seed).await;
+    }
+
+    uploads.when_clients_request_blocks_and_ticks_pass(&[1, 2, 3, 4], ed2k::EMBLOCKSIZE, 40).await;
+
+    uploads.then_the_slots_shared_the_bandwidth_evenly(&[1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn should_requeue_a_slot_after_a_part_even_with_pipelined_block_requests() {
+    let mut uploads = SteppedUploads::new(1);
+    uploads.given_an_incompressible_shared_file("large.zip", (2 * PARTSIZE) as usize);
+    uploads.given_a_client_with_a_slot(1).await;
+    uploads.given_a_client_with_a_slot(2).await;
+    uploads.given_a_waiting_firewalled_client(3).await;
+    uploads.given_the_limit(0);
+
+    uploads.when_the_client_pipelines_blocks_across_the_part_limit(1).await;
+
+    uploads.then_the_slot_was_requeued_right_after_the_session_limit();
+}

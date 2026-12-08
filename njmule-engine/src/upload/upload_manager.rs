@@ -221,8 +221,9 @@ pub struct UploadManager {
     waiting: IndexMap<[u8; 16], Client>,
     slots: Vec<Slot>,
     settings: Settings,
-    // Bytes the slots may still send in this tick; u64::MAX without a limit.
-    budget: u64,
+    // Bytes the slots may still send in this tick, signed so a packet larger than the remaining
+    // allowance carries its debt into later ticks; none without a limit.
+    budget: Option<i64>,
     // The slot served first in the next round.
     turn: usize,
     reads: UnboundedSender<BlockRead>,
@@ -259,7 +260,7 @@ impl UploadManager {
             waiting: IndexMap::new(),
             slots: Vec::new(),
             settings,
-            budget: u64::MAX,
+            budget: (settings.max_upload_kibps > 0).then_some(0),
             turn: 0,
             reads,
             credits,
@@ -282,6 +283,11 @@ impl UploadManager {
     /// tick.
     pub fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+        if settings.max_upload_kibps == 0 {
+            self.budget = None;
+        } else if self.budget.is_none() {
+            self.budget = Some(0);
+        }
     }
 
     /// Where our comments of the shared files come from; without it a client hears none.
@@ -640,13 +646,14 @@ impl UploadManager {
     /// One step of the queue: the budget renewed, slots fed, ended and filled.
     pub fn tick(&mut self, settings: Settings, find: Find<'_>, now: Instant) {
         self.settings = settings;
-        let limit = u64::from(settings.max_upload_kibps);
-        // Nothing carries over from unlimited: the sum would overflow and stop the uploads.
-        let carried = if self.budget == u64::MAX { 0 } else { self.budget };
+        let limit = i64::from(settings.max_upload_kibps);
         self.budget = if limit == 0 {
-            u64::MAX
+            None
         } else {
-            carried.saturating_add(limit.saturating_mul(1024) / 10).min(limit.saturating_mul(1024))
+            let per_second = limit.saturating_mul(1024);
+            let per_tick = per_second.checked_div(10).unwrap_or(0);
+            let carried = self.budget.unwrap_or(0);
+            Some(carried.saturating_add(per_tick).min(per_second))
         };
         self.bans.retain(|_, until| now < *until);
         self.waiting.retain(|_, client| {
@@ -657,7 +664,10 @@ impl UploadManager {
         let mut requeued = Vec::new();
         let mut idle = Vec::new();
         for at in 0..self.slots.len() {
-            self.read(at, find);
+            let limit_reached = self.slots.get(at).is_some_and(|slot| self.session_limit_reached(slot));
+            if !limit_reached {
+                self.read(at, find);
+            }
             let Some(slot) = self.slots.get_mut(at) else {
                 continue;
             };
@@ -670,7 +680,7 @@ impl UploadManager {
                     .get(&slot.link)
                     .is_some_and(|session| session.has_pending_blocks() || session.link().queued_data() > 0);
             let wait = if slot.requested { IDLE_SLOT } else { FIRST_REQUEST_WAIT };
-            if slot.sent >= SESSION_LIMIT && waiting && slot.out.is_empty() && !slot.reading && !friend_slot {
+            if limit_reached && slot.out.is_empty() && !slot.reading {
                 requeued.push(slot.link);
             } else if busy {
                 slot.idle_since = now;
@@ -734,10 +744,7 @@ impl UploadManager {
         };
         slot.reading = false;
         let length = read.block.end.saturating_sub(read.block.start);
-        let last = packets.len().saturating_sub(1);
-        for (at, packet) in packets.into_iter().enumerate() {
-            slot.out.push_back(Item { packet, payload: if at == last { length } else { 0 } });
-        }
+        slot.out.extend(split_payload(packets, length));
         // At once: waiting for the next tick would cap each slot at a block a tick, whatever the line.
         self.send(now);
     }
@@ -966,6 +973,9 @@ impl UploadManager {
 
     // The next block of a slot is read, and compressed, off the engine's task.
     fn read(&mut self, at: usize, find: Find<'_>) {
+        if self.slots.get(at).is_none_or(|slot| self.session_limit_reached(slot)) {
+            return;
+        }
         let Some(slot) = self.slots.get_mut(at) else {
             return;
         };
@@ -1019,19 +1029,33 @@ impl UploadManager {
         }
     }
 
+    fn has_budget(&self) -> bool {
+        self.budget.is_none_or(|left| left > 0)
+    }
+
+    fn session_limit_reached(&self, slot: &Slot) -> bool {
+        if slot.sent < SESSION_LIMIT || self.waiting.is_empty() {
+            return false;
+        }
+        let trusted = self.sessions.get(&slot.link).map_or(slot.client.trusted, UploadSession::is_trusted);
+        !self.has_friend_slot(&slot.client.user_hash, trusted)
+    }
+
     // One data packet per slot in turn, while the budget lasts: every slot whose client reads what it gets has an equal
     // share. The budget is spent on what goes out, as a slot holds little more than it sends.
     fn send(&mut self, now: Instant) {
         let clock = self.clock(now);
         let mut progress = true;
-        while self.budget > 0 && progress && !self.slots.is_empty() {
+        while self.has_budget() && progress && !self.slots.is_empty() {
             progress = false;
             let count = self.slots.len();
+            let start = self.turn.checked_rem(count).unwrap_or(0);
+            let mut next_turn = start;
             for step in 0..count {
-                if self.budget == 0 {
+                if !self.has_budget() {
                     break;
                 }
-                let at = self.turn.saturating_add(step).checked_rem(count).unwrap_or(0);
+                let at = start.saturating_add(step).checked_rem(count).unwrap_or(0);
                 let Some(slot) = self.slots.get_mut(at) else {
                     continue;
                 };
@@ -1046,9 +1070,11 @@ impl UploadManager {
                     continue;
                 };
                 progress = true;
+                next_turn = at.saturating_add(1).checked_rem(count).unwrap_or(0);
                 let wire = u64::try_from(item.packet.length()).unwrap_or(u64::MAX).saturating_add(HEADER);
-                if self.budget != u64::MAX {
-                    self.budget = self.budget.saturating_sub(wire);
+                if let Some(left) = &mut self.budget {
+                    let spent = i64::try_from(wire).unwrap_or(i64::MAX);
+                    *left = left.saturating_sub(spent);
                 }
                 if session.link().send_data(item.packet) {
                     slot.sent = slot.sent.saturating_add(item.payload);
@@ -1068,7 +1094,7 @@ impl UploadManager {
                     }
                 }
             }
-            self.turn = self.turn.saturating_add(1).checked_rem(self.slots.len()).unwrap_or(0);
+            self.turn = next_turn;
         }
     }
 
@@ -1271,6 +1297,32 @@ impl<'a> Scoring<'a> {
             },
         }
     }
+}
+
+fn split_payload(packets: Vec<Packet>, length: u64) -> Vec<Item> {
+    let total: u64 =
+        packets.iter().fold(0u64, |sum, packet| sum.saturating_add(u64::try_from(packet.length()).unwrap_or(0)));
+    let last = packets.len().saturating_sub(1);
+    let mut remaining = length;
+    packets
+        .into_iter()
+        .enumerate()
+        .map(|(at, packet)| {
+            let payload = if at == last || total == 0 {
+                remaining
+            } else {
+                let size = u64::try_from(packet.length()).unwrap_or(0);
+                let share = u64::try_from(
+                    u128::from(length).saturating_mul(u128::from(size)).checked_div(u128::from(total)).unwrap_or(0),
+                )
+                .unwrap_or(remaining)
+                .min(remaining);
+                remaining = remaining.saturating_sub(share);
+                share
+            };
+            Item { packet, payload }
+        })
+        .collect()
 }
 
 fn state(client: &Client, sent: Option<u64>, rate: u64, now: Instant) -> UploadState {

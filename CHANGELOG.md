@@ -10,6 +10,15 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Upload rates now update packet by packet instead of jumping between `0 KB/s` and `36 KB/s` as
+  each 180 KB block completes.
+- The upload speed limit now carries packet overshoot across ticks instead of exceeding the
+  configured limit, and upload slots advance strictly in round-robin order.
+- Upload slots now return to the queue after sending about one part while other clients wait, even
+  when the downloading client keeps block requests pipelined.
+
 ## [0.5.2] - 2026-12-07
 
 ### Added
