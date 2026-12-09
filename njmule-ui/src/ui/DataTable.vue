@@ -15,7 +15,6 @@ import {
     tableFeatures,
     useTable,
     type ColumnDef,
-    type ColumnOrderState,
     type ColumnSizingState,
     type ColumnVisibilityState,
     type SortingState,
@@ -39,6 +38,7 @@ import { language, t } from '../i18n';
 import { type ColumnSpan, dragColumn, fitColumns, MAX_WIDTH } from './column-widths';
 import Icon from './Icon.vue';
 import { movedRows } from './row-order';
+import { tableLayout } from './table-layout';
 
 // A table: rows of 32 px drawn only where they show, sorted by a click on a header (ascending first), columns moved by
 // dragging their header, resized by their edge (a double click fits them to their content) and shown or hidden from the
@@ -77,59 +77,27 @@ const emit = defineEmits<{
     keydown: [event: KeyboardEvent];
     /** The ids of the rows shown, in the order a drag left them. */
     move: [ids: string[]];
+    /** Fired when the user shows or hides a column from the column menu. */
+    columnToggle: [id: string, visible: boolean];
 }>();
 // The classes a screen gives go to the table, inside the context menu's root.
 defineOptions({ inheritAttrs: false });
 const selected = defineModel<string[]>('selected', { required: true });
 
 const ROW = 32;
-const layoutKey = `njmule.table.${props.name}`;
-
-interface Layout {
-    sorting?: SortingState;
-    visibility?: ColumnVisibilityState;
-    sizing?: ColumnSizingState;
-    order?: ColumnOrderState;
-}
-
-function read(): Layout {
-    try {
-        return JSON.parse(localStorage.getItem(layoutKey) ?? '{}') as Layout;
-    } catch {
-        return {};
-    }
-}
-
-const saved = read();
-const sorting = ref<SortingState>(saved.sorting ?? []);
-const visibility = ref<ColumnVisibilityState>(
-    saved.visibility ??
-        Object.fromEntries(
-            props.columns.filter((c) => (c.meta as ColumnMeta | undefined)?.hidden).map((c) => [c.id as string, false]),
-        ),
+const defaultVisibility: ColumnVisibilityState = Object.fromEntries(
+    props.columns.filter((c) => (c.meta as ColumnMeta | undefined)?.hidden).map((c) => [c.id as string, false]),
 );
-const sizing = ref<ColumnSizingState>(saved.sizing ?? {});
-const order = ref<ColumnOrderState>(saved.order ?? []);
+const layout = tableLayout(props.name, defaultVisibility);
+const sorting = ref<SortingState>(layout.sorting);
+const visibility = layout.visibility;
+const sizing = layout.sizing;
+const order = layout.order;
 
-watch([sorting, visibility, sizing, order], () => {
-    try {
-        localStorage.setItem(
-            layoutKey,
-            JSON.stringify({
-                sorting: sorting.value,
-                visibility: visibility.value,
-                sizing: sizing.value,
-                order: order.value,
-            }),
-        );
-    } catch {
-        // Kept until the window closes.
-    }
-});
-
-function update<S>(target: { value: S }) {
+function update<S>(target: { value: S }, after?: () => void) {
     return (next: Updater<S>) => {
         target.value = typeof next === 'function' ? (next as (old: S) => S)(target.value) : next;
+        after?.();
     };
 }
 
@@ -155,10 +123,10 @@ const table = useTable({
         columnSizing: sizing.value,
         columnOrder: order.value,
     })),
-    onSortingChange: update(sorting),
-    onColumnVisibilityChange: update(visibility),
+    onSortingChange: update(sorting, () => layout.saveSorting(sorting.value)),
+    onColumnVisibilityChange: update(visibility, layout.save),
     onColumnSizingChange: sized,
-    onColumnOrderChange: update(order),
+    onColumnOrderChange: update(order, layout.save),
     // Every column sorts ascending first, figures too, then descending, then not at all.
     sortDescFirst: false,
     columnResizeMode: 'onChange',
@@ -221,11 +189,13 @@ function sized(next: Updater<ColumnSizingState>): void {
     const index = columns.findIndex((c) => wanted[c.id] !== undefined && wanted[c.id] !== sizing.value[c.id]);
     if (props.fixedWidths || index < 0) {
         sizing.value = wanted;
+        layout.save();
         return;
     }
     const spans = columns.map((c) => ({ ...spanOf(c), size: widths.value.get(c.id as string)! }));
     const out = dragColumn(spans, index, wanted[columns[index].id]!);
     sizing.value = { ...wanted, ...Object.fromEntries(columns.map((c, i) => [c.id as string, out[i]!])) };
+    layout.save();
 }
 const width = computed(() => [...widths.value.values()].reduce((sum, w) => sum + w, 0));
 const header = ref<HTMLElement | null>(null);
@@ -347,6 +317,7 @@ function drop(): void {
         const moved = now.filter((id) => id !== from);
         moved.splice(moved.indexOf(to.id) + (to.after ? 1 : 0), 0, from);
         order.value = moved;
+        layout.save();
     }
     dragEnd();
 }
@@ -418,6 +389,7 @@ function rowDrop(e: DragEvent): void {
             to.after,
         );
         sorting.value = [];
+        layout.saveSorting([]);
         emit('move', next);
     }
     rowDragEnd();
@@ -546,6 +518,15 @@ function numeric(column: any): boolean {
     return (column.columnDef.meta as ColumnMeta | undefined)?.numeric === true;
 }
 
+function toggleColumn(column: any, visible: boolean | 'indeterminate'): void {
+    const on = visible === true;
+    if (!on && column.getIsVisible() && visibleColumns().length <= 1) {
+        return;
+    }
+    column.toggleVisibility(on);
+    emit('columnToggle', column.id as string, on);
+}
+
 // Rows that went away leave the choice.
 watch(tableRows, (now) => {
     const present = new Set(now.map((r) => r.id as string));
@@ -619,7 +600,9 @@ defineExpose({ visibleColumns: () => (table as any).getVisibleLeafColumns() as a
                                         :key="column.id"
                                         class="menu-item"
                                         :model-value="column.getIsVisible()"
-                                        @update:model-value="column.toggleVisibility($event)"
+                                        :disabled="column.getIsVisible() && visibleColumns().length <= 1"
+                                        @select.prevent
+                                        @update:model-value="toggleColumn(column, $event)"
                                     >
                                         <span class="menu-check"
                                             ><DropdownMenuItemIndicator><Icon name="CHECK" /></DropdownMenuItemIndicator
