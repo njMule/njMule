@@ -39,9 +39,8 @@ modules:
           /app/share/applications/io.github.njmule.njMule.desktop
         install -Dm644 metainfo-rendered.xml \
           /app/share/metainfo/io.github.njmule.njMule.metainfo.xml
-        mkdir -p /app/share/icons/hicolor/scalable/apps
-        sed -n '/^<svg/,$p' branding/njmule-icon.svg \
-          > /app/share/icons/hicolor/scalable/apps/io.github.njmule.njMule.svg
+        install -Dm644 branding/njmule-icon.svg \
+          /app/share/icons/hicolor/scalable/apps/io.github.njmule.njMule.svg
         for size in 32 64 128 256 512; do
           install -Dm644 "branding/generated/njmule-${size}.png" \
             "/app/share/icons/hicolor/${size}x${size}/apps/io.github.njmule.njMule.png"

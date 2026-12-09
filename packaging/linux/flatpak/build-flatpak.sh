@@ -93,6 +93,10 @@ sed -e "s/@VERSION@/${version}/g" -e "s/@DATE@/${release_date}/g" \
     packaging/linux/flatpak/io.github.njmule.njMule.metainfo.xml \
     > "$work/metainfo-rendered.xml"
 
+if command -v appstreamcli >/dev/null 2>&1; then
+    appstreamcli validate --no-net --explain "$work/metainfo-rendered.xml"
+fi
+
 cp packaging/linux/flatpak/io.github.njmule.njMule.yml "$work/io.github.njmule.njMule.yml"
 
 user_flag=()
