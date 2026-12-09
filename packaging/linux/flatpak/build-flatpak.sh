@@ -104,8 +104,8 @@ if command -v appstreamcli >/dev/null 2>&1; then
         "$work/as-check/root/share/applications/io.github.njmule.njMule.desktop"
     cp "$work/metainfo-rendered.xml" \
         "$work/as-check/root/share/metainfo/io.github.njmule.njMule.metainfo.xml"
-    cp branding/njmule-icon.svg \
-        "$work/as-check/root/share/icons/hicolor/scalable/apps/io.github.njmule.njMule.svg"
+    sed -n '/^<svg/,$p' branding/njmule-icon.svg \
+        > "$work/as-check/root/share/icons/hicolor/scalable/apps/io.github.njmule.njMule.svg"
     for size in 32 64 128 256 512; do
         mkdir -p "$work/as-check/root/share/icons/hicolor/${size}x${size}/apps"
         cp "branding/generated/njmule-${size}.png" \
