@@ -466,7 +466,10 @@ fn set_app_user_model_id() {
         unsafe { windows_sys::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID(id.as_ptr()) };
     }
     #[cfg(target_os = "linux")]
-    glib::set_prgname(Some(APP_USER_MODEL_ID));
+    {
+        let flatpak = std::env::var("FLATPAK_ID").ok().filter(|id| !id.is_empty());
+        glib::set_prgname(Some(flatpak.as_deref().unwrap_or(APP_USER_MODEL_ID)));
+    }
 }
 
 /// The eD2K and magnet links among the words of a command line, as the engine's command line takes them.

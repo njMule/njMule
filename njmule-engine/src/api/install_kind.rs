@@ -15,6 +15,8 @@ pub enum InstallKind {
     Deb,
     /// The RPM package, which the system's package manager updates.
     Rpm,
+    /// The Flatpak bundle, which Flatpak updates in its sandbox.
+    Flatpak,
     /// The Linux archive of the desktop app.
     Tar,
     /// The Linux archive of the engine alone, built static.
@@ -28,12 +30,13 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Msi,
         Self::WindowsZip,
         Self::Dmg,
         Self::Deb,
         Self::Rpm,
+        Self::Flatpak,
         Self::Tar,
         Self::StaticTar,
         Self::Synology,
@@ -49,6 +52,7 @@ impl InstallKind {
             Self::Dmg => "dmg",
             Self::Deb => "deb",
             Self::Rpm => "rpm",
+            Self::Flatpak => "flatpak",
             Self::Tar => "tar",
             Self::StaticTar => "static-tar",
             Self::Synology => "spk",
@@ -65,6 +69,7 @@ impl InstallKind {
             Self::Dmg => "dmg",
             Self::Deb => "deb",
             Self::Rpm => "rpm",
+            Self::Flatpak => "flatpak",
             Self::Tar => "tar",
             Self::StaticTar => "static_tar",
             Self::Synology => "synology",
@@ -76,5 +81,11 @@ impl InstallKind {
     /// The kind named `id`, if any.
     pub fn of(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
+    }
+
+    /// The kind named by an API or CLI installation value (case-insensitive, `-` or `_`), if any.
+    pub fn of_api_name(name: &str) -> Option<Self> {
+        let normalized = name.to_ascii_lowercase().replace('-', "_");
+        Self::ALL.into_iter().find(|kind| kind.name() == normalized || kind.id() == normalized)
     }
 }

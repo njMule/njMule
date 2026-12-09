@@ -191,6 +191,15 @@ fn should_format_update_install_help_for_each_install_kind() {
     );
     assert!(update_help::how_to_install(InstallKind::Rpm, None, None).contains("the .rpm package"));
     assert!(
+        update_help::how_to_install(
+            InstallKind::Flatpak,
+            Some("https://example.test/njmule-1.0.0-linux-x64.flatpak"),
+            None,
+        )
+        .contains("flatpak install --user ./njmule-1.0.0-linux-x64.flatpak")
+    );
+    assert!(update_help::how_to_install(InstallKind::Flatpak, None, None).contains("the .flatpak package"));
+    assert!(
         update_help::how_to_install(InstallKind::Synology, Some("https://example.test/njmule.spk"), None)
             .contains("Package Center")
     );
@@ -205,6 +214,7 @@ fn should_format_update_install_help_for_each_install_kind() {
     let path = Path::new("/tmp/njmule.pkg");
     assert!(update_help::how_to_install_file(InstallKind::Deb, path).contains("sudo apt install"));
     assert!(update_help::how_to_install_file(InstallKind::Rpm, path).contains("sudo dnf install"));
+    assert!(update_help::how_to_install_file(InstallKind::Flatpak, path).contains("flatpak install --user"));
     assert!(update_help::how_to_install_file(InstallKind::Synology, path).contains("Package Center"));
     assert!(update_help::how_to_install_file(InstallKind::Dmg, path).contains("Applications"));
     assert!(update_help::how_to_install_file(InstallKind::Msi, path).contains("as this copy was installed"));

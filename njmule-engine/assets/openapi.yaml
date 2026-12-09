@@ -4226,7 +4226,7 @@ components:
           description: The version running.
         installation:
           type: string
-          enum: [msi, windows_zip, dmg, deb, rpm, tar, static_tar, synology, docker, unknown]
+          enum: [msi, windows_zip, dmg, deb, rpm, flatpak, tar, static_tar, synology, docker, unknown]
           description: How this copy was installed, which tells how to update it.
         installer:
           type: string

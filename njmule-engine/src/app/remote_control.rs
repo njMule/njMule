@@ -588,18 +588,7 @@ pub fn rate(text: &str) -> Result<i64, RemoteError> {
 }
 
 fn parse_installation(name: &str) -> InstallKind {
-    match name.to_ascii_lowercase().as_str() {
-        "msi" => InstallKind::Msi,
-        "windows-zip" | "windows_zip" => InstallKind::WindowsZip,
-        "dmg" => InstallKind::Dmg,
-        "deb" => InstallKind::Deb,
-        "rpm" => InstallKind::Rpm,
-        "tar" => InstallKind::Tar,
-        "static-tar" | "static_tar" => InstallKind::StaticTar,
-        "synology" => InstallKind::Synology,
-        "docker" => InstallKind::Docker,
-        _ => InstallKind::Unknown,
-    }
+    InstallKind::of_api_name(name).unwrap_or(InstallKind::Unknown)
 }
 
 fn print_download_action<W: Write>(out: &mut W, d: &Value) {

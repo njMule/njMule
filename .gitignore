@@ -5,6 +5,7 @@
 target/
 build/
 node_modules/
+.flatpak-build.*/
 
 # The desktop shell's schemas, made by Tauri at each build.
 njmule-desktop/src-tauri/gen/

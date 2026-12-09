@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Self-hosted Linux Flatpak bundles (`njmule-<version>-linux-x64.flatpak` and
+  `njmule-<version>-linux-arm64.flatpak`) built offline against the GNOME 51 Flatpak runtime, with
+  `flatpak` update-check awareness (`flatpak install --user`) and `FLATPAK_ID` window matching.
+
 ## [0.6.0] - 2026-12-09
 
 ### Added
