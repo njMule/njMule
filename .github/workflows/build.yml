@@ -21,7 +21,9 @@ concurrency:
 
 jobs:
     # Changes that cannot affect a job skip it; skipped jobs count as passed, so documentation or metadata
-    # pull requests stay green. The weekly run takes no filter and builds everything.
+    # pull requests stay green. On push to main, cross-platform builds (desktop, windows, macos, synology)
+    # run only when dependencies or toolchain files change (to refresh the shared Cargo caches on main),
+    # since pull requests already ran them; the weekly run takes no filter and builds everything.
     changes:
         name: detect changes
         runs-on: ubuntu-latest
@@ -30,11 +32,12 @@ jobs:
             pull-requests: read
         outputs:
             ui: ${{ github.event_name == 'schedule' || steps.filter.outputs.ui == 'true' }}
-            desktop: ${{ github.event_name == 'schedule' || steps.filter.outputs.desktop == 'true' }}
+            desktop: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.desktop == 'true') || (github.event_name == 'push' && steps.filter.outputs.desktop_deps == 'true') }}
             engine: ${{ github.event_name == 'schedule' || steps.filter.outputs.engine == 'true' }}
-            windows: ${{ github.event_name == 'schedule' || steps.filter.outputs.windows == 'true' }}
-            macos: ${{ github.event_name == 'schedule' || steps.filter.outputs.macos == 'true' }}
-            synology: ${{ github.event_name == 'schedule' || steps.filter.outputs.synology == 'true' }}
+            crates: ${{ github.event_name == 'schedule' || steps.filter.outputs.crates == 'true' }}
+            windows: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.windows == 'true') || (github.event_name == 'push' && steps.filter.outputs.engine_deps == 'true') }}
+            macos: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.macos == 'true') || (github.event_name == 'push' && steps.filter.outputs.engine_deps == 'true') }}
+            synology: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.synology == 'true') || (github.event_name == 'push' && steps.filter.outputs.engine_deps == 'true') }}
             workflows: ${{ steps.filter.outputs.workflows == 'true' }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -52,11 +55,17 @@ jobs:
                           - '.github/workflows/build.yml'
                       desktop:
                           - 'njmule-desktop/**'
-                          - 'njmule-ui/**'
+                          - 'njmule-ui/scripts/**'
                           - 'njmule-engine/assets/openapi.yaml'
                           - 'branding/generated/**'
                           - 'VERSION'
                           - 'xtask/**'
+                          - '.cargo/**'
+                          - '.github/workflows/build.yml'
+                      desktop_deps:
+                          - 'njmule-desktop/src-tauri/Cargo.toml'
+                          - 'njmule-desktop/src-tauri/Cargo.lock'
+                          - 'njmule-desktop/src-tauri/rust-toolchain.toml'
                           - '.cargo/**'
                           - '.github/workflows/build.yml'
                       engine:
@@ -68,9 +77,23 @@ jobs:
                           - '.cargo/**'
                           - 'sonar-project.properties'
                           - '.github/workflows/build.yml'
+                      engine_deps:
+                          - 'njmule-engine/Cargo.toml'
+                          - 'njmule-engine/Cargo.lock'
+                          - 'njmule-engine/rust-toolchain.toml'
+                          - '.cargo/**'
+                          - '.github/workflows/build.yml'
+                      crates:
+                          - 'njmule-engine/Cargo.toml'
+                          - 'njmule-engine/Cargo.lock'
+                          - 'njmule-engine/deny.toml'
+                          - 'njmule-engine/about.toml'
+                          - 'njmule-engine/about.hbs'
+                          - 'njmule-engine/rust-toolchain.toml'
+                          - '.github/workflows/build.yml'
                       windows:
                           - 'njmule-engine/**'
-                          - 'njmule-ui/**'
+                          - 'njmule-ui/scripts/**'
                           - 'packaging/windows/**'
                           - 'branding/njmule-icon.svg'
                           - 'branding/generated/**'
@@ -81,7 +104,7 @@ jobs:
                           - '.github/workflows/build.yml'
                       macos:
                           - 'njmule-engine/**'
-                          - 'njmule-ui/**'
+                          - 'njmule-ui/scripts/**'
                           - 'branding/njmule-icon.svg'
                           - 'branding/generated/njmule-32.png'
                           - 'VERSION'
@@ -90,7 +113,7 @@ jobs:
                           - '.github/workflows/build.yml'
                       synology:
                           - 'njmule-engine/**'
-                          - 'njmule-ui/**'
+                          - 'njmule-ui/scripts/**'
                           - 'packaging/synology/**'
                           - 'branding/njmule-icon.svg'
                           - 'branding/generated/**'
@@ -175,8 +198,8 @@ jobs:
                   cargo clippy --locked --release --all-targets -- -D warnings
                   cargo test --locked --release
 
-    # The Rust engine and xtask: formatted, linted, unit + integration + end-to-end tests with coverage, crate policy,
-    # third-party notices, SBOM and SonarQube Cloud analysis.
+    # The Rust engine and xtask: formatted, linted, unit + integration + end-to-end tests with coverage
+    # and SonarQube Cloud analysis. Crate policy, notices and SBOM run in parallel in `crates`.
     engine:
         name: rust engine + SonarQube Cloud
         needs: changes
@@ -207,7 +230,7 @@ jobs:
                   cache-bin: false
             - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
               with:
-                  tool: cargo-llvm-cov@0.9.1, cargo-about@0.9.3, cargo-cyclonedx@0.5.10
+                  tool: cargo-llvm-cov@0.9.1
             - name: Format, lint and test xtask
               working-directory: xtask
               run: |
@@ -222,21 +245,42 @@ jobs:
                   cargo llvm-cov report --lcov --output-path target/lcov.info
                   sed -i "s|^SF:${GITHUB_WORKSPACE}/|SF:|" target/lcov.info
                   cargo llvm-cov report --summary-only --fail-under-lines 70
-            - name: Licenses, advisories and sources of the crates
-              uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
-              with:
-                  manifest-path: njmule-engine/Cargo.toml
-            - name: Third-party notices and SBOM
-              run: |
-                  cargo about generate about.hbs -o target/THIRD-PARTY.txt
-                  cargo cyclonedx --format json --spec-version 1.6 --describe binaries --no-build-deps --target all
-                  rm -f njmule_bin.cdx.json
             - name: Analyse on SonarQube Cloud
               if: env.SONAR_TOKEN != ''
               uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
               env:
                   SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
                   SONAR_HOST_URL: https://sonarcloud.io
+
+    # Crate policy (licenses, advisories, sources), third-party notices and CycloneDX SBOM: runs in
+    # parallel with `engine` and only when Cargo manifests, lock files or license configs change.
+    crates:
+        name: crate policy, notices and SBOM
+        needs: changes
+        if: needs.changes.outputs.crates == 'true'
+        runs-on: ubuntu-latest
+        defaults:
+            run:
+                working-directory: njmule-engine
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Install the pinned Rust
+              run: |
+                  channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+                  rustup toolchain install "$channel" --profile minimal
+                  rustup default "$channel"
+            - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
+              with:
+                  tool: cargo-about@0.9.3, cargo-cyclonedx@0.5.10
+            - name: Licenses, advisories and sources of the crates
+              uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+              with:
+                  manifest-path: njmule-engine/Cargo.toml
+            - name: Third-party notices and SBOM
+              run: |
+                  cargo about generate about.hbs -o "$RUNNER_TEMP/THIRD-PARTY.txt"
+                  cargo cyclonedx --format json --spec-version 1.6 --describe binaries --no-build-deps --target all
+                  rm -f njmule_bin.cdx.json
 
     # The Windows executable and service host, tested with the real Windows service on the runner.
     windows:
@@ -397,10 +441,10 @@ jobs:
     ci:
         name: CI result
         if: always()
-        needs: [changes, ui, desktop, engine, windows, macos, synology, actionlint, reuse]
+        needs: [changes, ui, desktop, engine, crates, windows, macos, synology, actionlint, reuse]
         runs-on: ubuntu-latest
         steps:
             - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
               with:
-                  allowed-skips: ui, desktop, engine, windows, macos, synology, actionlint
+                  allowed-skips: ui, desktop, engine, crates, windows, macos, synology, actionlint
                   jobs: ${{ toJSON(needs) }}
