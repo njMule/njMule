@@ -95,6 +95,31 @@ sed -e "s/@VERSION@/${version}/g" -e "s/@DATE@/${release_date}/g" \
 
 if command -v appstreamcli >/dev/null 2>&1; then
     appstreamcli validate --no-net --explain "$work/metainfo-rendered.xml"
+    # Pre-check appstreamcli compose on metadata + icons before spending minutes compiling Rust.
+    mkdir -p "$work/as-check/root/share/applications" \
+             "$work/as-check/root/share/metainfo" \
+             "$work/as-check/root/share/icons/hicolor/scalable/apps" \
+             "$work/as-check/out"
+    cp packaging/linux/flatpak/io.github.njmule.njMule.desktop \
+        "$work/as-check/root/share/applications/io.github.njmule.njMule.desktop"
+    cp "$work/metainfo-rendered.xml" \
+        "$work/as-check/root/share/metainfo/io.github.njmule.njMule.metainfo.xml"
+    cp branding/njmule-icon.svg \
+        "$work/as-check/root/share/icons/hicolor/scalable/apps/io.github.njmule.njMule.svg"
+    for size in 32 64 128 256 512; do
+        mkdir -p "$work/as-check/root/share/icons/hicolor/${size}x${size}/apps"
+        cp "branding/generated/njmule-${size}.png" \
+            "$work/as-check/root/share/icons/hicolor/${size}x${size}/apps/io.github.njmule.njMule.png"
+    done
+    appstreamcli compose \
+        --components=io.github.njmule.njMule \
+        --prefix=/ \
+        --origin=io.github.njmule.njMule \
+        --print-report=full \
+        --result-root="$work/as-check/out" \
+        --data-dir="$work/as-check/out/xml" \
+        --icons-dir="$work/as-check/out/icons" \
+        "$work/as-check/root"
 fi
 
 cp packaging/linux/flatpak/io.github.njmule.njMule.yml "$work/io.github.njmule.njMule.yml"
@@ -130,6 +155,7 @@ fi
 
 "${builder_cmd[@]}" \
     "${user_flag[@]}" \
+    --state-dir="$work/state" \
     --force-clean \
     --sandbox \
     --arch="$flatpak_arch" \
