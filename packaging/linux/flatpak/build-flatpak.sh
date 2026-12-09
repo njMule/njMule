@@ -95,10 +95,22 @@ sed -e "s/@VERSION@/${version}/g" -e "s/@DATE@/${release_date}/g" \
 
 cp packaging/linux/flatpak/io.github.njmule.njMule.yml "$work/io.github.njmule.njMule.yml"
 
+user_flag=()
+builder_extra=()
+if ! flatpak info --system org.gnome.Sdk//51 >/dev/null 2>&1 \
+    && flatpak info --user org.gnome.Sdk//51 >/dev/null 2>&1; then
+    user_flag=(--user)
+    flatpak_user_dir="${FLATPAK_USER_DIR:-${XDG_DATA_HOME:-${HOME}/.local/share}/flatpak}"
+    builder_extra=(
+        "--filesystem=${flatpak_user_dir}:ro"
+        "--env=FLATPAK_USER_DIR=${flatpak_user_dir}"
+    )
+fi
+
 builder_cmd=()
 lint_cmd=()
 if flatpak info org.flatpak.Builder >/dev/null 2>&1; then
-    builder_cmd=(flatpak run org.flatpak.Builder)
+    builder_cmd=(flatpak run "${builder_extra[@]}" org.flatpak.Builder)
     lint_cmd=(flatpak run --command=flatpak-builder-lint org.flatpak.Builder)
 elif command -v flatpak-builder >/dev/null 2>&1; then
     builder_cmd=(flatpak-builder)
@@ -108,11 +120,6 @@ elif command -v flatpak-builder >/dev/null 2>&1; then
 else
     echo "neither org.flatpak.Builder nor flatpak-builder is installed" >&2
     exit 1
-fi
-
-user_flag=()
-if flatpak info --user org.gnome.Sdk//51 >/dev/null 2>&1; then
-    user_flag=(--user)
 fi
 
 "${builder_cmd[@]}" \
