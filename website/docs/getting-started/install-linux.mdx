@@ -1,14 +1,14 @@
 ---
 title: Install on Linux
-description: Install njMule on Linux from the deb or rpm package or a tar.xz archive, run it as a systemd user service, and use the static headless build.
+description: Install njMule on Linux from the deb, rpm or Flatpak bundle or a tar.xz archive, run it as a systemd user service, and use the static headless build.
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-njMule for Linux comes for x64 and arm64 processors as deb and rpm packages and as a `.tar.xz`
-archive, each with the desktop app and the command line. A fourth download, the static archive, holds
-the headless engine alone for any x64 Linux.
+njMule for Linux comes for x64 and arm64 processors as deb and rpm packages, a self-hosted Flatpak
+bundle (`.flatpak`), and a `.tar.xz` archive, each with the desktop app and the command line. A
+static archive holds the headless engine alone for any x64 Linux.
 
 ## Download
 
@@ -44,9 +44,16 @@ sudo dnf install ./njmule-*.x86_64.rpm   # on arm64: ./njmule-*.aarch64.rpm
 ```
 
 </TabItem>
+<TabItem value="flatpak" label="Flatpak">
+
+```bash
+flatpak install --user ./njmule-*-linux-x64.flatpak   # on arm64: ./njmule-*-linux-arm64.flatpak
+```
+
+</TabItem>
 </Tabs>
 
-The package installs:
+The `.deb` and `.rpm` packages install:
 
 - `njmule-gui`, the desktop app, and `njmule`, the engine and command line, in `/usr/bin`; both
   live in `/usr/lib/njmule`, where the desktop app's window starts the engine beside it;
@@ -67,6 +74,22 @@ Your settings and downloads stay in your home folder: `~/.config/njmule`, `~/.lo
 `~/.local/state/njmule` and `~/.cache/njmule`, or where the `XDG_*` variables point. Completed
 downloads go to `~/Downloads/njMule`, or the download folder of `XDG_DOWNLOAD_DIR`. See
 [Data locations](../data/locations.mdx).
+
+### Flatpak notes
+
+The self-hosted `.flatpak` bundle is built against the `org.gnome.Platform//51` runtime (which
+bundles WebKitGTK 4.1 and GTK 3, so it runs on any distribution with Flatpak regardless of the host
+libraries). When installing it, Flatpak downloads that runtime from Flathub if it is not already on
+the machine.
+
+- **Start**: pick njMule from your applications menu, or run `flatpak run io.github.njmule.njMule`.
+  For the command line, run `flatpak run --command=njmule io.github.njmule.njMule --help`.
+- **Sandbox and folders**: the bundle grants only the permissions njMule needs (`wayland` /
+  `fallback-x11`, `dri`, `network`, `xdg-download` for completed downloads, and
+  `org.kde.StatusNotifierWatcher` for the tray icon). Your profile lives under
+  `~/.var/app/io.github.njmule.njMule/` and completed downloads go to `~/Downloads/njMule`. To share
+  or import folders outside `~/Downloads`, grant access with
+  `flatpak override --user --filesystem=/path/to/folder io.github.njmule.njMule` (or Flatseal).
 
 ## Run from the archive
 
@@ -151,9 +174,11 @@ port (4662/TCP) and the client UDP port (4672/UDP), or those you chose, for exam
 
 ## Upgrade
 
-- **Packages**: install the newer package the same way, or let `apt` or `dnf` do it; your settings
-  and downloads stay. njMule tells you when a new version is out, downloads the package and tells
-  you how to install it.
+- **Packages (`.deb`, `.rpm`)**: install the newer package the same way, or let `apt` or `dnf` do
+  it; your settings and downloads stay. njMule tells you when a new version is out, downloads the
+  package and tells you how to install it.
+- **Flatpak**: download the newer `.flatpak` bundle (or let njMule download it for you) and install
+  it over the existing one with `flatpak install --user ./njmule-<version>-linux-<arch>.flatpak`.
 - **Archives**: njMule can download the new archive and replace its files for you, keeping the old
   ones until the new version has started well; or unpack the new archive in place of the old one.
 
@@ -178,10 +203,20 @@ sudo dnf remove njmule
 ```
 
 </TabItem>
+<TabItem value="flatpak" label="Flatpak">
+
+```bash
+flatpak uninstall --user io.github.njmule.njMule                  # keeps your profile
+flatpak uninstall --user --delete-data io.github.njmule.njMule    # also removes the sandboxed profile
+```
+
+</TabItem>
 </Tabs>
 
-Removing a package first closes every njMule still running from it, which saves its state. A
-package touches no home folder: removing it leaves each user's profile in place, and says where.
+Removing a `.deb` or `.rpm` package first closes every njMule still running from it, which saves its
+state. A package touches no home folder: removing it leaves each user's profile in place, and says
+where. For Flatpak, stop njMule first; `--delete-data` removes the sandboxed profile under
+`~/.var/app/io.github.njmule.njMule`.
 `njmule --remove-profile` deletes the profile of the user who runs it (settings, lists, identity,
 unfinished downloads, caches and logs), after asking; stop njMule first. Completed downloads always
 stay. For an archive, delete its folder, and the links and menu entry if you made them. See

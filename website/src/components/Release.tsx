@@ -25,6 +25,8 @@ const FILES = {
         'deb-arm64': [(v) => `njmule_${v}_arm64.deb`, 'Debian, Ubuntu and derivatives, arm64'],
         'rpm-x64': [(v) => `njmule-${v}-1.x86_64.rpm`, 'Fedora, RHEL, openSUSE and derivatives, x64'],
         'rpm-arm64': [(v) => `njmule-${v}-1.aarch64.rpm`, 'Fedora, RHEL, openSUSE and derivatives, arm64'],
+        'flatpak-x64': [(v) => `njmule-${v}-linux-x64.flatpak`, 'Self-hosted Flatpak bundle, x64'],
+        'flatpak-arm64': [(v) => `njmule-${v}-linux-arm64.flatpak`, 'Self-hosted Flatpak bundle, arm64'],
         'tar-x64': [(v) => `njmule-${v}-linux-x64.tar.xz`, 'Archive, x64'],
         'tar-arm64': [(v) => `njmule-${v}-linux-arm64.tar.xz`, 'Archive, arm64'],
         static: [

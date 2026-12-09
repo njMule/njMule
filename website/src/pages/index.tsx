@@ -440,7 +440,7 @@ type System = 'windows' | 'macos' | 'linux' | 'docker' | 'synology' | 'sources';
 type WindowsMethod = 'msi' | 'scoop';
 type MacosMethod = 'dmg' | 'homebrew';
 type DockerMethod = 'docker' | 'unraid';
-type Package = 'deb' | 'rpm' | 'tar';
+type Package = 'deb' | 'rpm' | 'flatpak' | 'tar';
 type Processor = 'x64' | 'arm64';
 
 interface Offer {
@@ -571,15 +571,40 @@ const SYSTEMS: {
     {
         key: 'linux',
         name: 'Linux',
-        formats: 'deb · rpm · tar.xz',
+        formats: 'deb · rpm · Flatpak · tar.xz',
         icon: 'TERMINAL',
         page: '/docs/getting-started/install-linux',
         link: 'Installing on Linux',
         offer: (version, [kind, processor]) => {
             const file = releaseFile(version, 'linux', `${kind}-${processor}`);
             const folder = file.name.replace(/\.tar\.xz$/, '');
+            if (kind === 'flatpak') {
+                return {
+                    title: 'Self-hosted Flatpak bundle',
+                    download: { label: 'Download the .flatpak', file },
+                    others: [
+                        {
+                            what: 'Static headless archive, for old systems and Alpine',
+                            file: releaseFile(version, 'linux', 'static'),
+                        },
+                    ],
+                    facts: ['x64 and arm64', 'GNOME 51 runtime (Flathub)', 'Sandboxed desktop app and CLI'],
+                    shell: 'bash',
+                    steps: [
+                        { text: 'Download the Flatpak bundle for your processor.' },
+                        {
+                            text: 'Install it for your user (Flatpak fetches the GNOME 51 runtime from Flathub if needed):',
+                            command: `flatpak install --user ./${file.name}`,
+                        },
+                        {
+                            text: 'Start it from your applications menu, or from a terminal:',
+                            command: 'flatpak run io.github.njmule.njMule',
+                        },
+                    ],
+                };
+            }
             return {
-                title: 'Packages for apt and dnf',
+                title: kind === 'tar' ? 'Unpack and run anywhere' : 'Packages for apt and dnf',
                 download: {
                     label: kind === 'tar' ? 'Download the archive' : `Download the .${kind}`,
                     file,
@@ -865,6 +890,7 @@ function Install(): ReactNode {
                                 options={[
                                     ['deb', 'deb'],
                                     ['rpm', 'rpm'],
+                                    ['flatpak', 'Flatpak'],
                                     ['tar', 'tar.xz'],
                                 ]}
                                 value={linux[0]}
