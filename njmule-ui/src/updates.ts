@@ -138,6 +138,8 @@ export function howToInstall(u: Update): Text {
             return ['nj.update.how.package', `sudo apt install ./${file}`];
         case 'rpm':
             return ['nj.update.how.package', `sudo dnf install ./${file}`];
+        case 'flatpak':
+            return ['nj.update.how.package', `flatpak install --user ./${file}`];
         case 'docker':
             return ['nj.update.how.docker', `docker pull ${DOCKER_IMAGE}`];
         case 'synology':

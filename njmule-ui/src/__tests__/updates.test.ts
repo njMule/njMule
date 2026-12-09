@@ -38,6 +38,13 @@ describe('the updates dialog', () => {
         thenTheDownloadIsCalled('nj.update.download');
     });
 
+    it('should give the flatpak install command for a flatpak bundle', () => {
+        givenAVersionFor('flatpak', 'none', 'njmule-0.2.0-linux-x64.flatpak');
+        whenTheDialogShowsIt();
+        thenItSays(['nj.update.how.package', 'flatpak install --user ./njmule-0.2.0-linux-x64.flatpak']);
+        thenTheDownloadIsCalled('nj.update.download');
+    });
+
     it('should tell a Docker container to pull the new image, with nothing to download', () => {
         givenAVersionFor('docker', 'none', null);
         whenTheDialogShowsIt();

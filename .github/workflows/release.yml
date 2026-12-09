@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Native executables and installers for Windows x64 (MSI, zip; checked on arm64 too), Linux x64
-# and arm64 (deb, rpm, tar.xz; a static headless tar.xz for x64), macOS arm64 (dmg), Synology
+# and arm64 (deb, rpm, flatpak, tar.xz; a static headless tar.xz for x64), macOS arm64 (dmg), Synology
 # DSM x86_64 (spk) and a Docker image (linux/amd64, linux/arm64). Each desktop package carries the
 # native engine njmule (njmule.exe), also the command line, and the desktop window njmule-gui
 # (njmule-gui.exe), a Tauri shell that starts the engine beside it and shows its interface; on
@@ -336,6 +336,63 @@ jobs:
               with:
                   name: headless-linux-${{ matrix.arch }}
                   path: headless/
+
+    # Self-hosted Flatpak bundles built offline inside org.gnome.Sdk//51 so their WebKitGTK and
+    # glibc match the Flatpak runtime, checked with flatpak-builder-lint and smoke-tested.
+    flatpak:
+        name: flatpak-${{ matrix.arch }}
+        needs: prepare
+        permissions:
+            actions: read
+            contents: read
+        strategy:
+            matrix:
+                include:
+                    - arch: x64
+                      runner: ubuntu-24.04
+                    - arch: arm64
+                      runner: ubuntu-24.04-arm
+        runs-on: ${{ matrix.runner }}
+        env:
+            VERSION: ${{ needs.prepare.outputs.version }}
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - name: Install Flatpak and the GNOME 51 SDK
+              run: |
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq --no-install-recommends flatpak
+                  flatpak remote-add --user --if-not-exists flathub \
+                      https://dl.flathub.org/repo/flathub.flatpakrepo
+                  flatpak install --user --noninteractive --assumeyes flathub \
+                      org.flatpak.Builder org.gnome.Platform//51 org.gnome.Sdk//51
+            - name: Install the pinned Rust
+              working-directory: njmule-engine
+              run: |
+                  channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+                  rustup toolchain install "$channel" --profile minimal
+                  rustup default "$channel"
+            - name: Fetch UI assets and third-party notices
+              env:
+                  GH_TOKEN: ${{ github.token }}
+              run: |
+                  gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name ui-assets --dir njmule-ui/build
+                  test -f njmule-ui/build/site/index.html
+                  test -f njmule-ui/build/shipped/index.html
+                  gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name notices --dir "$RUNNER_TEMP/notices"
+                  cp "$RUNNER_TEMP/notices/THIRD-PARTY.txt" .
+            - name: Build, lint and pack the Flatpak bundle
+              run: packaging/linux/flatpak/build-flatpak.sh "${VERSION}" "${{ matrix.arch }}" dist
+            - name: Smoke test the Flatpak bundle
+              run: |
+                  flatpak install --user --noninteractive --assumeyes \
+                      "dist/njmule-${VERSION}-linux-${{ matrix.arch }}.flatpak"
+                  flatpak run --command=njmule io.github.njmule.njMule --version
+                  flatpak run --command=njmule io.github.njmule.njMule --license | grep -q "GNU GENERAL PUBLIC LICENSE"
+                  flatpak run --command=cat io.github.njmule.njMule /app/bin/install.properties | grep -qx "kind=flatpak"
+            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+              with:
+                  name: flatpak-${{ matrix.arch }}
+                  path: dist/
 
     # The Synology DSM 7 package for x86_64 models, and the same executable alone for any x64 Linux:
     # the headless engine built fully static with musl, as DSM's glibc is too old for the Linux
@@ -906,7 +963,7 @@ jobs:
     virustotal:
         name: virustotal scan
         if: github.ref_type == 'tag'
-        needs: [windows-x64, linux, macos-arm64, synology]
+        needs: [windows-x64, linux, flatpak, macos-arm64, synology]
         runs-on: ubuntu-24.04
         permissions:
             actions: read
@@ -919,7 +976,8 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --dir packages \
-                      --name windows-x64 --name linux-x64 --name linux-arm64 --name macos-arm64 --name synology-x86_64
+                      --name windows-x64 --name linux-x64 --name linux-arm64 \
+                      --name flatpak-x64 --name flatpak-arm64 --name macos-arm64 --name synology-x86_64
                   mkdir -p dist
                   find packages -type f -exec cp {} dist/ \;
             # The public API allows 4 requests a minute; every Rust package is under 32 MiB (one request
@@ -941,7 +999,7 @@ jobs:
     release:
         name: draft release
         if: github.ref_type == 'tag'
-        needs: [prepare, windows-x64, windows-arm64, linux, macos-arm64, docker, synology, virustotal]
+        needs: [prepare, windows-x64, windows-arm64, linux, flatpak, macos-arm64, docker, synology, virustotal]
         runs-on: ubuntu-latest
         environment: release
         permissions:
@@ -959,7 +1017,8 @@ jobs:
               run: |
                   # The packages only: not the headless executables of the Docker image, nor build records.
                   gh run download "${GITHUB_RUN_ID}" --dir packages --name windows-x64 --name linux-x64 \
-                      --name linux-arm64 --name macos-arm64 --name synology-x86_64
+                      --name linux-arm64 --name flatpak-x64 --name flatpak-arm64 --name macos-arm64 \
+                      --name synology-x86_64
                   gh run download "${GITHUB_RUN_ID}" --dir "$RUNNER_TEMP/notices" --name notices
                   chmod +x "$RUNNER_TEMP/notices/xtask"
                   mkdir -p dist

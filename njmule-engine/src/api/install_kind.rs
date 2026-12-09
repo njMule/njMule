@@ -15,6 +15,8 @@ pub enum InstallKind {
     Deb,
     /// The RPM package, which the system's package manager updates.
     Rpm,
+    /// The Flatpak bundle, which Flatpak updates in its sandbox.
+    Flatpak,
     /// The Linux archive of the desktop app.
     Tar,
     /// The Linux archive of the engine alone, built static.
@@ -28,12 +30,13 @@ pub enum InstallKind {
 }
 
 impl InstallKind {
-    const ALL: [Self; 10] = [
+    const ALL: [Self; 11] = [
         Self::Msi,
         Self::WindowsZip,
         Self::Dmg,
         Self::Deb,
         Self::Rpm,
+        Self::Flatpak,
         Self::Tar,
         Self::StaticTar,
         Self::Synology,
@@ -49,6 +52,7 @@ impl InstallKind {
             Self::Dmg => "dmg",
             Self::Deb => "deb",
             Self::Rpm => "rpm",
+            Self::Flatpak => "flatpak",
             Self::Tar => "tar",
             Self::StaticTar => "static-tar",
             Self::Synology => "spk",
@@ -65,6 +69,7 @@ impl InstallKind {
             Self::Dmg => "dmg",
             Self::Deb => "deb",
             Self::Rpm => "rpm",
+            Self::Flatpak => "flatpak",
             Self::Tar => "tar",
             Self::StaticTar => "static_tar",
             Self::Synology => "synology",

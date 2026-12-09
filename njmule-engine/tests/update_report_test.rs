@@ -18,6 +18,11 @@ fn should_tell_how_to_install_the_new_version_by_the_way_this_one_was_installed(
         ),
         (InstallKind::Deb, "njmule_0.2.0_amd64.deb", "sudo apt install ./njmule_0.2.0_amd64.deb".to_owned()),
         (InstallKind::Rpm, "njmule-0.2.0-1.x86_64.rpm", "sudo dnf install ./njmule-0.2.0-1.x86_64.rpm".to_owned()),
+        (
+            InstallKind::Flatpak,
+            "njmule-0.2.0-linux-x64.flatpak",
+            "flatpak install --user ./njmule-0.2.0-linux-x64.flatpak".to_owned(),
+        ),
         (InstallKind::Synology, "njmule-0.2.0-synology-x86_64.spk", "Package Center with Manual Install".to_owned()),
         (InstallKind::Docker, "njmule-0.2.0-linux-x64.tar.xz", "docker compose pull".to_owned()),
     ];

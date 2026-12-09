@@ -594,6 +594,7 @@ fn parse_installation(name: &str) -> InstallKind {
         "dmg" => InstallKind::Dmg,
         "deb" => InstallKind::Deb,
         "rpm" => InstallKind::Rpm,
+        "flatpak" => InstallKind::Flatpak,
         "tar" => InstallKind::Tar,
         "static-tar" | "static_tar" => InstallKind::StaticTar,
         "synology" => InstallKind::Synology,

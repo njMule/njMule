@@ -1,0 +1,68 @@
+# SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Self-hosted Flatpak manifest for njMule release bundles, built offline inside org.gnome.Sdk
+# by packaging/linux/flatpak/build-flatpak.sh.
+id: io.github.njmule.njMule
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: njmule-gui
+finish-args:
+  - --share=ipc
+  - --socket=fallback-x11
+  - --socket=wayland
+  - --device=dri
+  - --share=network
+  - --filesystem=xdg-download
+  - --talk-name=org.kde.StatusNotifierWatcher
+build-options:
+  env:
+    CARGO_HOME: /run/build/njmule/cargo
+    CARGO_NET_OFFLINE: 'true'
+modules:
+  - name: njmule
+    buildsystem: simple
+    build-commands:
+      - |
+        set -euo pipefail
+        export PATH="/run/build/njmule/rust-toolchain/bin:${PATH}"
+        export LD_LIBRARY_PATH="/run/build/njmule/rust-toolchain/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        version="$(tr -d '\r\n' < VERSION)"
+        export TAURI_CONFIG="{\"version\":\"${version}\"}"
+        cargo build --manifest-path njmule-engine/Cargo.toml --offline --locked --release --bin njmule
+        cargo build --manifest-path njmule-desktop/src-tauri/Cargo.toml --offline --locked --release --bin njmule-gui
+        install -Dm755 njmule-engine/target/release/njmule /app/bin/njmule
+        install -Dm755 njmule-desktop/src-tauri/target/release/njmule-gui /app/bin/njmule-gui
+        install -Dm644 packaging/linux/flatpak/install-flatpak.properties /app/bin/install.properties
+        install -Dm644 packaging/linux/flatpak/io.github.njmule.njMule.desktop \
+          /app/share/applications/io.github.njmule.njMule.desktop
+        install -Dm644 metainfo-rendered.xml \
+          /app/share/metainfo/io.github.njmule.njMule.metainfo.xml
+        mkdir -p /app/share/icons/hicolor/scalable/apps
+        sed -n '/^<svg/,$p' branding/njmule-icon.svg \
+          > /app/share/icons/hicolor/scalable/apps/io.github.njmule.njMule.svg
+        for size in 32 64 128 256 512; do
+          install -Dm644 "branding/generated/njmule-${size}.png" \
+            "/app/share/icons/hicolor/${size}x${size}/apps/io.github.njmule.njMule.png"
+        done
+        install -Dm644 LICENSE /app/share/licenses/io.github.njmule.njMule/LICENSE
+        install -Dm644 NOTICE /app/share/licenses/io.github.njmule.njMule/NOTICE
+        if [[ -f THIRD-PARTY.txt ]]; then
+          install -Dm644 THIRD-PARTY.txt /app/share/licenses/io.github.njmule.njMule/THIRD-PARTY.txt
+        fi
+    sources:
+      - type: dir
+        path: src
+      - type: dir
+        path: vendor
+        dest: vendor
+      - type: dir
+        path: rust-toolchain
+        dest: rust-toolchain
+      - type: file
+        path: cargo-config.toml
+        dest: cargo
+        dest-filename: config.toml
+      - type: file
+        path: metainfo-rendered.xml

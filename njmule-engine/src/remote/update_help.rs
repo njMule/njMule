@@ -18,6 +18,10 @@ pub fn how_to_install(installation: InstallKind, download: Option<&str>, page: O
         InstallKind::Rpm => {
             format!("Download {} and install it: sudo dnf install ./{file}", download.unwrap_or("the .rpm package"))
         }
+        InstallKind::Flatpak => format!(
+            "Download {} and install it: flatpak install --user ./{file}",
+            download.unwrap_or("the .flatpak package")
+        ),
         InstallKind::Synology => format!(
             "Install it in the Package Center with Manual Install: {}",
             download.unwrap_or("the .spk package of the release")
@@ -36,6 +40,7 @@ pub fn how_to_install_file(installation: InstallKind, file: &Path) -> String {
     match installation {
         InstallKind::Deb => format!("Install it: sudo apt install {quoted}"),
         InstallKind::Rpm => format!("Install it: sudo dnf install {quoted}"),
+        InstallKind::Flatpak => format!("Install it: flatpak install --user {quoted}"),
         InstallKind::Synology => format!("Install it in the Package Center with Manual Install: {display}"),
         InstallKind::Dmg => {
             format!("Open it and drag {} to Applications, replacing this one: {display}", nj_mule_info::NAME)

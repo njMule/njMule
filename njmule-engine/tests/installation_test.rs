@@ -55,6 +55,7 @@ fn should_replace_itself_in_a_folder_it_may_write_to() {
         ("kind=static-tar", Installer::Itself),
         ("kind=msi", Installer::Itself),
         ("kind=deb", Installer::Nobody),
+        ("kind=flatpak", Installer::Nobody),
     ] {
         let mut test = Resolving::new();
         test.given_the_package_wrote_beside_the_executable(&format!("{text}\n"));

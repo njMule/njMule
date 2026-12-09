@@ -38,6 +38,7 @@ jobs:
             windows: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.windows == 'true') || (github.event_name == 'push' && steps.filter.outputs.engine_deps == 'true') }}
             macos: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.macos == 'true') || (github.event_name == 'push' && steps.filter.outputs.engine_deps == 'true') }}
             synology: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.synology == 'true') || (github.event_name == 'push' && steps.filter.outputs.engine_deps == 'true') }}
+            flatpak: ${{ github.event_name == 'schedule' || (github.event_name != 'push' && steps.filter.outputs.flatpak == 'true') }}
             workflows: ${{ steps.filter.outputs.workflows == 'true' }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -121,6 +122,10 @@ jobs:
                           - 'xtask/**'
                           - '.cargo/**'
                           - '.github/workflows/build.yml'
+                      flatpak:
+                          - 'packaging/linux/flatpak/**'
+                          - '.github/workflows/build.yml'
+                          - '.github/workflows/release.yml'
                       workflows:
                           - '.github/workflows/**'
 
@@ -416,6 +421,48 @@ jobs:
                   tar -xOf "$spk" INFO | grep -qx 'arch="x86_64"'
                   tar -xOf "$spk" package.tgz | tar -tJf - | grep -qx 'bin/njmule'
 
+    # The self-hosted Flatpak bundle, built offline inside org.gnome.Sdk//51, linted and smoke-tested.
+    flatpak:
+        name: flatpak bundle (x64)
+        needs: changes
+        if: needs.changes.outputs.flatpak == 'true'
+        runs-on: ubuntu-24.04
+        steps:
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+              with:
+                  node-version: "24.22.1"
+                  cache: npm
+                  cache-dependency-path: njmule-ui/package-lock.json
+            - name: Install Flatpak and the GNOME 51 SDK
+              run: |
+                  sudo apt-get update -qq
+                  sudo apt-get install -y -qq --no-install-recommends flatpak
+                  flatpak remote-add --user --if-not-exists flathub \
+                      https://dl.flathub.org/repo/flathub.flatpakrepo
+                  flatpak install --user --noninteractive --assumeyes flathub \
+                      org.flatpak.Builder org.gnome.Platform//51 org.gnome.Sdk//51
+            - name: Install the pinned Rust
+              working-directory: njmule-engine
+              run: |
+                  channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+                  rustup toolchain install "$channel" --profile minimal
+                  rustup default "$channel"
+            - name: Build the interface assets
+              run: cargo xtask ui-assets
+            - name: Build, lint and pack the Flatpak bundle
+              run: |
+                  version="$(tr -d '\r\n' < VERSION)"
+                  packaging/linux/flatpak/build-flatpak.sh "$version" x64 build/flatpak
+            - name: Smoke test the Flatpak bundle
+              run: |
+                  version="$(tr -d '\r\n' < VERSION)"
+                  flatpak install --user --noninteractive --assumeyes \
+                      "build/flatpak/njmule-${version}-linux-x64.flatpak"
+                  flatpak run --command=njmule io.github.njmule.njMule --version
+                  flatpak run --command=njmule io.github.njmule.njMule --license | grep -q "GNU GENERAL PUBLIC LICENSE"
+                  flatpak run --command=cat io.github.njmule.njMule /app/bin/install.properties | grep -qx "kind=flatpak"
+
     actionlint:
         name: actionlint
         needs: changes
@@ -441,10 +488,10 @@ jobs:
     ci:
         name: CI result
         if: always()
-        needs: [changes, ui, desktop, engine, crates, windows, macos, synology, actionlint, reuse]
+        needs: [changes, ui, desktop, engine, crates, windows, macos, synology, flatpak, actionlint, reuse]
         runs-on: ubuntu-latest
         steps:
             - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # v1.3.0
               with:
-                  allowed-skips: ui, desktop, engine, crates, windows, macos, synology, actionlint
+                  allowed-skips: ui, desktop, engine, crates, windows, macos, synology, flatpak, actionlint
                   jobs: ${{ toJSON(needs) }}
