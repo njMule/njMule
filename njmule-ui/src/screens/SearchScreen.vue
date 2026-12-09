@@ -28,6 +28,7 @@ import { language, t } from '../i18n';
 import type { IconName } from '../icons';
 import { htmlLinks } from '../links';
 import {
+    categories,
     connection,
     downloads,
     preferences,
@@ -48,6 +49,7 @@ import {
     hasNames,
     history,
     isMedia,
+    keepMediaColumnsManual,
     kindOrder,
     KNOWN,
     knownOf,
@@ -57,6 +59,7 @@ import {
     MAX_EXTENSION,
     MAX_SIZE_MB,
     MAX_SOURCES,
+    mediaColumnsAuto,
     merged,
     narrowed,
     NO_FILTERS,
@@ -90,6 +93,7 @@ import FileIcon from '../ui/FileIcon.vue';
 import Icon from '../ui/Icon.vue';
 import Segments from '../ui/Segments.vue';
 import Tip from '../ui/Tip.vue';
+import DotSelect from './transfers/DotSelect.vue';
 
 // The searches: what to look for, where and with which filters in one row; a tab of results for each search, narrowed
 // by the words of a column; what is chosen and what to do with it under them. A guest sees the searches made through
@@ -98,6 +102,19 @@ import Tip from '../ui/Tip.vue';
 const query = ref('');
 const scope = ref<Scope>('automatic');
 const filters = ref<Filters>({ ...NO_FILTERS });
+// The rules of the categories decide where new downloads go, unless one is chosen.
+const BY_RULES = -1;
+const downloadCategory = ref(BY_RULES);
+const categoryChoices = computed(() => [
+    { value: BY_RULES, label: t('nj.transfers.categoryByRules') },
+    { value: 0, label: t('IDS_CAT_UNASSIGN') },
+    ...categories.value.map((c) => ({ value: c.id, label: c.name, color: c.color ?? 0 })),
+]);
+watch(categories, (now) => {
+    if (downloadCategory.value > 0 && !now.some((c) => c.id === downloadCategory.value)) {
+        downloadCategory.value = BY_RULES;
+    }
+});
 const shownKey = ref(searches.value.at(-1)?.key ?? '');
 const filter = ref('');
 const filterColumn = ref('name');
@@ -495,8 +512,7 @@ interface TableHandle {
 
 const tables = new Map<string, TableHandle>();
 const followed = new WeakSet<TableHandle>();
-// For each tab: the media columns' visibility set last by the results, until the column menu chose otherwise.
-const mediaShown = new Map<string, { set: boolean | null; chosen: boolean }>();
+const mediaAuto = ref(mediaColumnsAuto());
 
 function keepTable(s: Search, table: unknown): void {
     if (table !== null && typeof (table as TableHandle).visibleColumns === 'function') {
@@ -504,38 +520,48 @@ function keepTable(s: Search, table: unknown): void {
         // A function ref comes again at each update: a table follows its results from the first time only.
         if (!followed.has(table as TableHandle)) {
             followed.add(table as TableHandle);
-            void nextTick(() => followMedia(s));
+            if (s.key === shownKey.value) {
+                void nextTick(followMedia);
+            }
         }
     } else {
         tables.delete(s.key);
     }
 }
 
-// The media columns of a list show while it holds songs or films, until its column menu shows or hides one of them.
-function followMedia(s: Search): void {
-    const state = mediaShown.get(s.key) ?? { set: null, chosen: false };
-    mediaShown.set(s.key, state);
-    const table = tables.get(s.key)?.visibleColumns()[0]?.table;
-    if (state.chosen || table === undefined) {
+function columnToggled(id: string): void {
+    if (mediaAuto.value && MEDIA.includes(id)) {
+        mediaAuto.value = false;
+        keepMediaColumnsManual();
+    }
+}
+
+// The media columns follow the results of the tab shown, until the user shows or hides one of them from the menu.
+function followMedia(): void {
+    const s = shown.value;
+    if (!mediaAuto.value || s === undefined) {
         return;
     }
-    const all = MEDIA.flatMap((id) => table.getColumn(id) ?? []);
-    if (state.set !== null && all.some((c: any) => c.getIsVisible() !== state.set)) {
-        state.chosen = true;
+    const table = tables.get(s.key)?.visibleColumns()[0]?.table;
+    if (table === undefined) {
         return;
     }
     const wanted = s.results.some(isMedia);
-    for (const c of all) {
-        if (c.getIsVisible() !== wanted) {
-            c.toggleVisibility(wanted);
-        }
+    const changes = MEDIA.filter((id) => {
+        const column = table.getColumn(id);
+        return column !== undefined && column.getIsVisible() !== wanted;
+    });
+    if (changes.length > 0) {
+        table.setColumnVisibility((old: Record<string, boolean>) => ({
+            ...old,
+            ...Object.fromEntries(changes.map((id) => [id, wanted])),
+        }));
     }
-    state.set = wanted;
 }
 
 watch(
-    () => searches.value.map((s) => s.results),
-    () => searches.value.forEach(followMedia),
+    () => [shownKey.value, shown.value?.results],
+    () => followMedia(),
 );
 
 // Ours already in red, known from before in green, spam muted; a new result from the text's colour towards the
@@ -845,11 +871,15 @@ async function download(results: Result[]): Promise<void> {
 // Through the search while the engine still has it, which adds the file's AICH hash; under another name, or once the
 // engine forgot the search, from the file's link.
 async function addDownload(s: Search | undefined, r: Result): Promise<void> {
+    const category = downloadCategory.value === BY_RULES ? undefined : downloadCategory.value;
     const file = s?.results.find((f) => f.hash === r.hash);
     if (s !== undefined && s.id !== null && file?.name === r.name) {
         try {
             await answer(
-                api().POST('/searches/{id}/download', { params: { path: { id: s.id } }, body: { hash: r.hash } }),
+                api().POST('/searches/{id}/download', {
+                    params: { path: { id: s.id } },
+                    body: { hash: r.hash, ...(category === undefined ? {} : { category }) },
+                }),
             );
             return;
         } catch (err) {
@@ -858,7 +888,11 @@ async function addDownload(s: Search | undefined, r: Result): Promise<void> {
             }
         }
     }
-    await answer(api().POST('/downloads', { body: { links: [link(r)] } }));
+    await answer(
+        api().POST('/downloads', {
+            body: { links: [link(r)], ...(category === undefined ? {} : { category }) },
+        }),
+    );
 }
 
 // The files related to those chosen, which only some servers find.
@@ -1290,7 +1324,19 @@ onUnmounted(() => {
                     </button>
                 </div>
             </div>
-            <strong class="results-count">{{ t('nj.search.count', counted) }}</strong>
+            <div class="results-bar">
+                <strong class="results-count">{{ t('nj.search.count', counted) }}</strong>
+                <div v-if="!guest && categories.length > 0" class="download-category">
+                    <span class="field-label">{{ t('IDS_CAT') }}</span>
+                    <DotSelect
+                        id="search-category"
+                        v-model="downloadCategory"
+                        class="category"
+                        :items="categoryChoices"
+                        :label="t('IDS_CAT')"
+                    />
+                </div>
+            </div>
             <div class="tab-tables" @keydown="tabKeys">
                 <div
                     v-for="s in searches"
@@ -1314,6 +1360,7 @@ onUnmounted(() => {
                         @update:selected="(ids: string[]) => choose(s.key, ids)"
                         @keydown="(e: KeyboardEvent) => resultKeys(s, e)"
                         @activate="(r: ResultRow) => download([r.result])"
+                        @column-toggle="columnToggled"
                     >
                         <template #empty>
                             <span class="muted">{{ t('nj.search.waiting') }}</span>
@@ -1647,8 +1694,24 @@ onUnmounted(() => {
     cursor: pointer;
 }
 
-.results-count {
+.results-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
     margin-top: 2px;
+}
+
+.download-category {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.download-category .category {
+    width: 220px;
+    flex: none;
 }
 
 /* The tables of all the searches lie on each other, the shown one on top: the others keep their scroll. */

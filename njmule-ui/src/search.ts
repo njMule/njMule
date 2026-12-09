@@ -485,3 +485,23 @@ function keepHistory(searches: string[]): void {
         // Not kept beyond this window.
     }
 }
+
+const MEDIA_COLUMNS_KEY = 'njmule.search.mediaColumns';
+
+/** Whether media columns follow the results shown, until the user shows or hides one by hand. */
+export function mediaColumnsAuto(): boolean {
+    try {
+        return localStorage.getItem(MEDIA_COLUMNS_KEY) !== 'manual';
+    } catch {
+        return true;
+    }
+}
+
+/** Stops the search results from showing or hiding the media columns on their own. */
+export function keepMediaColumnsManual(): void {
+    try {
+        localStorage.setItem(MEDIA_COLUMNS_KEY, 'manual');
+    } catch {
+        // Not kept beyond this window.
+    }
+}

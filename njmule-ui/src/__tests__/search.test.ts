@@ -14,11 +14,13 @@ import {
     forget,
     history,
     isMedia,
+    keepMediaColumnsManual,
     kindOrder,
     type Listed,
     listedSearches,
     lowestMaxSize,
     MAX_SIZE_MB,
+    mediaColumnsAuto,
     NO_FILTERS,
     optionalExtension,
     optionalNumber,
@@ -689,5 +691,38 @@ describe('the searches a guest sees', () => {
 
     function thenTheNewTabSearched(scope: Search['scope'], running: boolean): void {
         expect(tabs.at(-1)).toMatchObject({ scope, running, key: `e${tabs.at(-1)!.id}` });
+    }
+});
+
+describe('the media columns preference', () => {
+    let automatic = false;
+
+    it('should follow media results until the user chooses by hand', () => {
+        givenNoPreferenceSaved();
+        whenThePreferenceIsRead();
+        thenItIsAutomatic(true);
+    });
+
+    it('should stay manual once the user changed a media column', () => {
+        givenNoPreferenceSaved();
+        givenTheUserSwitchedToManual();
+        whenThePreferenceIsRead();
+        thenItIsAutomatic(false);
+    });
+
+    function givenNoPreferenceSaved(): void {
+        localStorage.clear();
+    }
+
+    function givenTheUserSwitchedToManual(): void {
+        keepMediaColumnsManual();
+    }
+
+    function whenThePreferenceIsRead(): void {
+        automatic = mediaColumnsAuto();
+    }
+
+    function thenItIsAutomatic(expected: boolean): void {
+        expect(automatic).toBe(expected);
     }
 });

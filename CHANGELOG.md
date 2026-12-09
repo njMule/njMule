@@ -10,6 +10,22 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Category selector above the search results (when categories are defined) so downloads started from
+  a search — by double-click, Enter, the Download button or the context menu — join the chosen
+  category directly, and an optional `category` field on `POST /api/v1/searches/{id}/download`.
+
+### Fixed
+
+- Search result column visibility is now shared across all search tabs and kept across new searches
+  and restarts once customised, instead of being reset by automatic media columns or overwritten by
+  other open tabs.
+- The table column chooser menu now stays open while toggling multiple columns and prevents hiding
+  the last visible column.
+- `POST /api/v1/downloads` now honours the `category` field instead of ignoring it when adding eD2K
+  links.
+
 ## [0.5.4] - 2026-12-08
 
 ### Added
