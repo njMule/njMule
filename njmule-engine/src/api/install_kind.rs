@@ -82,4 +82,10 @@ impl InstallKind {
     pub fn of(id: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|kind| kind.id() == id)
     }
+
+    /// The kind named by an API or CLI installation value (case-insensitive, `-` or `_`), if any.
+    pub fn of_api_name(name: &str) -> Option<Self> {
+        let normalized = name.to_ascii_lowercase().replace('-', "_");
+        Self::ALL.into_iter().find(|kind| kind.name() == normalized || kind.id() == normalized)
+    }
 }

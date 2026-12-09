@@ -126,6 +126,17 @@ fn should_not_know_a_kind_it_has_no_name_for() {
 }
 
 #[test]
+fn should_round_trip_flatpak_install_kind_names() {
+    let mut test = Resolving::new();
+    test.given_the_package_wrote_beside_the_executable("kind=flatpak\n");
+
+    test.when_resolved_on(OsFamily::Linux, "amd64");
+
+    test.then_the_kind_is(InstallKind::Flatpak);
+    test.then_the_api_name_round_trips("flatpak");
+}
+
+#[test]
 fn should_name_the_processor_as_the_releases_do() {
     for (arch, platform) in
         [("amd64", "linux-x64"), ("x86_64", "linux-x64"), ("aarch64", "linux-arm64"), ("arm64", "linux-arm64")]
@@ -212,6 +223,14 @@ impl Resolving {
 
     fn then_the_kind_is(&self, expected: InstallKind) {
         assert_eq!(self.installation().kind, expected);
+    }
+
+    fn then_the_api_name_round_trips(&self, expected: &str) {
+        let kind = self.installation().kind;
+        assert_eq!(kind.name(), expected);
+        assert_eq!(InstallKind::of_api_name(expected), Some(kind));
+        assert_eq!(InstallKind::of_api_name("windows-zip"), Some(InstallKind::WindowsZip));
+        assert_eq!(InstallKind::of_api_name("static-tar"), Some(InstallKind::StaticTar));
     }
 
     fn then_the_platform_is(&self, expected: &str) {

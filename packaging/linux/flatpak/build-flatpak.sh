@@ -110,7 +110,13 @@ else
     exit 1
 fi
 
+user_flag=()
+if flatpak info --user org.gnome.Sdk//51 >/dev/null 2>&1; then
+    user_flag=(--user)
+fi
+
 "${builder_cmd[@]}" \
+    "${user_flag[@]}" \
     --force-clean \
     --sandbox \
     --arch="$flatpak_arch" \
