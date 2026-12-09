@@ -108,18 +108,20 @@ if ! flatpak info --system org.gnome.Sdk//51 >/dev/null 2>&1 \
 fi
 
 builder_cmd=()
-lint_cmd=()
-if flatpak info org.flatpak.Builder >/dev/null 2>&1; then
-    builder_cmd=(flatpak run "${builder_extra[@]}" org.flatpak.Builder)
-    lint_cmd=(flatpak run --command=flatpak-builder-lint org.flatpak.Builder)
-elif command -v flatpak-builder >/dev/null 2>&1; then
+if command -v flatpak-builder >/dev/null 2>&1; then
     builder_cmd=(flatpak-builder)
-    if command -v flatpak-builder-lint >/dev/null 2>&1; then
-        lint_cmd=(flatpak-builder-lint)
-    fi
+elif flatpak info org.flatpak.Builder >/dev/null 2>&1; then
+    builder_cmd=(flatpak run "${builder_extra[@]}" org.flatpak.Builder)
 else
-    echo "neither org.flatpak.Builder nor flatpak-builder is installed" >&2
+    echo "neither flatpak-builder nor org.flatpak.Builder is installed" >&2
     exit 1
+fi
+
+lint_cmd=()
+if command -v flatpak-builder-lint >/dev/null 2>&1; then
+    lint_cmd=(flatpak-builder-lint)
+elif flatpak info org.flatpak.Builder >/dev/null 2>&1; then
+    lint_cmd=(flatpak run --command=flatpak-builder-lint org.flatpak.Builder)
 fi
 
 "${builder_cmd[@]}" \
