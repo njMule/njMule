@@ -463,12 +463,22 @@ impl NjMuleEngine for FakeEngine {
     }
 
     async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+        self.add_download_in(link, None, paused).await
+    }
+
+    async fn add_download_in(
+        &self,
+        link: FileLink,
+        category: Option<u32>,
+        paused: Option<bool>,
+    ) -> Result<DownloadInfo, String> {
         self.with(|fake| {
             if !fake.adding {
                 return Err("not faked".to_owned());
             }
+            let in_cat = category.map(|category| format!(" category {category}")).unwrap_or_default();
             let asked = paused.map(|paused| format!(" paused {paused}")).unwrap_or_default();
-            fake.calls.push(format!("addDownload {}{asked}", link.name));
+            fake.calls.push(format!("addDownload {}{in_cat}{asked}", link.name));
             Ok(download())
         })
     }

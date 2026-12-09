@@ -2184,6 +2184,9 @@ paths:
               properties:
                 hash:
                   $ref: "#/components/schemas/Hash"
+                category:
+                  description: The category the download joins; when left out, the rules of the categories decide.
+                  $ref: "#/components/schemas/CategoryId"
       responses:
         "201":
           $ref: "#/components/responses/Download"

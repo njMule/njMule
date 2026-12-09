@@ -925,6 +925,30 @@ async fn should_add_the_downloads_running_when_asked_whatever_the_preferences() 
 }
 
 #[tokio::test]
+async fn should_add_the_downloads_in_the_category_asked_for() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_adds_downloads();
+
+    api.when_called("POST", "/api/v1/downloads", &format!("{{\"links\":[\"{LINK}\"],\"category\":2}}")).await;
+
+    api.then_the_status_is(201);
+    api.then_the_engine_was_asked("addDownload talk.bin category 2");
+}
+
+#[tokio::test]
+async fn should_refuse_a_category_that_is_not_a_whole_number() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_adds_downloads();
+
+    api.when_called("POST", "/api/v1/downloads", &format!("{{\"links\":[\"{LINK}\"],\"category\":-1}}")).await;
+
+    api.then_the_status_is(400);
+    api.then_the_body_contains(&["category"]);
+}
+
+#[tokio::test]
 async fn should_refuse_a_body_that_is_not_a_link() {
     let mut api = Api::new();
     api.given_the_api_runs().await;
@@ -1233,6 +1257,23 @@ async fn should_mark_a_result_of_a_search_as_spam() {
 
     api.then_the_status_is(200);
     api.then_the_engine_was_asked("spam talk.bin true");
+}
+
+#[tokio::test]
+async fn should_download_a_search_result_in_the_category_asked_for() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_adds_downloads();
+    api.given_the_engine_searches_as(7);
+    api.given_a_search_started("{\"query\":\"talk\",\"scope\":\"kad\"}", "\"id\":7").await;
+    api.given_the_engine_finds(7, "talk.bin");
+    api.given_the_results_came("/api/v1/searches/7", "talk.bin").await;
+
+    api.when_called("POST", "/api/v1/searches/7/download", &format!("{{\"hash\":\"{HASH}\",\"category\":3}}"))
+        .await;
+
+    api.then_the_status_is(201);
+    api.then_the_engine_was_asked("addDownload talk.bin category 3");
 }
 
 #[tokio::test]

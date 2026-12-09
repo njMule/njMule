@@ -1094,6 +1094,17 @@ fn number(body: &Value, name: &str) -> Result<u32, ApiError> {
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("Missing number: {name}")))
 }
 
+fn optional_number(body: &Value, name: &str) -> Result<Option<u32>, ApiError> {
+    match body.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .map(Some)
+            .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("{name}: a whole number"))),
+    }
+}
+
 /// Name and version of njMule and of the API, and the system it runs on, which a report of a problem needs: for those
 /// who may change things only.
 async fn api_info(caller: Option<Extension<Caller>>) -> Json<Value> {
@@ -1576,10 +1587,11 @@ async fn download_search_result<E: NjMuleEngine>(
 ) -> Result<Response, ApiError> {
     let id = known_search(&searches, &id)?;
     let hash = result_hash(text(&body, "hash")?)?;
+    let category = optional_number(&body, "category")?;
     let result = collected(&searches).result(id, &hash).ok_or_else(gone)?;
     let link = result.link().map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
     let info = engine
-        .add_download(link, None)
+        .add_download_in(link, category, None)
         .await
         .map_err(|reason| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason))?;
     Ok((StatusCode::CREATED, Json(api_json::download(&info, false))).into_response())
@@ -1679,7 +1691,7 @@ async fn shared_files<E: NjMuleEngine>(State(engine): State<E>) -> Json<Value> {
     Json(Value::Array(engine.shared_files().await.iter().map(api_json::shared_file).collect()))
 }
 
-/// Adds the downloads of `links` (one link or a list), paused when `paused` says so.
+/// Adds the downloads of `links` (one link or a list), in `category` and paused when asked.
 async fn add_downloads<E: NjMuleEngine>(State(engine): State<E>, Body(body): Body) -> Result<Response, ApiError> {
     let texts: Vec<&str> = match body.get("links") {
         Some(Value::Array(links)) => links.iter().map(|link| link.as_str().unwrap_or_default()).collect(),
@@ -1693,6 +1705,7 @@ async fn add_downloads<E: NjMuleEngine>(State(engine): State<E>, Body(body): Bod
             _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Not an eD2K file link: {text}"))),
         }
     }
+    let category = optional_number(&body, "category")?;
     let paused = match body.get("paused") {
         Some(Value::Bool(paused)) => Some(*paused),
         None | Some(Value::Null) => None,
@@ -1701,7 +1714,7 @@ async fn add_downloads<E: NjMuleEngine>(State(engine): State<E>, Body(body): Bod
     let mut added = Vec::with_capacity(links.len());
     for link in links {
         let info = engine
-            .add_download(link, paused)
+            .add_download_in(link, category, paused)
             .await
             .map_err(|reason| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason))?;
         added.push(api_json::download(&info, false));

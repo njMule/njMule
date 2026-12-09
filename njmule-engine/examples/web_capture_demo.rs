@@ -422,6 +422,15 @@ impl NjMuleEngine for DemoEngine {
         self.real.add_download(link, paused).await
     }
 
+    async fn add_download_in(
+        &self,
+        link: FileLink,
+        category: Option<u32>,
+        paused: Option<bool>,
+    ) -> Result<DownloadInfo, String> {
+        self.real.add_download_in(link, category, paused).await
+    }
+
     async fn downloads(&self) -> Vec<DownloadInfo> {
         demo_downloads()
     }

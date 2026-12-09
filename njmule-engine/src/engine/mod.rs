@@ -1574,6 +1574,15 @@ impl NjMuleEngine for Engine {
         Engine::add_download(self, link, paused)
     }
 
+    fn add_download_in(
+        &self,
+        link: FileLink,
+        category: Option<u32>,
+        paused: Option<bool>,
+    ) -> impl Future<Output = Result<DownloadInfo, String>> + Send {
+        Engine::add_download_in(self, link, category, paused)
+    }
+
     fn downloads(&self) -> impl Future<Output = Vec<DownloadInfo>> + Send {
         Engine::downloads(self)
     }

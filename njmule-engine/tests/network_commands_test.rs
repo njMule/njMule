@@ -771,7 +771,15 @@ impl NjMuleEngine for ScriptedEngine {
     fn set_upload_priority(&self, hash: [u8; 16], priority: UploadPriority) -> impl Future<Output = bool> + Send {
         self.base.set_upload_priority(hash, priority)
     }
-    async fn add_download(&self, link: FileLink, _paused: Option<bool>) -> Result<DownloadInfo, String> {
+    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+        self.add_download_in(link, None, paused).await
+    }
+    async fn add_download_in(
+        &self,
+        link: FileLink,
+        _category: Option<u32>,
+        _paused: Option<bool>,
+    ) -> Result<DownloadInfo, String> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(format!("addDownload[{}]", link.name));
         match s.download_mode {

@@ -230,6 +230,14 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
         paused: Option<bool>,
     ) -> impl Future<Output = Result<DownloadInfo, String>> + Send;
 
+    /// As [`NjMuleEngine::add_download`], placing a new download in `category` when given instead of matching by name.
+    fn add_download_in(
+        &self,
+        link: FileLink,
+        category: Option<u32>,
+        paused: Option<bool>,
+    ) -> impl Future<Output = Result<DownloadInfo, String>> + Send;
+
     /// The downloads, the completed ones last.
     fn downloads(&self) -> impl Future<Output = Vec<DownloadInfo>> + Send;
 

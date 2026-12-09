@@ -382,6 +382,21 @@ async fn should_answer_the_results_of_a_search_as_the_document_describes_them() 
 }
 
 #[tokio::test]
+async fn should_answer_downloading_a_search_result_in_a_category_as_the_document_describes_it() {
+    let mut test = Contract::new();
+    test.given_the_engine_holds(true);
+    test.given_the_engine_does_what_it_is_asked();
+    test.given_the_api_runs().await;
+    test.given_a_search_found_results().await;
+
+    test.when_called("POST", "/api/v1/searches/7/download", &json!({"hash": HEX, "category": 1}).to_string())
+        .await;
+
+    test.then_the_status_is(201);
+    test.then_the_answer_follows_the_document();
+}
+
+#[tokio::test]
 async fn should_stream_an_event_as_the_document_describes_it() {
     for announced in api_samples::events() {
         let mut test = Contract::new();
@@ -650,6 +665,15 @@ impl NjMuleEngine for SampleEngine {
     }
 
     async fn add_download(&self, _link: FileLink, _paused: Option<bool>) -> Result<DownloadInfo, String> {
+        self.done(api_samples::download())
+    }
+
+    async fn add_download_in(
+        &self,
+        _link: FileLink,
+        _category: Option<u32>,
+        _paused: Option<bool>,
+    ) -> Result<DownloadInfo, String> {
         self.done(api_samples::download())
     }
 
