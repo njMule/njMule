@@ -123,8 +123,10 @@ pre-configured to run `ghcr.io/njmule/njmule` as `nobody:users` (`--user 99:100 
    chown -R 99:100 /mnt/user/appdata/njmule /mnt/user/downloads/njmule
    ```
 
-2. Install njMule from Unraid's Community Applications (or copy `templates/njmule.xml` into
-   `/boot/config/plugins/dockerMan/templates-user/` and add the container from the **Docker** tab).
+2. Install njMule from
+   [Unraid's Community Applications](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) (or copy
+   `templates/njmule.xml` into `/boot/config/plugins/dockerMan/templates-user/` and add the
+   container from the **Docker** tab).
 3. Open `http://<unraid-ip>:4711/` and log in with the password from `webui_password.txt`.
 
 To reach the web interface by a host name or behind a reverse proxy, append `--webui-host <name>`

@@ -24,6 +24,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <a href="https://njmule.github.io/njMule/docs/intro">Documentation</a> ·
     <a href="#download">Download</a> ·
     <a href="https://njmule.github.io/njMule/docs/features">Features</a> ·
+    <a href="https://youtu.be/dHewcuIvYJw">Demo video</a> ·
     <a href="https://njmule.github.io/njMule/developer">Developers</a> ·
     <a href="CHANGELOG.md">Changelog</a>
 </p>
@@ -65,7 +66,7 @@ minisign signature and software bill of materials; the Docker image is on the
 | 🪟 Windows (x64; arm64 through emulation) | `.msi` installer, `.zip` archive, [Scoop](https://github.com/njMule/scoop-bucket) | [Install on Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | `.dmg` disk image, [Homebrew](https://github.com/njMule/homebrew-tap) | [Install on macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
 | 🐧 Linux (x64, arm64) | `.deb`, `.rpm`, `.tar.xz`; static headless `.tar.xz` (x64) | [Install on Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
-| 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid template](https://github.com/njMule/unraid-templates) | [Install with Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
+| 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Install with Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64) | `.spk` package | [Install on Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 
 Then follow the [first start](https://njmule.github.io/njMule/docs/getting-started/first-run), and
@@ -94,7 +95,7 @@ The **[njMule documentation](https://njmule.github.io/njMule/)** covers everythi
   every screen and option of the desktop app, the web interface and reverse proxies, headless use,
   services and the command line, networking, your data, updates, troubleshooting and FAQ.
 - **[Developer guide](https://njmule.github.io/njMule/developer)**: building from source, tests,
-  native images, packaging, translations, releases and the
+  native binaries, packaging, translations, releases and the
   [remote-control API](https://njmule.github.io/njMule/developer/api) reference.
 
 The documentation's sources are in [`website/`](website); its text is under CC BY-SA 4.0.
