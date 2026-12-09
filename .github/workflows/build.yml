@@ -120,6 +120,11 @@ jobs:
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal
                   rustup default "$channel"
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+              with:
+                  workspaces: xtask
+                  shared-key: xtask
+                  cache-bin: false
             - name: Build, lint and test the interface
               run: cargo xtask ui
 
@@ -156,6 +161,11 @@ jobs:
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy
                   rustup default "$channel"
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+              with:
+                  workspaces: njmule-desktop/src-tauri
+                  shared-key: desktop-release
+                  cache-bin: false
             - name: Build the interface it embeds
               run: cargo xtask ui-site
             - name: Format, lint and test
@@ -187,6 +197,14 @@ jobs:
               run: |
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal --component rustfmt,clippy,llvm-tools
+                  rustup default "$channel"
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+              with:
+                  workspaces: |
+                      njmule-engine
+                      xtask
+                  shared-key: engine-check
+                  cache-bin: false
             - uses: taiki-e/install-action@b581dad4aab2de49d9f6c9a8dfadeeef765c8960 # v2.90.13
               with:
                   tool: cargo-llvm-cov@0.9.1, cargo-about@0.9.3, cargo-cyclonedx@0.5.10
@@ -240,6 +258,11 @@ jobs:
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal
                   rustup default "$channel"
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+              with:
+                  workspaces: njmule-engine
+                  shared-key: engine-release
+                  cache-bin: false
             - name: Build the interface, the engine and the service
               shell: bash
               run: |
@@ -280,6 +303,11 @@ jobs:
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal
                   rustup default "$channel"
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+              with:
+                  workspaces: njmule-engine
+                  shared-key: engine-release
+                  cache-bin: false
             - name: Build the interface and the engine
               run: |
                   cargo xtask ui-compress
@@ -310,6 +338,11 @@ jobs:
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal --target x86_64-unknown-linux-musl
                   rustup default "$channel"
+            - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+              with:
+                  workspaces: njmule-engine
+                  shared-key: engine-musl
+                  cache-bin: false
             - name: Build the interface and the static executable
               run: |
                   cargo xtask ui-compress

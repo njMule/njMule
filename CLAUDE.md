@@ -83,8 +83,9 @@ All three follow [Conventional Commits 1.0.0](https://www.conventionalcommits.or
   `release` environment and is then published by hand. Then the pinned Roadmap issue (#38) gets the
   release under "Released" and its completed "Next" items ticked.
 - The local `release` skill (kept local like `docs/` and never committed) automates all of it,
-  with a manual run of `release.yml` on the release branch before the tag, once the maintainer asks
-  for a release of a version: that request is their approval of every step, including the `release`
+  running `release.yml` by hand on the release branch before the tag for minor/major/pre-releases
+  or when packaging, desktop shell, updater or CI files changed, once the maintainer asks for a
+  release of a version: that request is their approval of every step, including the `release`
   environment and the publication.
 
 ## Project layout
@@ -144,10 +145,12 @@ All three follow [Conventional Commits 1.0.0](https://www.conventionalcommits.or
     `njmule-engine/assets/openapi.yaml`, `vue-tsc`, Vite build, Vitest, Prettier (`format` with
     `npm run format` in `njmule-ui/`), translations JSON, flags, `build/site` and gzipped
     `build/shipped`.
-  - `cargo xtask ui-site` / `cargo xtask ui-compress`: builds `njmule-ui/build/site` (for Tauri)
-    or `njmule-ui/build/shipped` (for `njmule-engine`).
-  - `cargo xtask desktop-shell`: builds `ui-site` and runs `tauri build --no-bundle` in
-    `njmule-desktop/` with `VERSION` → `njmule-desktop/src-tauri/target/release/njmule-gui(.exe)`.
+  - `cargo xtask ui-site` / `cargo xtask ui-compress` / `cargo xtask ui-assets`: builds
+    `njmule-ui/build/site` (for Tauri), `njmule-ui/build/shipped` (for `njmule-engine`), or both
+    in a single pass.
+  - `cargo xtask desktop-shell [--skip-ui]`: builds `ui-site` (unless `--skip-ui` is passed to reuse
+    an existing `njmule-ui/build/site`) and runs `tauri build --no-bundle` in `njmule-desktop/` with
+    `VERSION` → `njmule-desktop/src-tauri/target/release/njmule-gui(.exe)`.
     In `njmule-desktop/src-tauri/`: `cargo fmt --check`,
     `cargo clippy --locked --release --all-targets -- -D warnings`, `cargo test --locked --release`.
   - `cargo xtask native-service`: on Windows, compiles `packaging/windows/service.c` with Visual

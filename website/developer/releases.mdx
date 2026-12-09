@@ -85,7 +85,7 @@ runs in two ways:
 | Trigger | What it does |
 |---|---|
 | a pushed tag `vX.Y.Z` | builds and tests every package, pushes the Docker image, and opens a **draft** GitHub release |
-| a manual run | builds and tests every package, kept as workflow artifacts, then runs the end-to-end update tests; nothing is published |
+| a manual or weekly run | builds and tests every package, kept as workflow artifacts, then runs the end-to-end update tests; nothing is published |
 
 The packaging jobs are described in [Packaging](packaging.mdx#the-release-workflows-packaging-jobs).
 All engine and desktop executables are built in Rust release mode (`--locked --release`).
@@ -132,15 +132,15 @@ job adds to the notes a link to each report, by the package's SHA-256. Only the 
 
 - The key of VirusTotal's free public API is the repository secret `VIRUSTOTAL_API_KEY`. The job
   runs with read permissions only, apart from the `release` environment and its secrets.
-- The public API takes 4 requests a minute, and a package over 32 MiB costs two of them: the job
-  sends one package a minute, about ten minutes for a release, while the other jobs go on.
+- The public API allows 4 requests a minute, and every package is under 32 MiB (one request each):
+  the job sends up to 4 packages a minute, about three minutes for a release.
 - A detection does not stop the release, nor does a failed scan: the job then leaves a warning and
   the notes link no report.
-- Manual runs send nothing: test builds stay off VirusTotal.
+- Manual and weekly runs send nothing: test builds stay off VirusTotal.
 
 ### End-to-end update tests
 
-A manual run proves that installed copies update themselves to the packages it built. One job makes
+A manual or weekly run proves that installed copies update themselves to the packages it built. One job makes
 a signing key for that run only and signs update information for the new packages with it. Then, on
 Windows, Linux and macOS, a test build (an engine of version `0.0.0-e2e.0`, which trusts that key
 besides njMule's own, beside the desktop window of the run's packages) is installed, pointed at a local release server (`tools/e2e-update-server.sh`, on

@@ -36,7 +36,15 @@ fn run() -> Result<(), String> {
         "ui" => ui_build(&root),
         "ui-site" => ui_site(&root),
         "ui-compress" => ui_compress(&root),
-        "desktop-shell" => desktop_shell(&root),
+        "ui-assets" => ui_assets(&root),
+        "desktop-shell" => {
+            let skip_ui = match args.get(1).map(String::as_str) {
+                None => false,
+                Some("--skip-ui") if args.len() == 2 => true,
+                _ => return Err("usage: cargo xtask desktop-shell [--skip-ui]".to_owned()),
+            };
+            desktop_shell(&root, skip_ui)
+        }
         "native-service" => native_service(&root),
         "site-check" => site_check(&root),
         "site-prepare" => site_prepare(&root),
@@ -74,7 +82,8 @@ fn print_usage() {
          \x20 ui                                    Build, test, lint and package njmule-ui\n\
          \x20 ui-site                               Build njmule-ui uncompressed site (for Tauri)\n\
          \x20 ui-compress                           Build njmule-ui gzipped assets (for njmule-engine)\n\
-         \x20 desktop-shell                         Build the Tauri desktop shell (njmule-gui)\n\
+         \x20 ui-assets                             Build both njmule-ui site and gzipped assets once\n\
+         \x20 desktop-shell [--skip-ui]             Build the Tauri desktop shell (njmule-gui)\n\
          \x20 native-service                        Build build/windows/njmule-service.exe (Windows)\n\
          \x20 site-check                            Run Prettier and TypeScript checks on website/\n\
          \x20 site-prepare                          Generate captures, CLI help, API docs and partials\n\
@@ -126,21 +135,28 @@ fn ensure_npm_installed(dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn ui_site(root: &Path) -> Result<(), String> {
+fn ui_prepare(root: &Path) -> Result<PathBuf, String> {
     let ui = root.join("njmule-ui");
     ensure_npm_installed(&ui)?;
     run_cmd(npm_program(), &["run", "build"], &ui, &[])?;
     run_cmd(npm_program(), &["run", "translations"], &ui, &[])?;
     run_cmd(npm_program(), &["run", "flags"], &ui, &[])?;
+    Ok(ui)
+}
+
+fn ui_site(root: &Path) -> Result<(), String> {
+    let ui = ui_prepare(root)?;
     run_cmd(npm_program(), &["run", "site"], &ui, &[])
 }
 
 fn ui_compress(root: &Path) -> Result<(), String> {
-    let ui = root.join("njmule-ui");
-    ensure_npm_installed(&ui)?;
-    run_cmd(npm_program(), &["run", "build"], &ui, &[])?;
-    run_cmd(npm_program(), &["run", "translations"], &ui, &[])?;
-    run_cmd(npm_program(), &["run", "flags"], &ui, &[])?;
+    let ui = ui_prepare(root)?;
+    run_cmd(npm_program(), &["run", "compress"], &ui, &[])
+}
+
+fn ui_assets(root: &Path) -> Result<(), String> {
+    let ui = ui_prepare(root)?;
+    run_cmd(npm_program(), &["run", "site"], &ui, &[])?;
     run_cmd(npm_program(), &["run", "compress"], &ui, &[])
 }
 
@@ -156,8 +172,15 @@ fn ui_build(root: &Path) -> Result<(), String> {
     run_cmd(npm_program(), &["run", "compress"], &ui, &[])
 }
 
-fn desktop_shell(root: &Path) -> Result<(), String> {
-    ui_site(root)?;
+fn desktop_shell(root: &Path, skip_ui: bool) -> Result<(), String> {
+    if skip_ui {
+        let site = root.join("njmule-ui/build/site");
+        if !site.is_dir() {
+            return Err(format!("missing prebuilt UI site at {} (run `cargo xtask ui-site` first)", site.display()));
+        }
+    } else {
+        ui_site(root)?;
+    }
     let version = project_version(root)?;
     let desktop = root.join("njmule-desktop");
     ensure_npm_installed(&desktop)?;

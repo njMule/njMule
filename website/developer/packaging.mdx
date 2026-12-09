@@ -215,7 +215,7 @@ Compose file users start from ([Install with Docker](/docs/getting-started/insta
 
 | Job | Runner | What it makes and checks |
 |---|---|---|
-| `notices` | Ubuntu | generates `THIRD-PARTY.txt` (`cargo-about`) and the CycloneDX SBOM (`cargo-cyclonedx`) once for every package |
+| `prepare` | Ubuntu | checks `VERSION`, builds the Vue UI assets (`site` and `shipped`), and generates `THIRD-PARTY.txt` (`cargo-about`) and the CycloneDX SBOM (`cargo-cyclonedx`) once for every package |
 | `windows-x64` | Windows | the engine, the desktop window and the service host; the desktop smoke test; the service installed, answering and removed; the MSI and the zip; the MSI installed for every user with the service |
 | `linux` | Ubuntu x64 and arm64 | the engine and the desktop window; the desktop smoke test under Xvfb; the deb, the rpm and the `.tar.xz` archive |
 | `synology` | Ubuntu x64 | the static musl executable (checked with `ldd`), the `.spk` and the static archive |
