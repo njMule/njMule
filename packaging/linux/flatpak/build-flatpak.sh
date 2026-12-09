@@ -164,7 +164,22 @@ fi
     "$work/io.github.njmule.njMule.yml"
 
 if [[ ${#lint_cmd[@]} -gt 0 ]]; then
-    "${lint_cmd[@]}" repo "$work/repo"
+    # Run the full Flathub linter and allow only the two errors that require Flathub's own
+    # dl.flathub.org/media screenshot mirror (self-hosted bundles host screenshots on GitHub Pages).
+    lint_json="$("${lint_cmd[@]}" repo "$work/repo" || true)"
+    printf '%s\n' "$lint_json"
+    python3 -c '
+import json, sys
+allowed = {
+    "appstream-external-screenshot-url",
+    "appstream-screenshots-not-mirrored-in-ostree",
+}
+data = json.loads(sys.stdin.read())
+unexpected = [e for e in data.get("errors", []) if e not in allowed]
+if unexpected:
+    print("Unexpected flatpak-builder-lint errors:", unexpected, file=sys.stderr)
+    sys.exit(1)
+' <<< "$lint_json"
 fi
 
 bundle="${out_dir}/njmule-${version}-linux-${arch}.flatpak"
