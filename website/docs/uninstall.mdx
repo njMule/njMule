@@ -105,6 +105,15 @@ user's profile stays, in `~/.config/njmule`,
 `~/.local/share/njmule`, `~/.local/state/njmule` and `~/.cache/njmule`. Delete those folders by hand
 later if you change your mind.
 
+**Flatpak bundle:** stop njMule first, then remove the app:
+
+```bash
+flatpak uninstall --user io.github.njmule.njMule                  # keeps your profile
+flatpak uninstall --user --delete-data io.github.njmule.njMule    # also removes ~/.var/app/io.github.njmule.njMule
+```
+
+Completed downloads in `~/Downloads/njMule` always stay.
+
 **`.tar.xz` archives:** run steps 1 to 3 with the archive's `njmule` (the profile of a portable
 copy is its `data` folder), then delete the folder, and the desktop entry and icon if you copied
 them from its `share` folder.

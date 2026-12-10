@@ -94,8 +94,8 @@ All engine and desktop executables are built in Rust release mode (`--locked --r
 
 For a tag, the `release` job collects:
 
-- the packages: the Windows MSI and zip, the Linux deb, rpm and `.tar.xz` for x64 and arm64, the
-  static Linux archive, the macOS disk image and the Synology package;
+- the packages: the Windows MSI and zip, the Linux deb, rpm, Flatpak bundle and `.tar.xz` for x64
+  and arm64, the static Linux archive, the macOS disk image and the Synology package;
 - `njmule-<version>-sbom.cdx.json`, the CycloneDX software bill of materials;
 - `njmule-update.json`, made by `cargo xtask update-manifest`: the version, the release notes from
   the changelog, whether it is critical, and every package with its platform, kind, size and SHA-256;

@@ -16,6 +16,7 @@ reference for the exact steps; this page explains each format and how to make it
 |---|---|---|---|
 | `.msi` installer, `.zip` archive | Windows x64 (arm64 under emulation) | `packaging/windows/njmule.wxs` (WiX 5) | `njmule.exe`, `njmule-gui.exe`, `njmule-service.exe` |
 | `.deb`, `.rpm` | Linux x64 and arm64 | `packaging/linux/nfpm.yaml` (nfpm) | `njmule`, `njmule-gui` |
+| `.flatpak` bundle | Linux x64 and arm64 | `packaging/linux/flatpak/build-flatpak.sh` (`org.gnome.Sdk//51`) | `njmule`, `njmule-gui` |
 | `.tar.xz` archive | Linux x64 and arm64 | the release workflow | `njmule`, `njmule-gui` |
 | `linux-x64-static.tar.xz` | any x64 Linux | the release workflow | the static headless executable |
 | `.dmg` disk image | macOS 13 or later, Apple silicon | `packaging/macos/` | `njmule`, `njmule-gui` in the app bundle |
@@ -25,8 +26,8 @@ reference for the exact steps; this page explains each format and how to make it
 ### How each copy was installed
 
 Each package carries an `install.properties` file beside the engine (in `Contents/Resources`
-of the macOS app) whose `kind` says how it was installed: `msi`, `zip`, `deb`, `rpm`, `tar`,
-`static-tar`, `dmg` or `spk`; the Docker image sets the environment variable
+of the macOS app) whose `kind` says how it was installed: `msi`, `zip`, `deb`, `rpm`, `flatpak`,
+`tar`, `static-tar`, `dmg` or `spk`; the Docker image sets the environment variable
 `NJMULE_INSTALL_KIND=docker` instead. The update check reads it to offer the right package and to
 tell whether njMule may replace itself or only explain how to update ([Updates](/docs/updates)).
 Keep it in any package you make.
@@ -139,6 +140,25 @@ The **`.tar.xz` archive** of the release holds the same two programs, `LICENSE`,
 The **static archive** holds the static headless executable alone, with the license of musl
 alongside `THIRD-PARTY.txt`.
 
+## Linux Flatpak bundle
+
+`packaging/linux/flatpak/build-flatpak.sh` builds a self-hosted single-file `.flatpak` bundle
+offline inside `org.gnome.Sdk//51` so that its WebKitGTK and glibc match the `org.gnome.Platform//51`
+runtime. It stages the repository, the pre-built UI assets, the pinned host Rust toolchain and
+vendored crates (`cargo vendor`), validates and composes AppStream metadata, runs
+`flatpak-builder --sandbox`, checks the resulting OSTree repository with `flatpak-builder-lint`,
+and exports `njmule-<version>-linux-<arch>.flatpak`:
+
+```bash
+cargo xtask ui-assets
+packaging/linux/flatpak/build-flatpak.sh 1.2.3 x64 dist
+```
+
+The bundle installs `njmule`, `njmule-gui` and `install.properties` (`kind=flatpak`) under
+`/app/bin`, with application ID `io.github.njmule.njMule`, minimal sandbox permissions in
+`packaging/linux/flatpak/io.github.njmule.njMule.yml`, and a runtime repo pointer to Flathub for
+`org.gnome.Platform//51`.
+
 ## macOS disk image
 
 The release workflow assembles the application bundle on a macOS runner:
@@ -218,6 +238,7 @@ Compose file users start from ([Install with Docker](/docs/getting-started/insta
 | `prepare` | Ubuntu | checks `VERSION`, builds the Vue UI assets (`site` and `shipped`), and generates `THIRD-PARTY.txt` (`cargo-about`) and the CycloneDX SBOM (`cargo-cyclonedx`) once for every package |
 | `windows-x64` | Windows | the engine, the desktop window and the service host; the desktop smoke test; the service installed, answering and removed; the MSI and the zip; the MSI installed for every user with the service |
 | `linux` | Ubuntu x64 and arm64 | the engine and the desktop window; the desktop smoke test under Xvfb; the deb, the rpm and the `.tar.xz` archive |
+| `flatpak` | Ubuntu x64 and arm64 | offline build inside `org.gnome.Sdk//51`, `flatpak-builder-lint`, `.flatpak` bundle export and install/run smoke test |
 | `synology` | Ubuntu x64 | the static musl executable (checked with `ldd`), the `.spk` and the static archive |
 | `docker` | Ubuntu | the image for both platforms, tried, then pushed for a tag |
 | `windows-arm64` | Windows on Arm | the x64 MSI installed, run (desktop smoke test), and uninstalled, ed2k links given back |
