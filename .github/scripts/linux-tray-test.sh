@@ -37,7 +37,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
 httpd = socketserver.TCPServer(("127.0.0.1", 0), Handler)
 port = httpd.server_address[1]
 threading.Thread(target=httpd.serve_forever, daemon=True).start()
-print(f"njmule-control http://127.0.0.1:{port}/api/v1 test-token", flush=True)
+print("njmule-control " + json.dumps({"url": f"http://127.0.0.1:{port}/api/v1", "token": "test-token"}), flush=True)
 # Stay alive until njmule-gui closes stdin on exit.
 sys.stdin.read()
 httpd.shutdown()

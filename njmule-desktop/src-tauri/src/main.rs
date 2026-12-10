@@ -126,6 +126,7 @@ impl Default for DesktopSettings {
 }
 
 /// Where a small window of the icon opens once its page told its size.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Clone, Copy)]
 pub(crate) enum Place {
     /// The menu: a corner at the point clicked, on the side of it that fits the screen.
@@ -770,6 +771,7 @@ fn hide_to_tray(app: &AppHandle) {
 }
 
 /// The menu or MiniMule, made once and hidden between uses: the interface's page showing only that view.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn popup(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(label) {
         return Ok(window);
@@ -793,6 +795,7 @@ fn popup(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
 }
 
 /// Asks for the menu or MiniMule to open `at` a place: its page draws what it shows now, then tells its size.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 pub(crate) fn open_popup(app: &AppHandle, label: &str, at: Place) {
     app.state::<Shell>().asked.lock().unwrap().insert(label.to_owned(), at);
     // A page still loading tells its size once loaded.
