@@ -23,6 +23,18 @@ export interface DesktopSettings {
 export type AppMenuChoice = 'about' | 'settings' | 'quit';
 export type AppMenuWords = Record<AppMenuChoice, string>;
 
+/** The localized labels of the Linux notification area's D-Bus menu. */
+export interface TrayMenuWords {
+    show: string;
+    minimule: string;
+    fullSpeed: string;
+    slowDown: string;
+    connect: string;
+    disconnect: string;
+    options: string;
+    quit: string;
+}
+
 export interface Platform {
     /** Whether the interface runs in the desktop app's window. */
     readonly desktop: boolean;
@@ -44,7 +56,9 @@ export interface Platform {
     /** Runs {@code handler} with what was chosen in the tray's menu or MiniMule that the window does itself. */
     onTray(handler: (chosen: TrayChoice) => void): void;
     /** The tray icon's tooltip, and njMule at a glance for its menu and MiniMule. */
-    trayState(state: { tooltip: string; glance: Glance }): void;
+    trayState(state: { tooltip: string; glance: Glance; stateLine?: string }): void;
+    /** The localized labels of the Linux notification area's D-Bus menu. */
+    trayMenuTexts(words: TrayMenuWords): void;
     /** Plays the WAV file at {@code path} of this computer, unless a sound plays already. */
     playSound(path: string): void;
     /** The image of the icon the system shows for files with {@code extension}; null where it gives none. */
@@ -103,6 +117,7 @@ const browser: Platform = {
     },
     onTray: () => {},
     trayState: () => {},
+    trayMenuTexts: () => {},
     // A page reaches no file of the engine's computer, nor the icons of the system it runs on.
     playSound: () => {},
     fileIcon: async () => null,

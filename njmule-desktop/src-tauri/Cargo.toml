@@ -17,7 +17,7 @@ path = "src/main.rs"
 tauri-build = { version = "=2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "=2.12.7", features = ["tray-icon"] }
+tauri = { version = "=2.12.7" }
 tauri-plugin-single-instance = { version = "=2.5.5", features = ["deep-link"] }
 tauri-plugin-deep-link = "=2.6.3"
 tauri-plugin-dialog = "=2.8.4"
@@ -39,8 +39,14 @@ libc = "0.2"
 [target.'cfg(target_os = "linux")'.dependencies]
 # The window's app id, as GTK takes it from the program name; the version GTK already links.
 glib = "0.18"
+# GTK window state signal to detect minimise-to-tray on X11/XWayland.
+gtk = "0.18"
+# Pure-Rust StatusNotifierItem + dbusmenu over D-Bus (no C libayatana-appindicator dependency).
+ksni = { version = "=0.3.8", default-features = false, features = ["tokio"] }
+zbus = { version = "5", default-features = false, features = ["tokio"] }
 
 [target.'cfg(windows)'.dependencies]
+tauri = { version = "=2.12.7", features = ["tray-icon"] }
 windows-sys = { version = "=0.101.0", features = [
     "Win32_Foundation",
     "Win32_Globalization",

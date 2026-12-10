@@ -7,6 +7,7 @@
 // A window program on Windows, with no console of its own.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod linux_tray;
 mod verbs;
 
 use serde::{Deserialize, Serialize};
@@ -15,13 +16,16 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+#[cfg(windows)]
+use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use tauri::ipc::Response;
 use tauri::menu::MenuItem;
 #[cfg(target_os = "macos")]
 use tauri::menu::{Menu, PredefinedMenuItem};
+#[cfg(windows)]
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::utils::config::{Csp, CspDirectiveSources};
 use tauri::{
@@ -62,7 +66,7 @@ const APP_DIR: &str = if cfg!(target_os = "linux") { "njmule" } else { "njMule" 
 /// The id Windows groups the window, its shortcuts and its notifications by, as the installer names it; on Linux the
 /// window's app id, which names the desktop entry the shell matches it to.
 #[cfg(any(windows, target_os = "linux"))]
-const APP_USER_MODEL_ID: &str = "org.njmule.njMule";
+pub(crate) const APP_USER_MODEL_ID: &str = "org.njmule.njMule";
 /// Where the token of the other njMule's API comes from, else from a connection remembered.
 const TOKEN_VARIABLE: &str = "NJMULE_API_TOKEN";
 /// Set for a window on another njMule opened from the dialog of this one, which waits to hear that it reached it.
@@ -84,10 +88,11 @@ struct Endpoint {
 }
 
 /// The id of njMule's icon in the notification area.
+#[cfg(windows)]
 const TRAY: &str = "main";
 /// The small windows of the icon: its menu, and MiniMule, njMule at a glance.
 const TRAY_MENU: &str = "tray";
-const MINIMULE: &str = "minimule";
+pub(crate) const MINIMULE: &str = "minimule";
 /// How far MiniMule keeps from the corner of the screen.
 const CORNER_GAP: f64 = 8.0;
 /// A notification sound lasts a few seconds: a larger file is not one.
@@ -121,9 +126,11 @@ impl Default for DesktopSettings {
 }
 
 /// Where a small window of the icon opens once its page told its size.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 #[derive(Clone, Copy)]
-enum Place {
+pub(crate) enum Place {
     /// The menu: a corner at the point clicked, on the side of it that fits the screen.
+    #[cfg(windows)]
     At(PhysicalPosition<f64>),
     /// MiniMule: the corner of the screen next to the notification area.
     Corner,
@@ -141,8 +148,10 @@ struct Shell {
     // The small windows asked for, by label, which open once their page told their size.
     asked: Mutex<HashMap<String, Place>>,
     // Each click on the icon counts: a single one waits to see whether a second one makes it double.
+    #[cfg(windows)]
     clicks: AtomicU64,
     // The button let go after a double click, which is no click of its own.
+    #[cfg(windows)]
     after_double: AtomicBool,
     // The API of the other computer's njMule the window shows, if it does.
     remote: Option<String>,
@@ -150,6 +159,9 @@ struct Shell {
     checked: bool,
     // About, Settings and Quit in the application menu of macOS.
     app_menu: Mutex<Vec<MenuItem<Wry>>>,
+    // The Linux StatusNotifierItem tray icon and its D-Bus menu.
+    #[cfg(target_os = "linux")]
+    linux_tray: Arc<linux_tray::LinuxTray>,
 }
 
 impl Shell {
@@ -705,12 +717,13 @@ fn player_program(player: &str) -> &str {
 }
 
 /// Brings the window back, from the notification area too, whose icon then goes with what it opened.
-fn show_window(app: &AppHandle) {
+pub(crate) fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
     }
+    #[cfg(windows)]
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_visible(false);
     }
@@ -721,25 +734,44 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-/// The window hides in the notification area, next to the clock, where its icon brings it back. Only on Windows;
-/// elsewhere there is no icon and the window stays as it is.
+/// The window hides in the notification area, next to the clock, where its icon brings it back. On Windows the icon
+/// appears while the window is hidden; on Linux it registers via StatusNotifierItem and hides the window only when a
+/// tray host accepted it.
 fn hide_to_tray(app: &AppHandle) {
-    let (Some(tray), Some(window)) = (app.tray_by_id(TRAY), app.get_webview_window("main")) else {
-        return;
-    };
-    if tray.set_visible(true).is_ok() {
-        let _ = window.hide();
-        // Made now, so that they open at once when the icon is clicked; never on the thread of the windows' events.
-        let app = app.clone();
-        std::thread::spawn(move || {
-            for label in [TRAY_MENU, MINIMULE] {
-                let _ = popup(&app, label);
+    #[cfg(windows)]
+    {
+        let (Some(tray), Some(window)) = (app.tray_by_id(TRAY), app.get_webview_window("main")) else {
+            return;
+        };
+        if tray.set_visible(true).is_ok() {
+            let _ = window.hide();
+            // Made now, so that they open at once when the icon is clicked; never on the thread of the windows' events.
+            let app = app.clone();
+            std::thread::spawn(move || {
+                for label in [TRAY_MENU, MINIMULE] {
+                    let _ = popup(&app, label);
+                }
+            });
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let tray = app.state::<Shell>().linux_tray.clone();
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if tray.ensure_shown(&handle).await {
+                if let Some(window) = handle.get_webview_window("main") {
+                    let _ = window.hide();
+                }
             }
         });
     }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = app;
 }
 
 /// The menu or MiniMule, made once and hidden between uses: the interface's page showing only that view.
+#[cfg_attr(target_os = "macos", allow(dead_code))]
 fn popup(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     if let Some(window) = app.get_webview_window(label) {
         return Ok(window);
@@ -763,7 +795,8 @@ fn popup(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
 }
 
 /// Asks for the menu or MiniMule to open `at` a place: its page draws what it shows now, then tells its size.
-fn open_popup(app: &AppHandle, label: &str, at: Place) {
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+pub(crate) fn open_popup(app: &AppHandle, label: &str, at: Place) {
     app.state::<Shell>().asked.lock().unwrap().insert(label.to_owned(), at);
     // A page still loading tells its size once loaded.
     if popup(app, label).is_ok() {
@@ -779,6 +812,7 @@ fn within(value: i32, low: i32, high: i32) -> i32 {
 /// Sizes `window` to its page of `width` × `height` CSS pixels, places it on the screen's work area and shows it.
 fn place_popup(window: &WebviewWindow, at: Place, width: f64, height: f64) -> tauri::Result<()> {
     let monitor = match at {
+        #[cfg(windows)]
         Place::At(point) => window.monitor_from_point(point.x, point.y)?,
         Place::Corner => None,
     };
@@ -795,6 +829,7 @@ fn place_popup(window: &WebviewWindow, at: Place, width: f64, height: f64) -> ta
     let (left, top) = (area.position.x, area.position.y);
     let (right, bottom) = (left + area.size.width as i32, top + area.size.height as i32);
     let position = match at {
+        #[cfg(windows)]
         Place::At(point) => PhysicalPosition::new(
             within(point.x as i32 - w, left, right - w),
             within(point.y as i32 - h, top, bottom - h),
@@ -898,17 +933,16 @@ fn system_icon(extension: &str) -> Option<Vec<u8>> {
 }
 
 /// The system's longest time between the two clicks of a double click.
+#[cfg(windows)]
 fn double_click_time() -> Duration {
-    #[cfg(windows)]
     // SAFETY: a plain query of a system setting.
     let millis = unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime() };
-    #[cfg(not(windows))]
-    let millis: u32 = 500;
     Duration::from_millis(u64::from(millis))
 }
 
 /// The clicks on the icon: a single one opens MiniMule, once no second one followed; a double one brings the window
 /// back; the right button opens the menu at the point clicked.
+#[cfg(windows)]
 fn tray_clicked(app: &AppHandle, event: TrayIconEvent) {
     let shell = app.state::<Shell>();
     match event {
@@ -946,7 +980,7 @@ fn asks_to_quit(shell: &Shell) -> bool {
 
 /// What was chosen in the menu or MiniMule: the window shows itself; the rest is the window's to do, the options over
 /// the window shown again, quitting too when it asks first.
-fn tray_chosen(app: &AppHandle, id: &str) {
+pub(crate) fn tray_chosen(app: &AppHandle, id: &str) {
     let shell = app.state::<Shell>();
     match id {
         "show" => show_window(app),
@@ -1293,16 +1327,50 @@ fn show_main(app: AppHandle) {
 
 /// The icon's tooltip, and njMule at a glance for the icon's small windows, as the window tells them at each change.
 #[tauri::command]
-fn tray_state(app: AppHandle, shell: State<'_, Shell>, tooltip: String, glance: serde_json::Value) {
+fn tray_state(
+    app: AppHandle,
+    shell: State<'_, Shell>,
+    tooltip: String,
+    glance: serde_json::Value,
+    state_line: Option<String>,
+) {
+    #[cfg(windows)]
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_tooltip(Some(tooltip));
     }
+    #[cfg(target_os = "linux")]
+    {
+        let tray = shell.linux_tray.clone();
+        let connected = glance.get("connection").and_then(|v| v.as_str()).is_some_and(|c| c != "disconnected");
+        let line = state_line.unwrap_or_default();
+        tauri::async_runtime::spawn(async move {
+            tray.update_state(tooltip, line, connected).await;
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = &state_line;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let _ = &tooltip;
     for label in [TRAY_MENU, MINIMULE] {
         if app.get_webview_window(label).is_some_and(|w| w.is_visible().unwrap_or(false)) {
             let _ = app.emit_to(label, "glance", &glance);
         }
     }
     *shell.glance.lock().unwrap() = glance;
+}
+
+/// The words of the Linux notification area menu, in the interface's language.
+#[tauri::command]
+fn tray_menu_texts(shell: State<'_, Shell>, texts: linux_tray::TrayMenuTexts) {
+    #[cfg(target_os = "linux")]
+    {
+        let tray = shell.linux_tray.clone();
+        tauri::async_runtime::spawn(async move {
+            tray.update_texts(texts).await;
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = (&shell, texts);
 }
 
 /// njMule at a glance, as the window last told it; null until it did.
@@ -1361,14 +1429,37 @@ struct DesktopOptions {
 }
 
 #[tauri::command]
-fn desktop_settings(shell: State<'_, Shell>) -> DesktopOptions {
-    DesktopOptions { settings: shell.settings(), tray: cfg!(windows) }
+async fn desktop_settings(shell: State<'_, Shell>) -> Result<DesktopOptions, String> {
+    #[cfg(windows)]
+    let tray = true;
+    #[cfg(target_os = "linux")]
+    let tray = linux_tray::available().await;
+    #[cfg(not(any(windows, target_os = "linux")))]
+    let tray = false;
+    Ok(DesktopOptions { settings: shell.settings(), tray })
 }
 
 /// Keeps the options set on the Options page, applied from now on and at the next start.
 #[tauri::command]
-fn set_desktop_settings(shell: State<'_, Shell>, settings: DesktopSettings) -> Result<(), String> {
+fn set_desktop_settings(app: AppHandle, shell: State<'_, Shell>, settings: DesktopSettings) -> Result<(), String> {
     *shell.settings.lock().unwrap() = settings;
+    #[cfg(target_os = "linux")]
+    {
+        let tray = shell.linux_tray.clone();
+        let handle = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if settings.minimize_to_tray {
+                let _ = tray.ensure_shown(&handle).await;
+            } else {
+                tray.hide().await;
+                if handle.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true)) {
+                    show_window(&handle);
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = app;
     shell.settings_file.get().map_or(Ok(()), |file| save_settings(file, &settings).map_err(|e| e.to_string()))
 }
 
@@ -1431,6 +1522,7 @@ fn main() {
             choose_file,
             open_folder,
             tray_state,
+            tray_menu_texts,
             sound,
             window_ready,
             quit,
@@ -1502,8 +1594,10 @@ fn main() {
                     }
                 });
             }
-            // The notification area, as the desktop app uses it: only on Windows, its icon there while the window hides.
-            if cfg!(windows) {
+            // The notification area, as the desktop app uses it: on Windows its icon appears while the window hides;
+            // on Linux it registers via StatusNotifierItem when a host is available and minimize_to_tray is enabled.
+            #[cfg(windows)]
+            {
                 let tray = TrayIconBuilder::with_id(TRAY)
                     .icon(app.default_window_icon().cloned().expect("the window's icon"))
                     .tooltip("njMule")
@@ -1511,13 +1605,55 @@ fn main() {
                     .build(app)?;
                 tray.set_visible(false)?;
             }
+            #[cfg(target_os = "linux")]
+            {
+                shell.linux_tray.load_icon(app.handle());
+                if let Ok(gtk_win) = window.gtk_window() {
+                    use gtk::prelude::WidgetExt;
+                    let handle = app.handle().clone();
+                    gtk_win.connect_window_state_event(move |_, event| {
+                        let iconified = event.new_window_state().contains(gtk::gdk::WindowState::ICONIFIED);
+                        let changed = event.changed_mask().contains(gtk::gdk::WindowState::ICONIFIED);
+                        if changed && iconified && handle.state::<Shell>().settings().minimize_to_tray {
+                            let visible =
+                                handle.get_webview_window("main").is_some_and(|w| w.is_visible().unwrap_or(false));
+                            if visible {
+                                hide_to_tray(&handle);
+                            }
+                        }
+                        glib::Propagation::Proceed
+                    });
+                }
+            }
             let settings = shell.settings();
             if checked {
                 // Opened from a dialog, it shows once it reached the other njMule; the dialog waits for that.
             } else if !settings.start_minimized {
                 window.show()?;
+                #[cfg(target_os = "linux")]
+                if settings.minimize_to_tray {
+                    let tray = shell.linux_tray.clone();
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        let _ = tray.ensure_shown(&handle).await;
+                    });
+                }
             } else if cfg!(windows) && settings.minimize_to_tray {
                 hide_to_tray(app.handle());
+            } else if cfg!(target_os = "linux") && settings.minimize_to_tray {
+                #[cfg(target_os = "linux")]
+                {
+                    let tray = shell.linux_tray.clone();
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if !tray.ensure_shown(&handle).await {
+                            if let Some(win) = handle.get_webview_window("main") {
+                                let _ = win.show();
+                                let _ = win.minimize();
+                            }
+                        }
+                    });
+                }
             } else {
                 window.show()?;
                 window.minimize()?;
@@ -1554,6 +1690,8 @@ fn main() {
         .expect("njMule's window");
     app.run(|app, event| {
         if let RunEvent::Exit = event {
+            #[cfg(target_os = "linux")]
+            app.state::<Shell>().linux_tray.shutdown_on_exit();
             app.state::<Arc<Engine>>().stop();
         }
     });

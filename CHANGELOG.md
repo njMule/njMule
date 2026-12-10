@@ -10,6 +10,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Linux system tray icon (notification area) via the freedesktop/KDE StatusNotifierItem and
+  dbusmenu D-Bus protocols (no `libayatana-appindicator` library needed, works natively and inside
+  Flatpak) with live rates tooltip, localised menu (Show njMule, MiniMule, Full speed, Slow down,
+  Connect/Disconnect, Options, Quit), click-to-toggle, and automatic fallback when the desktop has
+  no tray host.
+
 ## [0.7.0] - 2026-12-10
 
 ### Added
