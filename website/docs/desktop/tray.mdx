@@ -1,18 +1,22 @@
 ---
 title: Notification area and app menu
-description: Keep njMule running in the Windows notification area, with its menu, speed limits and the small MiniMule window, and use the application menu on macOS.
+description: Keep njMule running in the Windows and Linux notification area, with its menu, speed limits and the small MiniMule window, and use the application menu on macOS.
 ---
 
-On Windows njMule can hide in the **notification area**, next to the clock, instead of the taskbar:
-it keeps downloading and uploading while its window is out of the way. On macOS it takes the
-**application menu** of the system. On Linux the window minimises as usual.
+On Windows and Linux njMule can hide in the **notification area**, next to the clock, instead of the
+taskbar: it keeps downloading and uploading while its window is out of the way. On macOS it takes
+the **application menu** of the system.
 
-## The notification area (Windows)
+## The notification area (Windows and Linux)
 
 **Minimise to the notification area, next to the clock** is on by default (in
 [General options](../settings/general.mdx), under **Startup**; it is greyed out on macOS, on Linux
-and in the web interface). While it is on, minimising the window hides it, and the njMule icon
-appears in the notification area.
+desktops without a system tray host, and in the web interface).
+
+### On Windows
+
+While it is on, minimising the window hides it, and the njMule icon appears in the notification
+area.
 
 With the window hidden:
 
@@ -25,6 +29,30 @@ With the window hidden:
 
 When the window comes back, the icon goes. If Windows cannot show the icon, the window stays
 minimised on the taskbar.
+
+### On Linux
+
+njMule speaks the standard D-Bus **StatusNotifierItem** and **dbusmenu** protocols directly, with no
+extra system library required (including inside the Flatpak bundle). It works on KDE Plasma,
+Ubuntu/GNOME with the *AppIndicator and KStatusNotifierItem Support* extension, XFCE, Cinnamon,
+MATE, LXQt and Waybar.
+
+While **Minimise to the notification area** is on and the desktop provides a tray host:
+
+- The njMule icon stays in the notification area so you can hide or show the window even on Wayland
+  compositors that do not report window minimisation.
+- **Rest the pointer** on the icon to see the live download and upload rates.
+- **Click** the icon (where the panel sends left clicks, such as KDE Plasma or XFCE) to hide or
+  restore the window; **middle-click** to open [MiniMule](#minimule).
+- **Open the menu** (right-click, or left-click on GNOME AppIndicator) to see the live connection
+  state and rates, **Show njMule**, **MiniMule**, **Full speed**, **Slow down**, **Connect** /
+  **Disconnect**, **Options** and **Quit njMule**.
+- Minimising the window on X11/XWayland hides it into the notification area; notifications of
+  finished downloads and chat messages appear through the desktop notification service while hidden.
+
+If the desktop has no tray host (for example GNOME without an AppIndicator extension), the option is
+greyed out and njMule never hides the window out of reach. If the tray host exits while the window
+is hidden, njMule brings the window back automatically.
 
 ### Starting hidden
 

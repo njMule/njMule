@@ -129,6 +129,7 @@ export const desktop: Platform = {
     },
     onTray: (handler) => void listen<TrayChoice>('tray', (e) => handler(e.payload)),
     trayState: (state) => void invoke('tray_state', state),
+    trayMenuTexts: (texts) => void invoke('tray_menu_texts', { texts }),
     playSound: (path) => void play(path),
     fileIcon: async (extension) => {
         try {

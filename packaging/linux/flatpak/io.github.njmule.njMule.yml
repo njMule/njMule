@@ -15,6 +15,7 @@ finish-args:
   - --device=dri
   - --share=network
   - --filesystem=xdg-download
+  - --talk-name=org.kde.StatusNotifierWatcher
 build-options:
   env:
     CARGO_HOME: /run/build/njmule/cargo

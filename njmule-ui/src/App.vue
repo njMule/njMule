@@ -54,7 +54,7 @@ import { checkNow, followUpdates } from './updates';
 import { watchClipboard } from './clipboard';
 import { completedCount, rates } from './model/engine';
 import { desktopSettings, readDesktopSettings, setDesktopOption } from './desktop-options';
-import { glanceOf, tooltipOf } from './tray';
+import { glanceOf, stateLine, tooltipOf } from './tray';
 
 // The window's content: the sidebar of places, the top bar with the screen's title, the field to search or paste links,
 // the rates and the networks, the current screen, the status strip, and messages floating over it all.
@@ -381,7 +381,29 @@ watch(
     [connection, status, () => words.value.up, completedCount, rates],
     () => {
         const glance = glanceOf(connection.value, words.value.up, status.value, completedCount.value, rates.value);
-        props.platform.trayState({ tooltip: tooltipOf(glance, t, rate), glance });
+        props.platform.trayState({
+            tooltip: tooltipOf(glance, t, rate),
+            glance,
+            stateLine: stateLine(glance, t, rate),
+        });
+    },
+    { immediate: true },
+);
+
+// Keep the Linux D-Bus tray menu labels in the current interface language.
+watch(
+    () => t('nj.tray.show'),
+    () => {
+        props.platform.trayMenuTexts({
+            show: t('nj.tray.show'),
+            minimule: 'MiniMule',
+            fullSpeed: t('nj.tray.fullSpeed'),
+            slowDown: t('nj.tray.slowDown'),
+            connect: t('IDS_MAIN_BTN_CONNECT'),
+            disconnect: t('IDS_MAIN_BTN_DISCONNECT'),
+            options: t('IDS_EM_PREFS'),
+            quit: t('nj.exit.quit'),
+        });
     },
     { immediate: true },
 );

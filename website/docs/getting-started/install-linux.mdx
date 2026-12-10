@@ -85,8 +85,9 @@ the machine.
 - **Start**: pick njMule from your applications menu, or run `flatpak run io.github.njmule.njMule`.
   For the command line, run `flatpak run --command=njmule io.github.njmule.njMule --help`.
 - **Sandbox and folders**: the bundle grants only the permissions njMule needs (`wayland` /
-  `fallback-x11`, `dri`, `network`, and `xdg-download` for completed downloads). Your profile lives
-  under `~/.var/app/io.github.njmule.njMule/` and completed downloads go to `~/Downloads/njMule`. To
+  `fallback-x11`, `dri`, `network`, `xdg-download` for completed downloads, and
+  `org.kde.StatusNotifierWatcher` for the system tray icon). Your profile lives under
+  `~/.var/app/io.github.njmule.njMule/` and completed downloads go to `~/Downloads/njMule`. To
   share or import folders outside `~/Downloads`, grant access with
   `flatpak override --user --filesystem=/path/to/folder io.github.njmule.njMule` (or Flatseal).
 
