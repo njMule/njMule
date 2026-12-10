@@ -159,6 +159,12 @@ The bundle installs `njmule`, `njmule-gui` and `install.properties` (`kind=flatp
 `packaging/linux/flatpak/io.github.njmule.njMule.yml`, and a runtime repo pointer to Flathub for
 `org.gnome.Platform//51`.
 
+njMule is also published on [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) under
+the same ID (`io.github.njmule.njMule`, `x86_64` and `aarch64`): its `extra-data` manifest wraps the
+official Linux `.tar.xz` releases unmodified, sets `NJMULE_INSTALL_KIND=flatpak`, tracks
+`packaging/linux/flatpak/io.github.njmule.njMule.yml` for permission drift, and updates
+automatically from GitHub Releases.
+
 ## macOS disk image
 
 The release workflow assembles the application bundle on a macOS runner:
