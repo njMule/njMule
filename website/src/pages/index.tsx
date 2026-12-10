@@ -580,21 +580,30 @@ const SYSTEMS: {
             const folder = file.name.replace(/\.tar\.xz$/, '');
             if (kind === 'flatpak') {
                 return {
-                    title: 'Self-hosted Flatpak bundle',
-                    download: { label: 'Download the .flatpak', file },
+                    title: 'Installed via FlatPark (Flatpak)',
+                    command:
+                        'flatpak remote-add --if-not-exists --user flatpark https://dl.flatpark.org/flatpark.flatpakrepo\nflatpak install --user flatpark io.github.njmule.njMule',
                     others: [
+                        {
+                            what: 'Self-hosted .flatpak bundle (no remote required)',
+                            file,
+                        },
                         {
                             what: 'Static headless archive, for old systems and Alpine',
                             file: releaseFile(version, 'linux', 'static'),
                         },
                     ],
-                    facts: ['x64 and arm64', 'GNOME 51 runtime (Flathub)', 'Sandboxed desktop app and CLI'],
+                    facts: ['x64 and arm64', 'Updated with flatpak update', 'GNOME 51 runtime (Flathub)'],
                     shell: 'bash',
                     steps: [
-                        { text: 'Download the Flatpak bundle for your processor.' },
                         {
-                            text: 'Install it for your user (Flatpak fetches the GNOME 51 runtime from Flathub if needed):',
-                            command: `flatpak install --user ./${file.name}`,
+                            text: 'Add the FlatPark remote for your user:',
+                            command:
+                                'flatpak remote-add --if-not-exists --user flatpark https://dl.flatpark.org/flatpark.flatpakrepo',
+                        },
+                        {
+                            text: 'Install njMule (or download the self-hosted .flatpak bundle below and run flatpak install --user):',
+                            command: 'flatpak install --user flatpark io.github.njmule.njMule',
                         },
                         {
                             text: 'Start it from your applications menu, or from a terminal:',
