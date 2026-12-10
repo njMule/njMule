@@ -65,7 +65,7 @@ minisign signature and software bill of materials; the Docker image is on the
 |---|---|---|
 | 🪟 Windows (x64; arm64 through emulation) | `.msi` installer, `.zip` archive, [Scoop](https://github.com/njMule/scoop-bucket) | [Install on Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | `.dmg` disk image, [Homebrew](https://github.com/njMule/homebrew-tap) | [Install on macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | `.deb`, `.rpm`, `.tar.xz`; static headless `.tar.xz` (x64) | [Install on Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | `.deb`, `.rpm`, `.flatpak`, `.tar.xz`; static headless `.tar.xz` (x64) | [Install on Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Install with Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64) | `.spk` package | [Install on Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 
