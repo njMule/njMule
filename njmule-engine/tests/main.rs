@@ -254,6 +254,7 @@ mod quic_link_test;
 mod rate_history_test;
 mod rate_meter_test;
 mod rc4_test;
+mod reachability_watch_test;
 mod relay_keeper_test;
 mod remote_api_contract_test;
 mod remote_api_test;

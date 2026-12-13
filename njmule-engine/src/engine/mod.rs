@@ -16,6 +16,7 @@ pub mod keep_awake;
 pub mod network;
 pub mod notifier;
 pub mod port_check;
+pub mod reachability_watch;
 pub mod scheduler;
 pub mod server_lists;
 pub mod setup_mark;

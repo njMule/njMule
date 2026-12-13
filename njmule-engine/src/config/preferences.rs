@@ -83,6 +83,9 @@ pub struct Preferences {
     pub kad_enabled: bool,
     pub auto_connect: bool,
     pub reconnect: bool,
+    /// Periodically rechecks Kad and server reachability while LowID or firewalled, promoting automatically when
+    /// the listening port opens after start.
+    pub reachability_watch: bool,
     pub max_upload_kibps: u32,
     pub max_download_kibps: u32,
     pub max_connections: u32,
@@ -186,6 +189,7 @@ impl Default for Preferences {
             kad_enabled: true,
             auto_connect: true,
             reconnect: true,
+            reachability_watch: false,
             max_upload_kibps: 0,
             max_download_kibps: 0,
             max_connections: 500,

@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Automatic LowID-to-HighID reachability watch (**Options → Connection → Network → Recheck
+  reachability automatically while firewalled**, key `net.reachabilityWatch`, off by default):
+  while LowID or Kad firewalled, schedules progressive rechecks (2, 10, 30, 60 min) and acts on
+  live reachability evidence (Kad opening, public inbound IPv4 peers, open port test), promoting
+  eD2K sessions via `RECHECKFIREWALL` (`0x27`) when the server supports it or via rate-limited
+  reconnect with exponential backoff.
 - DNS over HTTPS (RFC 8484) behind a proxy (**Options → Proxy → Resolve host names via DNS over
   HTTPS**, keys `proxy.dohEnabled` and `proxy.dohUrl`, defaulting to `https://1.1.1.1/dns-query`):
   routes auxiliary host lookups (dynamic eD2K servers, ed2k link source hosts and web list host

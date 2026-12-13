@@ -375,6 +375,7 @@ fn should_give_every_key_as_text() {
     assert_eq!(values["notify.events"], "downloadCompleted,downloadFailed,diskSpaceShort");
     assert_eq!(values["proxy.dohEnabled"], "false");
     assert_eq!(values["proxy.dohUrl"], "https://1.1.1.1/dns-query");
+    assert_eq!(values["net.reachabilityWatch"], "false");
 }
 
 #[test]
