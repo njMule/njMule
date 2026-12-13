@@ -36,18 +36,33 @@ const SPANS = computed(() =>
     (['600', '3600', '86400'] as const).map((value) => ({ value, title: spanName(Number(value)) })),
 );
 
+let readingRates = false;
+let rereadRates = false;
 // The rates the engine sampled, however long this window was closed: a second each up to an hour, a minute each for a
 // day.
-async function readRates(): Promise<void> {
+async function readRates(force = false): Promise<void> {
+    if (readingRates) {
+        if (force) {
+            rereadRates = true;
+        }
+        return;
+    }
+    readingRates = true;
     try {
-        const history = await answer(
-            api().GET('/rates', { params: { query: { span: Number(span.value) as 600 | 3600 | 86400 } } }),
-        );
-        step.value = history.step;
-        samples.value = history.rates.map(([down, up]) => ({ down: down ?? 0, up: up ?? 0 }));
-        newest.value = Date.now();
+        do {
+            rereadRates = false;
+            const requested = Number(span.value) as 600 | 3600 | 86400;
+            const history = await answer(api().GET('/rates', { params: { query: { span: requested } } }));
+            if (Number(span.value) === requested) {
+                step.value = history.step;
+                samples.value = history.rates.map(([down, up]) => ({ down: down ?? 0, up: up ?? 0 }));
+                newest.value = Date.now();
+            }
+        } while (rereadRates);
     } catch {
         // The top bar tells when the engine does not answer.
+    } finally {
+        readingRates = false;
     }
 }
 
@@ -55,7 +70,7 @@ let timer = 0;
 
 function follow(): void {
     window.clearInterval(timer);
-    void readRates();
+    void readRates(true);
     const every = { '600': 1000, '3600': 2000, '86400': 60_000 }[span.value];
     timer = window.setInterval(() => void readRates(), every);
 }

@@ -220,7 +220,12 @@ const CONNECTION: Record<Connection, string> = {
     disconnected: 'IDS_DISCONNECTED',
 };
 
+let reading = false;
 async function read(): Promise<void> {
+    if (reading) {
+        return;
+    }
+    reading = true;
     try {
         const more = await answer(api().GET('/log', { params: { query: { after } } }));
         if (more.length > 0) {
@@ -229,6 +234,8 @@ async function read(): Promise<void> {
         }
     } catch {
         // Kept as they were.
+    } finally {
+        reading = false;
     }
 }
 
