@@ -112,6 +112,7 @@ use crate::upload::credits::{self, Credits};
 use crate::upload::upload_manager::{self, BlockRead, UploadManager};
 use crate::upload::upload_session;
 use crate::upload::uploadable::Uploadable;
+use crate::upload::wait_times::WaitTimes;
 use crate::upnp::port_forwarding;
 use crate::util::ipv6;
 
@@ -315,6 +316,8 @@ enum Tick {
     SharesSaved { failed: bool, had_trees: bool },
     // Background write of `clients.met` finished.
     CreditsSaved { failed: bool },
+    // Background write of `upload_wait_times.dat` finished.
+    WaitTimesSaved { failed: bool },
     // Background write of `nodes.dat` and the Kad index files finished.
     KadSaved,
     // What a scan of the shared folders read.
@@ -499,6 +502,8 @@ pub struct Network {
     uploads: UploadManager,
     // Background write of `clients.met` in flight, serialized so only one runs at a time.
     credits_saving: Option<JoinHandle<()>>,
+    // Background write of `upload_wait_times.dat` in flight, serialized so only one runs at a time.
+    wait_times_saving: Option<JoinHandle<()>>,
     global: GlobalSources,
     peers: HashMap<LinkId, Peer>,
     probes: HashMap<LinkId, Probe>,
@@ -626,6 +631,11 @@ pub async fn start(
     let friends = Friends::load(&dirs.config);
     let identities = Identities::new(Identity::of(identities::load_or_create_key(&dirs.config)?));
     let credits = Credits::load(&dirs.config, credits::system_clock());
+    let wait_times = if preferences.save_upload_queue_wait_time {
+        WaitTimes::load(&dirs.config, credits::system_clock())
+    } else {
+        WaitTimes::empty_at(&dirs.config, credits::system_clock())
+    };
     let history = ClientHistory::load(&dirs.config, now_seconds());
     let totals = Totals::load(&dirs.config.join(totals::FILE_NAME));
     let our_ipv6 = if switches.ipv6 { public_ipv6::find(&shared.routes) } else { None };
@@ -713,6 +723,7 @@ pub async fn start(
         finished,
         uploads: UploadManager::new(reads_in, credits, upload_settings(&preferences, None)),
         credits_saving: None,
+        wait_times_saving: None,
         global: GlobalSources::default(),
         peers: HashMap::new(),
         probes: HashMap::new(),
@@ -729,6 +740,7 @@ pub async fn start(
     };
     network.shares.wire(&mut network.uploads);
     network.uploads.set_comments(network.comments_of());
+    network.uploads.set_wait_times(wait_times);
     network.uploads.defer_credits_save();
     network.attach(listener, udp);
     // The network starts with the limits of the rule in force, which then acts once.
@@ -1462,6 +1474,12 @@ impl Network {
                     self.uploads.restore_credits_dirty();
                 }
             }
+            Tick::WaitTimesSaved { failed } => {
+                self.wait_times_saving = None;
+                if failed {
+                    self.uploads.restore_wait_times_dirty();
+                }
+            }
             Tick::KadSaved => self.kad_saved(),
             Tick::Listed(listing) => self.shares_listed(listing),
             Tick::SharesChanged => self.shares_watched(),
@@ -1616,6 +1634,7 @@ impl Network {
             self.after_downloads();
         }
         self.uploads.set_settings(upload_settings(&self.applied, self.friend_slot));
+        self.after_uploads();
         if was.max_connections != self.applied.max_connections
             || was.new_connections_per_five_seconds != self.applied.new_connections_per_five_seconds
         {
@@ -2548,6 +2567,14 @@ impl Network {
 
     // The identity of a client is proven or failed: what it was held back from goes on.
     fn identity_settled(&mut self, link: LinkId, ours: &Hello) {
+        if self
+            .peers
+            .get(&link)
+            .and_then(|peer| peer.identity.as_ref())
+            .is_some_and(|session| session.trust() == Trust::Identified)
+        {
+            self.uploads.identified(link);
+        }
         let held = self.peers.get_mut(&link).map(|peer| std::mem::take(&mut peer.held)).unwrap_or_default();
         for packet in held {
             self.peer_packet(link, &packet, ours);
@@ -2615,6 +2642,22 @@ impl Network {
                     }
                 };
                 let _ = ticks.send(Tick::CreditsSaved { failed });
+            }));
+        }
+        if self.wait_times_saving.is_none()
+            && let Some(snapshot) = self.uploads.take_wait_times_save()
+        {
+            let ticks = self.ticks.clone();
+            self.wait_times_saving = Some(tokio::task::spawn_blocking(move || {
+                let file = snapshot.file().to_path_buf();
+                let failed = match snapshot.write() {
+                    Ok(()) => false,
+                    Err(e) => {
+                        tracing::warn!("Cannot save {}: {e}", file.display());
+                        true
+                    }
+                };
+                let _ = ticks.send(Tick::WaitTimesSaved { failed });
             }));
         }
         let requests = self.uploads.take_kad_requests();
@@ -2844,6 +2887,9 @@ impl Network {
         }
         self.save_servers();
         if let Some(saving) = self.credits_saving.take() {
+            let _ = saving.await;
+        }
+        if let Some(saving) = self.wait_times_saving.take() {
             let _ = saving.await;
         }
         self.uploads.close();
@@ -3211,6 +3257,7 @@ fn upload_settings(preferences: &Preferences, friend_slot: Option<[u8; 16]>) -> 
         max_slots: usize::try_from(preferences.max_upload_slots).unwrap_or(usize::MAX),
         slot_speed_kibps: preferences.upload_slot_speed_kibps,
         queue_size: usize::try_from(preferences.upload_queue_size).unwrap_or(usize::MAX),
+        save_wait_time: preferences.save_upload_queue_wait_time,
         obfuscation: preferences.obfuscation != ObfuscationMode::Disabled,
         friend_slot,
     }

@@ -329,6 +329,7 @@ mod upnp_test;
 mod user_hash_store_test;
 mod utp_packet_test;
 mod utp_socket_test;
+mod wait_times_test;
 mod web_lists_download_test;
 mod web_lists_test;
 mod web_ui_answers_test;

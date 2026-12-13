@@ -372,6 +372,7 @@ impl Uploads {
                 max_slots: 0,
                 slot_speed_kibps: 0,
                 queue_size: 100,
+                save_wait_time: false,
                 obfuscation: false,
                 friend_slot: None,
             })),
@@ -424,6 +425,7 @@ impl Uploads {
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size,
+            save_wait_time: false,
             obfuscation: false,
             friend_slot: None,
         };
@@ -437,6 +439,7 @@ impl Uploads {
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size,
+            save_wait_time: false,
             obfuscation: false,
             friend_slot,
         };
@@ -2765,6 +2768,7 @@ impl SteppedUploads {
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size: 100,
+            save_wait_time: false,
             obfuscation: false,
             friend_slot: None,
         };

@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Save Upload Queue Waiting Time (`upload.saveWaitTime`, enabled by default under Options ->
+  Connection -> Limits): preserves queued peers' accumulated waiting times across restarts and
+  brief disconnections (12-hour TTL, 24-hour cap, no offline accumulation) in a dedicated
+  `upload_wait_times.dat` file so `clients.met` stays standard-compatible; SecureIdent-verified
+  peers keep their wait across IP changes while unsecured peers are bound to their IP (#381).
 - Option **Auto clear completed downloads** (`download.autoClearCompleted`, imported from eMule's
   `AutoClearCompleted`) under **Options → Directories → Downloads** to remove downloads from the
   list automatically once they finish while keeping the files in the incoming folder (#384).
