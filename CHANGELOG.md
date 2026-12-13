@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Kad outbound per-IP flood guard (`OutboundGuard`): mirrors remote Kad rate limits so heavy
+  publishing and routing maintenance do not trigger 2-hour bans, while reserving lookup capacity
+  for user searches and downloads.
 - Option **Auto clear completed downloads** (`download.autoClearCompleted`, imported from eMule's
   `AutoClearCompleted`) under **Options → Directories → Downloads** to remove downloads from the
   list automatically once they finish while keeping the files in the incoming folder (#384).

@@ -15,6 +15,7 @@ pub mod kad_socket;
 pub mod keywords;
 pub mod lookup;
 pub mod network_watch;
+pub mod outbound_guard;
 pub mod packet_tracking;
 pub mod proven_ids;
 pub mod response_times;

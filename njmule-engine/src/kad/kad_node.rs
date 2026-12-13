@@ -28,6 +28,7 @@ use crate::kad::kad_publisher;
 use crate::kad::keywords;
 use crate::kad::lookup::{self, AddressTest, Kind, Lookup, Requested, Requests};
 use crate::kad::network_watch::{self, NetworkWatch, WatchEvent};
+use crate::kad::outbound_guard::{OutboundGuard, Priority as OutboundPriority};
 use crate::kad::packet_tracking::PacketTracking;
 use crate::kad::proven_ids::ProvenIds;
 use crate::kad::response_times::ResponseTimes;
@@ -446,6 +447,7 @@ pub struct KadNode {
     table: RoutingTable,
     tracking: PacketTracking,
     network_watch: NetworkWatch,
+    outbound_guard: OutboundGuard,
     proven_ids: ProvenIds,
     response_times: ResponseTimes,
     index: KadIndex,
@@ -521,6 +523,7 @@ impl KadNode {
             identity,
             tracking: PacketTracking::new(),
             network_watch: NetworkWatch::new(watch_trusted, now),
+            outbound_guard: OutboundGuard::new(),
             proven_ids: ProvenIds::new(),
             response_times: ResponseTimes::new(),
             index: KadIndex::new(),
@@ -622,6 +625,11 @@ impl KadNode {
     /// The routing table, to look into.
     pub fn table(&self) -> &RoutingTable {
         &self.table
+    }
+
+    /// The outbound per-IP flood guard, to inspect.
+    pub fn outbound_guard(&self) -> &OutboundGuard {
+        &self.outbound_guard
     }
 
     /// What searches found since asked last.
@@ -879,7 +887,14 @@ impl KadNode {
         self.asked_from_list.insert(contact.ip);
         let key = (contact.version >= OBFUSCATION_VERSION).then_some(contact.id);
         self.send(contact.ip, contact.udp_port, &kad_messages::bootstrap_request(), key, 0);
-        track_request(&mut self.tracking, &mut self.network_watch, contact.ip, kad::BOOTSTRAP_REQ, now);
+        track_request(
+            &mut self.tracking,
+            &mut self.network_watch,
+            &mut self.outbound_guard,
+            contact.ip,
+            kad::BOOTSTRAP_REQ,
+            now,
+        );
     }
 
     /// Looks for contacts at once rather than at the next rounds: when asked to connect, or after new ones came.
@@ -1006,7 +1021,14 @@ impl KadNode {
     pub fn bootstrap(&mut self, ip: u32, port: u16) {
         self.send(ip, port, &kad_messages::bootstrap_request(), None, 0);
         let now = (self.clock)();
-        track_request(&mut self.tracking, &mut self.network_watch, ip, kad::BOOTSTRAP_REQ, now);
+        track_request(
+            &mut self.tracking,
+            &mut self.network_watch,
+            &mut self.outbound_guard,
+            ip,
+            kad::BOOTSTRAP_REQ,
+            now,
+        );
     }
 
     /// A client met over eD2K whose hello names a Kad 2 node at `ip:kad_port`: while we are not connected, it is asked
@@ -1227,6 +1249,8 @@ impl KadNode {
         }
         .encode();
         self.transport.send(buddy.ip, buddy.udp_port, &request, None, 0, 0);
+        let now = (self.clock)();
+        self.outbound_guard.charge(buddy.ip, kad::CALLBACK_REQ, now);
         true
     }
 
@@ -1241,6 +1265,7 @@ impl KadNode {
                 transport,
                 tracking,
                 network_watch,
+                outbound_guard,
                 table,
                 identity,
                 settings,
@@ -1255,6 +1280,7 @@ impl KadNode {
                 transport: &mut **transport,
                 tracking,
                 network_watch,
+                outbound_guard,
                 table,
                 identity,
                 settings,
@@ -1343,6 +1369,7 @@ impl KadNode {
         if now >= self.next_clean {
             self.next_clean = later(now, CLEAN_EVERY);
             self.tracking.clean(now);
+            self.outbound_guard.clean(now);
             self.proven_ids.clean(now);
             let ticks = self.ticks(now);
             self.index.clean(ticks);
@@ -1637,7 +1664,14 @@ impl KadNode {
         }
         if version >= KEYS_VERSION {
             self.answer(peer, &kad_messages::ping());
-            track_request(&mut self.tracking, &mut self.network_watch, peer.ip, kad::PING, now);
+            track_request(
+                &mut self.tracking,
+                &mut self.network_watch,
+                &mut self.outbound_guard,
+                peer.ip,
+                kad::PING,
+                now,
+            );
             self.tracking.challenged(peer.ip, kad::PING, UInt128::ZERO, id, now);
             return;
         }
@@ -1645,7 +1679,14 @@ impl KadNode {
         // Such nodes cannot open obfuscated packets.
         if let Ok(request) = (kad_messages::Request { count: CHALLENGE_CONTACTS, target, receiver: id }).encode() {
             self.transport.send(peer.ip, peer.port, &request, None, 0, 0);
-            track_request(&mut self.tracking, &mut self.network_watch, peer.ip, kad::REQ, now);
+            track_request(
+                &mut self.tracking,
+                &mut self.network_watch,
+                &mut self.outbound_guard,
+                peer.ip,
+                kad::REQ,
+                now,
+            );
             self.tracking.challenged(peer.ip, kad::REQ, target, id, now);
         }
     }
@@ -1749,6 +1790,7 @@ impl KadNode {
             transport,
             tracking,
             network_watch,
+            outbound_guard,
             table,
             identity,
             settings,
@@ -1761,6 +1803,7 @@ impl KadNode {
                 transport: &mut **transport,
                 tracking,
                 network_watch,
+                outbound_guard,
                 table,
                 identity,
                 settings,
@@ -2052,7 +2095,14 @@ impl KadNode {
             Some(contact) => self.request(&contact, &request, kad::FIREWALLED2_REQ, now),
             None => {
                 self.send(peer.ip, peer.port, &request, None, peer.sender_key);
-                track_request(&mut self.tracking, &mut self.network_watch, peer.ip, kad::FIREWALLED2_REQ, now);
+                track_request(
+                    &mut self.tracking,
+                    &mut self.network_watch,
+                    &mut self.outbound_guard,
+                    peer.ip,
+                    kad::FIREWALLED2_REQ,
+                    now,
+                );
             }
         }
     }
@@ -2129,12 +2179,24 @@ impl KadNode {
         let lookup = Lookup::new(target, kind, Arc::clone(&self.settings.trusted), now);
         self.lookups.insert(target, Running { lookup, data, serial });
         let reach = self.reach();
-        let Self { lookups, transport, tracking, network_watch, table, identity, settings, public_ip, .. } = self;
+        let Self {
+            lookups,
+            transport,
+            tracking,
+            network_watch,
+            outbound_guard,
+            table,
+            identity,
+            settings,
+            public_ip,
+            ..
+        } = self;
         if let Some(Running { lookup, data, .. }) = lookups.get_mut(&target) {
             let mut sender = LookupSender {
                 transport: &mut **transport,
                 tracking,
                 network_watch,
+                outbound_guard,
                 table,
                 identity,
                 settings,
@@ -2189,6 +2251,7 @@ impl KadNode {
             &mut *self.transport,
             &mut self.tracking,
             &mut self.network_watch,
+            &mut self.outbound_guard,
             &self.identity,
             self.public_ip,
             contact,
@@ -2309,6 +2372,7 @@ struct LookupSender<'a> {
     transport: &'a mut dyn Transport,
     tracking: &'a mut PacketTracking,
     network_watch: &'a mut NetworkWatch,
+    outbound_guard: &'a mut OutboundGuard,
     table: &'a RoutingTable,
     identity: &'a KadIdentity,
     settings: &'a Settings,
@@ -2325,6 +2389,7 @@ impl LookupSender<'_> {
                 &mut *self.transport,
                 self.tracking,
                 self.network_watch,
+                self.outbound_guard,
                 self.identity,
                 self.public_ip,
                 known,
@@ -2337,11 +2402,22 @@ impl LookupSender<'_> {
         let key = (contact.version >= OBFUSCATION_VERSION).then_some(contact.id);
         let sender_key = self.identity.verify_key(contact.ip);
         self.transport.send(contact.ip, contact.udp_port, request, key, 0, sender_key);
-        track_request(self.tracking, self.network_watch, contact.ip, kind, self.now);
+        track_request(self.tracking, self.network_watch, self.outbound_guard, contact.ip, kind, self.now);
     }
 }
 
 impl Requests for LookupSender<'_> {
+    fn can_ask(&self, kind: Kind, contact: &Contact) -> bool {
+        self.outbound_guard.allows(contact.ip, kad::REQ, lookup_priority(kind), 1, self.now)
+    }
+
+    fn can_request(&self, kind: Kind, contact: &Contact) -> bool {
+        let Some((opcode, count)) = action_budget(kind, self.data) else {
+            return true;
+        };
+        self.outbound_guard.allows(contact.ip, opcode, lookup_priority(kind), count, self.now)
+    }
+
     fn ask(&mut self, target: UInt128, _: Kind, contact: &Contact, count: u8) {
         if let Ok(request) = (kad_messages::Request { count, target, receiver: contact.id }).encode() {
             self.request_to(contact, &request, kad::REQ);
@@ -2417,6 +2493,7 @@ fn request_known(
     transport: &mut dyn Transport,
     tracking: &mut PacketTracking,
     network_watch: &mut NetworkWatch,
+    outbound_guard: &mut OutboundGuard,
     identity: &KadIdentity,
     public_ip: u32,
     contact: &KadContact,
@@ -2428,14 +2505,52 @@ fn request_known(
     let stored = contact.udp_key();
     let receiver_key = if stored.ip == public_ip { stored.key } else { 0 };
     transport.send(contact.ip(), contact.udp_port(), request, key, receiver_key, identity.verify_key(contact.ip()));
-    track_request(tracking, network_watch, contact.ip(), kind, now);
+    track_request(tracking, network_watch, outbound_guard, contact.ip(), kind, now);
 }
 
-fn track_request(tracking: &mut PacketTracking, network_watch: &mut NetworkWatch, ip: u32, kind: u8, now: Instant) {
+fn track_request(
+    tracking: &mut PacketTracking,
+    network_watch: &mut NetworkWatch,
+    outbound_guard: &mut OutboundGuard,
+    ip: u32,
+    kind: u8,
+    now: Instant,
+) {
     tracking.sent(ip, kind, now);
+    outbound_guard.charge(ip, kind, now);
     // Buddy requests normally receive no reply, and hello replies only ask for an ACK on unverified peers.
     if !matches!(kind, kad::FINDBUDDY_REQ | kad::HELLO_RES) {
         network_watch.request_sent(ip, now);
+    }
+}
+
+fn lookup_priority(kind: Kind) -> OutboundPriority {
+    match kind {
+        Kind::Keyword | Kind::Sources | Kind::Notes | Kind::FindBuddy => OutboundPriority::Foreground,
+        Kind::Node
+        | Kind::NodeComplete
+        | Kind::StoreKeyword
+        | Kind::StoreSource
+        | Kind::StoreNotes
+        | Kind::UdpHelpers => OutboundPriority::Background,
+    }
+}
+
+fn action_budget(kind: Kind, data: &LookupData) -> Option<(u8, u32)> {
+    match (kind, data) {
+        (Kind::Keyword, _) => Some((kad::SEARCH_KEY_REQ, 1)),
+        (Kind::Sources, _) => Some((kad::SEARCH_SOURCE_REQ, 1)),
+        (Kind::Notes, _) => Some((kad::SEARCH_NOTES_REQ, 1)),
+        (Kind::StoreKeyword, LookupData::StoreKeyword { files }) => {
+            let batches = files.len().div_ceil(kad_messages::MAX_PUBLISHED_FILES);
+            // Cap at 3 so a full 4/min bucket (minus jitter margin) can always start an oversized caller batch.
+            let count = u32::try_from(batches).unwrap_or(3).min(3);
+            Some((kad::PUBLISH_KEY_REQ, count))
+        }
+        (Kind::StoreSource, _) => Some((kad::PUBLISH_SOURCE_REQ, 1)),
+        (Kind::StoreNotes, _) => Some((kad::PUBLISH_NOTES_REQ, 1)),
+        (Kind::FindBuddy, _) => Some((kad::FINDBUDDY_REQ, 1)),
+        _ => None,
     }
 }
 
