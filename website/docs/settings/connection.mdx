@@ -50,7 +50,7 @@ may take a few minutes; with Kad off, UDP is not tested.
 | --- | --- | --- |
 | **Use the eD2K network** | On | Uses eD2K servers. Turning it off leaves the server you are connected to, and njMule connects to none until you turn it on again. Key `net.ed2k.enabled`. Also in the web interface. |
 | **Use the Kad network** | On | Uses Kad. Turning it on starts Kad at once; turning it off stops it. Key `net.kad.enabled`. Also in the web interface. |
-| **Autoconnect on startup** | On | Connects to a known eD2K server when njMule starts, while eD2K is on. Kad starts by itself whenever it is on. Key `net.autoConnect`. Also in the web interface. |
+| **Autoconnect on startup** | On | Connects to a known eD2K server and starts Kad when njMule starts, for the networks that are on. Key `net.autoConnect`. Also in the web interface. |
 | **Reconnect on loss** | On | Connects to a server again when the connection to the server is lost. Key `net.reconnect`. Also in the web interface. |
 | **Protocol obfuscation** | **Requested** | How njMule hides its eD2K and Kad traffic from simple inspection: **Disabled**, **Supported**, **Requested** or **Required**; see [Obfuscation modes](#obfuscation-modes). Applies at once. Key `security.obfuscation`: `DISABLED`, `SUPPORTED`, `REQUESTED` or `REQUIRED`. Also in the web interface. |
 | **Network interface** | **Any** | The network interface every connection goes through. *Connections go only through this interface. If it goes away, for example when a VPN drops, njMule stays offline until it is back.* See [Network interface](#network-interface). Waits for **Apply and reconnect**. Key `net.bindInterface`. Also in the web interface. |

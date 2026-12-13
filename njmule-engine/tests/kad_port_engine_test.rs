@@ -102,7 +102,7 @@ impl KadPort {
         fs::create_dir_all(&dirs.config).unwrap();
         self.udp_port = free_udp_port();
         let preferences = format!(
-            "net.tcpPort={}\nnet.udpPort={}\nnet.kad.enabled=true\nnet.autoConnect=false\n",
+            "net.tcpPort={}\nnet.udpPort={}\nnet.kad.enabled=true\nnet.ed2k.enabled=false\n",
             free_port::free_port(),
             self.udp_port
         );

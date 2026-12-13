@@ -747,13 +747,10 @@ pub async fn start(
     let ours = network.shared.our_hello();
     network.downloads.set_download_limit(network.preferences().max_download_kibps, &ours);
     network.scan_shares();
-    if preferences.kad_enabled {
-        network.start_kad();
-    }
-    network.restart_forwarding();
     if network.automatic_connections {
         network.connect_at_start();
     }
+    network.restart_forwarding();
     let queues = Queues { commands, outcomes, ticks, datagrams, links, peers, disk, reads, kad };
     Ok(tokio::spawn(async move {
         network.run(queues).await;
@@ -1449,7 +1446,9 @@ impl Network {
             Tick::KadStart => self.kad_start_again(),
             Tick::ServerUdpMoved(udp) => {
                 self.attach_udp(udp);
-                self.start_kad();
+                if self.kad.wanted {
+                    self.start_kad();
+                }
             }
             Tick::IpFilterFetched(ranges) => self.ip_filter_fetched(ranges),
             Tick::Search(timer) => {
@@ -1671,8 +1670,21 @@ impl Network {
         self.keep_awake.update(self.applied.prevent_sleep, transferring, Instant::now());
     }
 
-    // The "connect at start" preference: any known server, when eD2K is on.
+    // The "connect at start" preference: Kad and any known eD2K server, for the networks that are on.
     fn connect_at_start(&mut self) {
+        let preferences = self.preferences();
+        if !preferences.auto_connect {
+            return;
+        }
+        if preferences.kad_enabled {
+            self.kad.wanted = true;
+            self.start_kad();
+        }
+        self.connect_server_at_start();
+    }
+
+    // Connects to any known server when eD2K and autoconnect are on and the interface is up.
+    fn connect_server_at_start(&mut self) {
         let preferences = self.preferences();
         if !matches!(self.binding, Binding::Missing(_))
             && preferences.ed2k_enabled
@@ -1845,7 +1857,7 @@ impl Network {
             self.attach(listener, udp);
             self.kad_start_again();
             if self.automatic_connections {
-                self.connect_at_start();
+                self.connect_server_at_start();
             }
         }
         self.restart_forwarding();

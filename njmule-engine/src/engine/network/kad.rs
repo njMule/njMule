@@ -100,8 +100,9 @@ pub(super) struct KadSide {
     running: Option<Running>,
     // How many times Kad started.
     starts: u64,
-    // Disconnected by the user: new ports and interfaces do not start it again.
-    stopped_by_hand: bool,
+    // Whether Kad should run: turned on by auto-connect at startup, a manual connect or enabling Kad in preferences,
+    // and cleared by a manual disconnect or turning Kad off.
+    pub(super) wanted: bool,
     // The UDP port another program held when Kad started, tried again until it is free; 0 when none.
     pub(super) port_taken: u16,
     since_port_retry: u32,
@@ -129,7 +130,7 @@ impl KadSide {
         Self {
             running: None,
             starts: 0,
-            stopped_by_hand: false,
+            wanted: false,
             port_taken: 0,
             since_port_retry: 0,
             incoming,
@@ -543,7 +544,7 @@ impl Network {
 
     /// Joins Kad again after a stop by hand, or looks for contacts at once when it runs.
     pub(super) fn connect_kad(&mut self) {
-        self.kad.stopped_by_hand = false;
+        self.kad.wanted = true;
         match &mut self.kad.running {
             Some(running) => running.node.look_for_contacts(),
             None => self.start_kad(),
@@ -555,7 +556,7 @@ impl Network {
 
     /// Stops Kad until it is connected again or njMule starts again.
     pub(super) fn disconnect_kad(&mut self) {
-        self.kad.stopped_by_hand = true;
+        self.kad.wanted = false;
         self.kad.port_taken = 0;
         if self.kad.running.is_some() {
             self.stop_kad();
@@ -818,7 +819,7 @@ impl Network {
             running.publisher.tick(&mut running.node, &shared, &comments, Instant::now());
             let events = running.node.take_events();
             self.kad_events(events);
-        } else if self.kad.port_taken != 0 {
+        } else if self.kad.wanted && self.kad.port_taken != 0 {
             self.kad.since_port_retry = self.kad.since_port_retry.saturating_add(1);
             if self.kad.since_port_retry >= PORT_RETRY_SECONDS {
                 self.kad.since_port_retry = 0;
@@ -1085,17 +1086,18 @@ impl Network {
         }
     }
 
-    /// The preferences changed: turning Kad off stops it, turning it on clears a manual stop and starts it, and a new
+    /// The preferences changed: turning Kad off stops it, turning it on marks it wanted and starts it, and a new
     /// UDP or TCP port restarts a running node.
     pub(super) fn kad_preferences(&mut self, was_enabled: bool, was_udp_port: u16, was_tcp_port: u16) {
         let now = self.preferences();
         if was_enabled && !now.kad_enabled {
+            self.kad.wanted = false;
             self.stop_kad();
             self.kad.port_taken = 0;
             return;
         }
         if !was_enabled && now.kad_enabled {
-            self.kad.stopped_by_hand = false;
+            self.kad.wanted = true;
         }
         let ports_changed = was_udp_port != now.udp_port || was_tcp_port != now.tcp_port;
         if self.kad.running.is_some() {
@@ -1104,7 +1106,7 @@ impl Network {
             }
             return;
         }
-        if now.kad_enabled && !self.kad.stopped_by_hand {
+        if self.kad.wanted {
             self.start_kad();
         }
     }
@@ -1139,9 +1141,9 @@ impl Network {
         });
     }
 
-    /// Kad starts again after a restart, unless it was turned off or stopped by hand meanwhile.
+    /// Kad starts again after a restart or a new network interface, unless it was turned off or stopped meanwhile.
     pub(super) fn kad_start_again(&mut self) {
-        if self.preferences().kad_enabled && !self.kad.stopped_by_hand {
+        if self.kad.wanted {
             self.start_kad();
         }
         // The mappings follow the ports.
