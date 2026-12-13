@@ -401,6 +401,7 @@ async fn should_fetch_lists_through_the_socks_proxy_of_the_preferences_with_its_
         port: socks5(Arc::clone(&saw)),
         user: "me".to_owned(),
         password: "secret".to_owned(),
+        ..ProxySettings::default()
     };
     let lists = WebLists::new(Routes::new(move || proxy.clone(), || Binding::Any), |_| true, ANY_TIME);
 

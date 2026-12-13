@@ -55,7 +55,8 @@ export type Check =
     | 'commandLine'
     | 'whitelist'
     | 'lists'
-    | 'shareExclude';
+    | 'shareExclude'
+    | 'dohUrl';
 
 /** One control of a row, bound to one key. */
 export interface Field {
@@ -161,6 +162,7 @@ const FOLDER = {
     placeholder: 'nj.settings.defaultDir',
 } as const;
 const PROXY_ON: Condition = { key: 'proxy.type', values: ['SOCKS', 'HTTP'] };
+const PROXY_DOH_ON: Condition = { key: 'proxy.dohEnabled', values: ['true'] };
 
 function one(field: Field, row: Omit<Row, 'fields'>): Row {
     return { ...row, fields: [field] };
@@ -462,6 +464,29 @@ export const PAGES: Page[] = [
                             { key: 'proxy.password', kind: 'password', enabledWhen: [PROXY_ON] },
                         ],
                     },
+                    one(
+                        { key: 'proxy.dohEnabled', kind: 'switch', enabledWhen: [PROXY_ON] },
+                        { label: 'nj.proxy.doh', hint: 'nj.proxy.dohHint' },
+                    ),
+                    one(
+                        {
+                            key: 'proxy.dohUrl',
+                            kind: 'text',
+                            check: 'dohUrl',
+                            ltr: true,
+                            grow: true,
+                            columns: 32,
+                            placeholder: 'https://1.1.1.1/dns-query',
+                            enabledWhen: [PROXY_ON, PROXY_DOH_ON],
+                            requiredWhen: PROXY_DOH_ON,
+                        },
+                        {
+                            label: 'nj.proxy.dohUrl',
+                            hint: 'nj.proxy.dohUrlHint',
+                            wide: true,
+                            defaultWords: 'value',
+                        },
+                    ),
                 ],
             },
         ],

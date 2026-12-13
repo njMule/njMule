@@ -72,7 +72,7 @@ use crate::kad::kad_node::KadNode;
 use crate::kad::kad_socket::Incoming;
 use crate::net::relay_keeper::{Level, RelayKeeper};
 use crate::net::tcp_connection::TcpConnection;
-use crate::net::{public_ipv6, tcp_connector, traffic};
+use crate::net::{doh_resolver, public_ipv6, tcp_connector, traffic};
 use crate::peer::client_history::ClientHistory;
 use crate::peer::identities::{self, Identities, Session, Trust};
 use crate::peer::identity_handshake::{Identity, Outcome as Identification};
@@ -2058,11 +2058,12 @@ impl Network {
                 }
                 Action::Resolve { file, hosts } => {
                     let events = self.peer_events.clone();
+                    let routes = self.shared.routes.clone();
                     tokio::spawn(async move {
                         let mut found = Vec::new();
                         for host in hosts {
-                            if let Ok(mut addresses) = tokio::net::lookup_host((host.host.as_str(), host.port)).await
-                                && let Some(address) = addresses.find(SocketAddr::is_ipv4)
+                            if let Ok(addresses) = doh_resolver::resolve_host(&host.host, host.port, &routes).await
+                                && let Some(address) = addresses.into_iter().find(SocketAddr::is_ipv4)
                             {
                                 found.push(address);
                             }

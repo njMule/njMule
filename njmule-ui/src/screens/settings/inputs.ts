@@ -153,6 +153,35 @@ export function isWebhookUrl(text: string): boolean {
     return url !== null && url.protocol === 'https:' && url.hostname !== '';
 }
 
+function isLoopbackHostname(hostname: string): boolean {
+    const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+    const lower = bare.replace(/\.$/, '').toLowerCase();
+    return (
+        lower === 'localhost' ||
+        lower.endsWith('.localhost') ||
+        lower === '::1' ||
+        /^127\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(
+            lower,
+        )
+    );
+}
+
+/** A DNS over HTTPS endpoint: https://, or http:// only for loopback/localhost, without embedded credentials. */
+export function isDohUrl(text: string, required = false): boolean {
+    const trimmed = text.trim();
+    if (trimmed === '') {
+        return !required;
+    }
+    if (trimmed.length > MAX_WEBHOOK_URL) {
+        return false;
+    }
+    const url = uriParts(trimmed);
+    if (url === null || url.hostname === '' || url.username !== '' || url.password !== '') {
+        return false;
+    }
+    return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHostname(url.hostname));
+}
+
 /** The http and https addresses among the lines of {@code text}, as the server lists take them. */
 export function webAddresses(text: string): string[] {
     return lines(text)
@@ -487,6 +516,13 @@ export function checkRules(
             return hostRules(options.required ?? false, t);
         case 'webhook':
             return { allowed: printable, max: MAX_WEBHOOK_URL, hint: 'https://ntfy.sh/…', valid: isWebhookUrl };
+        case 'dohUrl':
+            return {
+                allowed: printable,
+                max: MAX_WEBHOOK_URL,
+                hint: t('nj.proxy.dohUrlHint'),
+                valid: (text) => isDohUrl(text, options.required ?? false),
+            };
         case 'nightHours':
             return {
                 allowed: nightChar,

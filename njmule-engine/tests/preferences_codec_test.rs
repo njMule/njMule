@@ -38,6 +38,7 @@ fn with_the_proxy_credentials(user: &str, password: &str) -> Preferences {
         port: 1080,
         user: user.to_owned(),
         password: password.to_owned(),
+        ..ProxySettings::default()
     };
     Preferences { proxy, ..Preferences::default() }.validated().unwrap()
 }
@@ -70,6 +71,7 @@ fn should_round_trip_through_the_file() {
             port: 9050,
             user: "me".to_owned(),
             password: "pw".to_owned(),
+            ..ProxySettings::default()
         },
         name_cleanups: "dvdrip|sponsored".to_owned(),
         search_spam_filter: false,
@@ -371,4 +373,32 @@ fn should_give_every_key_as_text() {
     assert_eq!(values["security.obfuscation"], "REQUESTED");
     assert_eq!(values["dirs.incoming"], "");
     assert_eq!(values["notify.events"], "downloadCompleted,downloadFailed,diskSpaceShort");
+    assert_eq!(values["proxy.dohEnabled"], "false");
+    assert_eq!(values["proxy.dohUrl"], "https://1.1.1.1/dns-query");
+}
+
+#[test]
+fn should_round_trip_and_validate_proxy_doh_settings() {
+    let applied = preferences_codec::apply(
+        &Preferences::default(),
+        &changes(&[
+            ("proxy.type", "SOCKS"),
+            ("proxy.host", "127.0.0.1"),
+            ("proxy.dohEnabled", "true"),
+            ("proxy.dohUrl", "https://9.9.9.9/dns-query"),
+        ]),
+    )
+    .unwrap();
+    assert!(applied.proxy.uses_doh());
+    assert_eq!(applied.proxy.doh_url, "https://9.9.9.9/dns-query");
+
+    let reloaded = preferences_codec::parse(&preferences_codec::format(&applied));
+    assert_eq!(reloaded.proxy, applied.proxy);
+
+    let err = preferences_codec::apply(
+        &Preferences::default(),
+        &changes(&[("proxy.dohUrl", "http://example.com/dns-query")]),
+    )
+    .unwrap_err();
+    assert!(err.contains("proxy.dohUrl"), "{err}");
 }

@@ -90,6 +90,7 @@ fn should_never_show_the_passwords_in_a_log() {
         port: 1080,
         user: "me".to_owned(),
         password: "hunter2".to_owned(),
+        ..ProxySettings::default()
     };
 
     let shown = format!("{proxy:?} {:?}", notifications());

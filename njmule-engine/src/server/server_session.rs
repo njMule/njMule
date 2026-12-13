@@ -19,6 +19,7 @@ use tokio::task::JoinHandle;
 
 use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::config::preferences::Preferences;
+use crate::net::doh_resolver;
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
 use crate::persist::format::server_met::{self, Server};
@@ -324,17 +325,23 @@ impl ServerSession {
             Some(host) => {
                 // A host name is looked up for each connection: the address may change.
                 let outcomes = self.outcomes.clone();
-                let query = format!("{host}:{}", server.port);
+                let routes = ctx.routes.clone();
+                let host = host.to_owned();
+                let port = server.port;
                 attempt.work = Some(tokio::spawn(async move {
-                    let found = tokio::net::lookup_host(query).await.map_err(|e| e.to_string()).and_then(|found| {
-                        found
-                            .filter_map(|address| match address {
-                                SocketAddr::V4(v4) => Some(u32::from(*v4.ip())),
-                                SocketAddr::V6(_) => None,
-                            })
-                            .next()
-                            .ok_or_else(|| "no IPv4 address".to_owned())
-                    });
+                    let found = doh_resolver::resolve_host(&host, port, &routes)
+                        .await
+                        .map_err(|e| e.to_string())
+                        .and_then(|found| {
+                            found
+                                .into_iter()
+                                .filter_map(|address| match address {
+                                    SocketAddr::V4(v4) => Some(u32::from(*v4.ip())),
+                                    SocketAddr::V6(_) => None,
+                                })
+                                .next()
+                                .ok_or_else(|| "no IPv4 address".to_owned())
+                        });
                     let _ = outcomes.send(Outcome::Resolved { attempt: number, ip: found });
                 }));
                 self.attempts.push(attempt);
