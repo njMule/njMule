@@ -29,9 +29,13 @@ const FILES = {
         'flatpak-arm64': [(v) => `njmule-${v}-linux-arm64.flatpak`, 'Self-hosted Flatpak bundle, arm64'],
         'tar-x64': [(v) => `njmule-${v}-linux-x64.tar.xz`, 'Archive, x64'],
         'tar-arm64': [(v) => `njmule-${v}-linux-arm64.tar.xz`, 'Archive, arm64'],
-        static: [
+        'static-x64': [
             (v) => `njmule-${v}-linux-x64-static.tar.xz`,
             'Static headless archive, x64 (no system libraries needed)',
+        ],
+        'static-arm64': [
+            (v) => `njmule-${v}-linux-arm64-static.tar.xz`,
+            'Static headless archive, arm64 (no system libraries needed)',
         ],
     },
     synology: { spk: [(v) => `njmule-${v}-synology-x86_64.spk`, 'Package for DSM 7 on x86_64'] },

@@ -590,7 +590,7 @@ const SYSTEMS: {
                         },
                         {
                             what: 'Static headless archive, for old systems and Alpine',
-                            file: releaseFile(version, 'linux', 'static'),
+                            file: releaseFile(version, 'linux', `static-${processor}`),
                         },
                     ],
                     facts: ['x64 and arm64', 'Updated with flatpak update', 'GNOME 51 runtime (Flathub)'],
@@ -621,7 +621,7 @@ const SYSTEMS: {
                 others: [
                     {
                         what: 'Static headless archive, for old systems and Alpine',
-                        file: releaseFile(version, 'linux', 'static'),
+                        file: releaseFile(version, 'linux', `static-${processor}`),
                     },
                 ],
                 facts: ['x64 and arm64', 'Desktop app and headless', 'In your applications menu'],

@@ -14,7 +14,7 @@ plan for. If your system is listed, go on with the installation page for it.
 | Windows | x64; Arm through the system's x64 emulation | `.msi` installer, `.zip` archive | desktop app, command line, Windows service |
 | macOS 13 (Ventura) or later | Apple silicon (arm64) | `.dmg` disk image | desktop app, command line |
 | Linux | x64, arm64 | FlatPark (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz` archive | desktop app, command line (plus systemd user service in `.deb`/`.rpm`) |
-| Linux | x64 | static `.tar.xz` archive | headless engine and web interface only |
+| Linux | x64, arm64 | static `.tar.xz` archive | headless engine and web interface only |
 | Docker | `linux/amd64`, `linux/arm64` | image `ghcr.io/njmule/njmule` | headless engine and web interface |
 | Synology DSM 7.0 or later | x86_64 | `.spk` package | headless engine and web interface |
 
@@ -54,10 +54,12 @@ The desktop app's window shows its interface in the web view of the system:
 With the `.tar.xz` archive, install the same libraries yourself. The engine, `njmule`, needs none of
 them.
 
-The Linux executables are built on Ubuntu 24.04 and need the system's C library (glibc). On a
-distribution with an older C library, or one built on musl such as Alpine, they may not start: use
-the static archive `njmule-<version>-linux-x64-static.tar.xz` there. It is linked statically, needs
-no library of the system at all, but it has no desktop app.
+The Linux `.deb`, `.rpm` and `.tar.xz` executables are built on Debian 12 (Bookworm) and need
+glibc 2.36 or later. On a distribution with an older C library, or one built on musl such as
+Alpine, they may not start: use the Flatpak package (which brings its own runtime) for the desktop
+app, or the static headless archive `njmule-<version>-linux-x64-static.tar.xz` /
+`njmule-<version>-linux-arm64-static.tar.xz`, which is linked statically with musl and needs no
+library of the system at all.
 
 ## Screen
 

@@ -313,6 +313,7 @@ fn classify_asset(name: &str) -> Option<(&'static str, &'static str)> {
         ("njmule-", "-linux-x64.flatpak", "linux-x64", "flatpak"),
         ("njmule-", "-linux-arm64.flatpak", "linux-arm64", "flatpak"),
         ("njmule-", "-linux-x64-static.tar.xz", "linux-x64", "static-tar"),
+        ("njmule-", "-linux-arm64-static.tar.xz", "linux-arm64", "static-tar"),
         ("njmule-", "-linux-x64.tar.xz", "linux-x64", "tar"),
         ("njmule-", "-linux-arm64.tar.xz", "linux-arm64", "tar"),
         ("njmule-", "-macos-arm64.dmg", "macos-arm64", "dmg"),
@@ -658,6 +659,7 @@ mod tests {
         assert_eq!(classify_asset("njmule-0.5.0-linux-x64.flatpak"), Some(("linux-x64", "flatpak")));
         assert_eq!(classify_asset("njmule-0.5.0-linux-arm64.flatpak"), Some(("linux-arm64", "flatpak")));
         assert_eq!(classify_asset("njmule-0.5.0-linux-x64-static.tar.xz"), Some(("linux-x64", "static-tar")));
+        assert_eq!(classify_asset("njmule-0.5.0-linux-arm64-static.tar.xz"), Some(("linux-arm64", "static-tar")));
         assert_eq!(classify_asset("njmule-0.5.0-linux-x64.tar.xz"), Some(("linux-x64", "tar")));
         assert_eq!(classify_asset("njmule-0.5.0-linux-arm64.tar.xz"), Some(("linux-arm64", "tar")));
         assert_eq!(classify_asset("njmule-0.5.0-macos-arm64.dmg"), Some(("macos-arm64", "dmg")));

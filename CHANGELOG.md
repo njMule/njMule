@@ -10,6 +10,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Static headless Linux archive for arm64 (`njmule-<version>-linux-arm64-static.tar.xz`), linked
+  with musl so it needs no system C library.
+
+### Changed
+
+- The `linux/arm64` Docker image now runs the static musl executable on `scratch` (matching
+  `linux/amd64`), removing the Debian distroless base layer.
+
 ### Fixed
 
 - Kad no longer connects automatically at startup when **Autoconnect on startup** (`net.autoConnect`)
@@ -20,6 +30,9 @@ All notable changes to this project are documented here. The format follows
   hashing, malformed peer packets no longer trigger synchronous disk flushes, shared-list browsing
   and server/Kad file publishing avoid repeated full-library clones, and UI polling no longer queues
   overlapping requests or reloads `/shared` on every hashed file.
+- Linux `.deb`, `.rpm` and `.tar.xz` packages (x64 and arm64) are now built on Debian 12
+  (Bookworm, glibc 2.36) instead of Ubuntu 24.04 (glibc 2.39), fixing startup on Debian 12 and
+  Raspberry Pi OS Bookworm systems (#383).
 
 - Recovered or salvaged `known.met` files are now marked dirty so they are rewritten promptly,
   files whose size changes without an mtime change during hashing are rescanned instead of recorded

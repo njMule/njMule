@@ -58,8 +58,9 @@ sudo dnf install webkit2gtk4.1 gtk3                # Fedora, RHEL
 On a computer without a desktop (a server reached over SSH, a NAS) run the engine headless with
 `njmule` and use its [web interface](web/overview.mdx) instead.
 
-If neither program starts because the system's C library is too old (glibc older than 2.34) or is
-musl, as on Alpine, use the headless engine of `njmule-<version>-linux-x64-static.tar.xz`: it is
+If neither program starts because the system's C library is too old (glibc older than 2.36) or is
+musl, as on Alpine, use the Flatpak package for the desktop app, or the headless engine of
+`njmule-<version>-linux-x64-static.tar.xz` / `njmule-<version>-linux-arm64-static.tar.xz`: it is
 linked statically and needs no library of the system. See
 [Install on Linux](getting-started/install-linux.mdx).
 

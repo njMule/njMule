@@ -65,11 +65,13 @@ Try it with `njmule --version` and `njmule --license`.
 
 ## The static Linux executable
 
-The Synology DSM package, the `linux-x64-static` archive and the `linux/amd64` Docker image use a
-fully static x64 Linux executable linked against **musl**, so it runs on distributions with older
-glibc (such as Synology DSM) or musl-based systems (such as Alpine):
+The Synology DSM package, the `linux-x64-static` and `linux-arm64-static` archives and both Docker
+images (`linux/amd64` and `linux/arm64`) use fully static Linux executables linked against **musl**,
+so they run on distributions with older glibc (such as Synology DSM) or musl-based systems (such as
+Alpine):
 
 ```bash
+# On x64 (on arm64, replace x86_64 with aarch64):
 sudo apt-get install -y musl-tools
 rustup target add x86_64-unknown-linux-musl
 cargo xtask ui-compress
@@ -77,8 +79,8 @@ CC_x86_64_unknown_linux_musl=musl-gcc cargo build --manifest-path njmule-engine/
     --locked --release --target x86_64-unknown-linux-musl --bin njmule
 ```
 
-The executable lands in `njmule-engine/target/x86_64-unknown-linux-musl/release/njmule`. Verify
-that it has no dynamic library dependencies:
+The executable lands in `njmule-engine/target/<target>/release/njmule`. Verify that it has no
+dynamic library dependencies:
 
 ```bash
 ldd njmule-engine/target/x86_64-unknown-linux-musl/release/njmule

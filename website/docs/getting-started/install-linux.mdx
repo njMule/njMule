@@ -8,15 +8,15 @@ import TabItem from '@theme/TabItem';
 
 njMule for Linux comes for x64 and arm64 processors via [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)
 (Flatpak repository), as deb and rpm packages, as a self-hosted Flatpak bundle (`.flatpak`), and as
-a `.tar.xz` archive, each with the desktop app and the command line. A static archive holds the
-headless engine alone for any x64 Linux.
+a `.tar.xz` archive, each with the desktop app and the command line. Static archives hold the
+headless engine alone for any x64 or arm64 Linux.
 
 ## Download
 
 <Downloads platform="linux" />
 
-The archives run from any folder on any distribution; the static one holds the headless engine
-alone, for any x64 Linux whatever its C library. Older versions are on the
+The archives run from any folder on any distribution; the static ones hold the headless engine
+alone, for any x64 or arm64 Linux whatever its C library. Older versions are on the
 [GitHub releases page](https://github.com/njMule/njMule/releases). You can
 [check the download](verify-downloads.mdx) before you install it. The desktop app needs
 WebKitGTK 4.1 and GTK 3; the packages bring them in (see [Requirements](requirements.mdx)).
@@ -144,13 +144,13 @@ archive through their links, so its folder can stay where it is.
 ## The static headless build
 
 Where the executables above do not start, on a distribution with an older C library or one built on
-musl such as Alpine, use `njmule-<version>-linux-x64-static.tar.xz`. It holds a single program,
-`njmule`, linked statically: it needs no library of the system. It has no desktop app: you use it
-from the
+musl such as Alpine, use `njmule-<version>-linux-x64-static.tar.xz` (or
+`njmule-<version>-linux-arm64-static.tar.xz` on arm64). It holds a single program, `njmule`, linked
+statically: it needs no library of the system. It has no desktop app: you use it from the
 [web interface](../web/overview.mdx) and the [command line](../server/cli.mdx).
 
 ```bash
-tar -xJf njmule-<version>-linux-x64-static.tar.xz
+tar -xJf njmule-<version>-linux-x64-static.tar.xz   # on arm64: linux-arm64-static.tar.xz
 cd njmule-<version>-linux-x64-static
 ./njmule --webui-password --webui-lan   # choose the web interface password, for other computers too
 ./njmule                                # run the engine; Ctrl+C or njmule --exit stops it
@@ -159,8 +159,8 @@ cd njmule-<version>-linux-x64-static
 The web interface then answers at `http://<address of the computer>:4711/`. Leave out `--webui-lan`
 to reach it from that computer only.
 
-The same executable runs inside the [Synology package](install-synology.mdx) and the x64
-[Docker image](install-docker.mdx). See [Running headless](../server/headless.mdx).
+The same static executables run inside the [Synology package](install-synology.mdx) (x64) and the
+[Docker image](install-docker.mdx) (both amd64 and arm64). See [Running headless](../server/headless.mdx).
 
 ## Run it as a service
 

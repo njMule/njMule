@@ -130,8 +130,9 @@ All three follow [Conventional Commits 1.0.0](https://www.conventionalcommits.or
 - **Notices and SBOM**: generated from `njmule-engine/Cargo.lock`:
   - `cargo about generate about.hbs -o target/THIRD-PARTY.txt`
   - `cargo cyclonedx --format json --spec-version 1.6 --describe binaries --no-build-deps --target all`
-- **Static Linux build (musl)**: for Synology DSM and `linux-x64-static` (no system glibc needed),
-  install `musl-tools` and `rustup target add x86_64-unknown-linux-musl`, run
+- **Static Linux build (musl)**: for Synology DSM, `linux-x64-static`, `linux-arm64-static` and the
+  Docker images (no system glibc needed), install `musl-tools` and
+  `rustup target add x86_64-unknown-linux-musl` (or `aarch64-unknown-linux-musl` on arm64), run
   `cargo xtask ui-compress`, then:
 
   ```bash
@@ -167,10 +168,11 @@ All three follow [Conventional Commits 1.0.0](https://www.conventionalcommits.or
   (which handles `--apply-update`, `--keep-awake`, `--uninstall-profile`, `--restore-links`,
   `--exit`); Windows adds `njmule-service.exe`. WiX **5** (`dotnet tool install --global wix
   --version 5.0.2`; v6+ require the OSMF EULA) builds the MSI from `packaging/windows/njmule.wxs`;
-  nfpm builds deb/rpm from `packaging/linux/nfpm.yaml`; macOS gets an ad-hoc signed `.app` in a
-  DMG; Synology DSM 7 gets an x86_64 `.spk` from `packaging/synology/build-spk.sh` around the
-  static musl executable; Docker builds multi-arch `linux/amd64` (static musl on `scratch`) and
-  `linux/arm64` (glibc on distroless). All in `.github/workflows/release.yml`.
+  nfpm builds deb/rpm from `packaging/linux/nfpm.yaml` (compiled inside Debian 12 Bookworm for
+  glibc 2.36 compatibility); macOS gets an ad-hoc signed `.app` in a DMG; Synology DSM 7 gets an
+  x86_64 `.spk` from `packaging/synology/build-spk.sh` around the static musl executable; Docker
+  builds multi-arch `linux/amd64` and `linux/arm64` (both static musl on `scratch`). All in
+  `.github/workflows/release.yml`.
 - **Static analysis on SonarQube Cloud**: project `njMule_njMule`, organisation `njmule`; CI runs it
   with `sonar.qualitygate.wait=true` so a red quality gate fails `CI result` and blocks merge.
 - **Regenerate icons / flags / social preview**: `tools/render-assets.mjs` (see `branding/README.md`).

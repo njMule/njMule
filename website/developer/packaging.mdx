@@ -18,7 +18,7 @@ reference for the exact steps; this page explains each format and how to make it
 | `.deb`, `.rpm` | Linux x64 and arm64 | `packaging/linux/nfpm.yaml` (nfpm) | `njmule`, `njmule-gui` |
 | `.flatpak` bundle | Linux x64 and arm64 | `packaging/linux/flatpak/build-flatpak.sh` (`org.gnome.Sdk//51`) | `njmule`, `njmule-gui` |
 | `.tar.xz` archive | Linux x64 and arm64 | the release workflow | `njmule`, `njmule-gui` |
-| `linux-x64-static.tar.xz` | any x64 Linux | the release workflow | the static headless executable |
+| `linux-*-static.tar.xz` | any x64 or arm64 Linux | the release workflow | the static headless executable |
 | `.dmg` disk image | macOS 13 or later, Apple silicon | `packaging/macos/` | `njmule`, `njmule-gui` in the app bundle |
 | `.spk` package | Synology DSM 7, x86_64 | `packaging/synology/build-spk.sh` | the static headless executable |
 | Docker image `ghcr.io/njmule/njmule` | `linux/amd64`, `linux/arm64` | `packaging/docker/Dockerfile` | the headless executable |
@@ -223,9 +223,8 @@ the repository root, it compiles njMule for the platform of the machine that bui
 docker build -f packaging/docker/Dockerfile -t njmule .
 ```
 
-- On **amd64** the executable is the static musl build, alone on an empty (`scratch`) base with CA
-  certificates: no C library, no shell, no package manager. On **arm64** it is the glibc build on
-  Google's distroless base.
+- On both **amd64** and **arm64** the executable is the static musl build, alone on an empty
+  (`scratch`) base with CA certificates: no C library, no shell, no package manager.
 - It runs as user and group 1000, keeps everything in the volume `/njmule`, exposes 4662/tcp,
   4672/udp and 4711/tcp, and starts with
   `--webui-password-file /run/secrets/njmule_webui_password --webui-lan`.
@@ -243,9 +242,9 @@ Compose file users start from ([Install with Docker](/docs/getting-started/insta
 |---|---|---|
 | `prepare` | Ubuntu | checks `VERSION`, builds the Vue UI assets (`site` and `shipped`), and generates `THIRD-PARTY.txt` (`cargo-about`) and the CycloneDX SBOM (`cargo-cyclonedx`) once for every package |
 | `windows-x64` | Windows | the engine, the desktop window and the service host; the desktop smoke test; the service installed, answering and removed; the MSI and the zip; the MSI installed for every user with the service |
-| `linux` | Ubuntu x64 and arm64 | the engine and the desktop window; the desktop smoke test under Xvfb; the deb, the rpm and the `.tar.xz` archive |
+| `linux` | Ubuntu x64 and arm64 (builds in `debian:bookworm-slim`) | the engine and the desktop window (verified `<= GLIBC_2.36`); the desktop smoke test under Xvfb on Ubuntu 24.04; the deb, the rpm and the `.tar.xz` archive |
 | `flatpak` | Ubuntu x64 and arm64 | offline build inside `org.gnome.Sdk//51`, `flatpak-builder-lint`, `.flatpak` bundle export and install/run smoke test |
-| `synology` | Ubuntu x64 | the static musl executable (checked with `ldd`), the `.spk` and the static archive |
+| `linux-static` | Ubuntu x64 and arm64 | the static musl executables (checked with `ldd`), the static archives (`x64`, `arm64`) and on x64 the Synology `.spk` |
 | `docker` | Ubuntu | the image for both platforms, tried, then pushed for a tag |
 | `windows-arm64` | Windows on Arm | the x64 MSI installed, run (desktop smoke test), and uninstalled, ed2k links given back |
 | `macos-arm64` | macOS | the engine and the desktop window, the signed bundle, the desktop smoke test on it, and the disk image |

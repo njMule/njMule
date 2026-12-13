@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Native executables and installers for Windows x64 (MSI, zip; checked on arm64 too), Linux x64
-# and arm64 (deb, rpm, flatpak, tar.xz; a static headless tar.xz for x64), macOS arm64 (dmg), Synology
+# and arm64 (deb, rpm, flatpak, tar.xz, and static headless tar.xz), macOS arm64 (dmg), Synology
 # DSM x86_64 (spk) and a Docker image (linux/amd64, linux/arm64). Each desktop package carries the
 # native engine njmule (njmule.exe), also the command line, and the desktop window njmule-gui
 # (njmule-gui.exe), a Tauri shell that starts the engine beside it and shows its interface; on
@@ -236,6 +236,9 @@ jobs:
                   name: windows-x64
                   path: dist/
 
+    # Linux desktop packages (.deb, .rpm, .tar.xz) for x64 and arm64. Compiled inside Debian 12
+    # (Bookworm, glibc 2.36) so the binaries run on Debian 12 / Raspberry Pi OS Bookworm as well
+    # as newer distributions; smoke-tested on the Ubuntu 24.04 host to verify forward compatibility.
     linux:
         name: linux-${{ matrix.arch }}
         needs: prepare
@@ -263,16 +266,11 @@ jobs:
             NFPM_SHA256: ${{ matrix.nfpm-sha256 }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-            - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-              with:
-                  node-version: "24.22.1"
-                  cache: npm
-                  cache-dependency-path: njmule-desktop/package-lock.json
-            - name: Install the web view and nfpm
+            - name: Install the smoke-test runtime and nfpm
               run: |
                   sudo apt-get update -qq
-                  sudo apt-get install -y -qq --no-install-recommends build-essential \
-                      libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev \
+                  sudo apt-get install -y -qq --no-install-recommends \
+                      binutils libwebkit2gtk-4.1-0 libgtk-3-0t64 librsvg2-2 libxdo3 \
                       xvfb fonts-dejavu-core
                   curl --proto =https --tlsv1.2 -sSfL --retry 5 --retry-delay 15 --retry-all-errors \
                       -o "$RUNNER_TEMP/nfpm.tar.gz" "$NFPM_URL"
@@ -288,12 +286,12 @@ jobs:
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   workspaces: njmule-desktop/src-tauri
-                  shared-key: desktop-release
+                  shared-key: desktop-release-bookworm
                   cache-bin: false
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
                   workspaces: njmule-engine
-                  shared-key: engine-release
+                  shared-key: engine-release-bookworm
                   cache-bin: false
             - name: Fetch UI assets and third-party notices
               env:
@@ -304,12 +302,55 @@ jobs:
                   test -f njmule-ui/build/shipped/index.html
                   gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --name notices --dir "$RUNNER_TEMP/notices"
                   cp "$RUNNER_TEMP/notices/THIRD-PARTY.txt" .
-            - name: Build the desktop window and the engine
+            - name: Build the desktop window and the engine (Debian 12 / glibc 2.36)
               run: |
-                  cargo xtask desktop-shell --skip-ui
-                  cargo build --manifest-path njmule-engine/Cargo.toml --locked --release --bin njmule
-            - name: Smoke test
+                  cargo fetch --manifest-path njmule-desktop/src-tauri/Cargo.toml --locked
+                  cargo fetch --manifest-path njmule-engine/Cargo.toml --locked
+                  rust_sysroot="$(rustc --print sysroot)"
+                  cargo_home="${CARGO_HOME:-$HOME/.cargo}"
+                  mkdir -p "$cargo_home"
+                  docker run --rm -i \
+                      -v "$PWD:$PWD" \
+                      -v "${rust_sysroot}:/rust-toolchain:ro" \
+                      -v "${cargo_home}:${cargo_home}" \
+                      -w "$PWD" \
+                      -e "VERSION=${VERSION}" \
+                      -e "CARGO_HOME=${cargo_home}" \
+                      -e "HOST_UID=$(id -u)" \
+                      -e "HOST_GID=$(id -g)" \
+                      debian:bookworm-slim bash -euo pipefail <<'EOF'
+                  export DEBIAN_FRONTEND=noninteractive
+                  apt-get update -qq
+                  apt-get install -y -qq --no-install-recommends \
+                      build-essential pkg-config \
+                      libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev libxdo-dev
+                  setpriv --reuid="$HOST_UID" --regid="$HOST_GID" --clear-groups \
+                      env HOME=/tmp \
+                          PATH="/rust-toolchain/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
+                          LD_LIBRARY_PATH="/rust-toolchain/lib" \
+                          CARGO_HOME="$CARGO_HOME" \
+                          TAURI_CONFIG="{\"version\":\"${VERSION}\"}" \
+                      bash -euo pipefail -c '
+                          cargo build --manifest-path njmule-desktop/src-tauri/Cargo.toml --offline --locked --release --bin njmule-gui
+                          cargo build --manifest-path njmule-engine/Cargo.toml --offline --locked --release --bin njmule
+                          njmule-engine/target/release/njmule --version
+                          njmule-desktop/src-tauri/target/release/njmule-gui --version
+                      '
+                  EOF
+            - name: Verify maximum glibc version and smoke test
               run: |
+                  for exe in njmule-engine/target/release/njmule njmule-desktop/src-tauri/target/release/njmule-gui; do
+                      max_glibc="$(readelf --version-info "$exe" \
+                          | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' \
+                          | sed 's/^GLIBC_//' \
+                          | sort -Vu \
+                          | tail -n 1 || true)"
+                      echo "${exe}: max GLIBC ${max_glibc}"
+                      if [[ -z "$max_glibc" ]] || ! printf '%s\n2.36\n' "$max_glibc" | sort -VC; then
+                          echo "${exe} requires GLIBC_${max_glibc:-unknown} (> 2.36)" >&2
+                          exit 1
+                      fi
+                  done
                   mkdir -p stage/gui
                   install -m 755 njmule-engine/target/release/njmule njmule-desktop/src-tauri/target/release/njmule-gui stage/gui/
                   stage/gui/njmule --version
@@ -317,7 +358,7 @@ jobs:
             - name: Pack
               run: |
                   name="njmule-${VERSION}-linux-${{ matrix.arch }}"
-                  mkdir -p stage/doc dist headless "archive/${name}/share"
+                  mkdir -p stage/doc dist "archive/${name}/share"
                   cp README.md CHANGELOG.md NOTICE THIRD-PARTY.txt stage/doc/
                   "$RUNNER_TEMP/nfpm" package -f packaging/linux/nfpm.yaml -p deb -t dist/
                   "$RUNNER_TEMP/nfpm" package -f packaging/linux/nfpm.yaml -p rpm -t dist/
@@ -326,16 +367,10 @@ jobs:
                   printf 'kind=tar\n' > "archive/${name}/install.properties"
                   "archive/${name}/njmule" --version
                   tar -C archive -cJf "dist/${name}.tar.xz" "${name}"
-                  # The headless executable alone goes into the Docker image only.
-                  install -m 755 njmule-engine/target/release/njmule headless/njmule
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
                   name: linux-${{ matrix.arch }}
                   path: dist/
-            - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-              with:
-                  name: headless-linux-${{ matrix.arch }}
-                  path: headless/
 
     # Self-hosted Flatpak bundles built offline inside org.gnome.Sdk//51 so their WebKitGTK and
     # glibc match the Flatpak runtime, checked with flatpak-builder-lint and smoke-tested.
@@ -394,30 +429,46 @@ jobs:
                   name: flatpak-${{ matrix.arch }}
                   path: dist/
 
-    # The Synology DSM 7 package for x86_64 models, and the same executable alone for any x64 Linux:
-    # the headless engine built fully static with musl, as DSM's glibc is too old for the Linux
-    # executable, wrapped by packaging/synology/build-spk.sh.
-    synology:
-        name: synology-x86_64
+    # Fully static headless executables linked with musl for x64 and arm64 (runs on any Linux
+    # regardless of glibc/musl, and backs both Docker platforms); on x64 also wrapped as the
+    # Synology DSM 7 package by packaging/synology/build-spk.sh.
+    linux-static:
+        name: linux-static-${{ matrix.arch }}
         needs: prepare
-        runs-on: ubuntu-24.04
         permissions:
             actions: read
             contents: read
+        strategy:
+            matrix:
+                include:
+                    - arch: x64
+                      runner: ubuntu-24.04
+                      target: x86_64-unknown-linux-musl
+                      synology: true
+                      fetch-depth: 0
+                    - arch: arm64
+                      runner: ubuntu-24.04-arm
+                      target: aarch64-unknown-linux-musl
+                      synology: false
+                      fetch-depth: 1
+        runs-on: ${{ matrix.runner }}
         env:
             VERSION: ${{ needs.prepare.outputs.version }}
+            ARCH: ${{ matrix.arch }}
+            TARGET: ${{ matrix.target }}
+            SYNOLOGY: ${{ matrix.synology }}
         steps:
-            # Every commit: DSM wants the build number of a package to grow, and takes their count.
+            # Every commit on x64: DSM wants the build number of a package to grow, and takes their count.
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  fetch-depth: 0
+                  fetch-depth: ${{ matrix.fetch-depth }}
             - name: Install musl tools and the pinned Rust
               working-directory: njmule-engine
               run: |
                   sudo apt-get update -qq
                   sudo apt-get install -y -qq --no-install-recommends musl-tools
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
-                  rustup toolchain install "$channel" --profile minimal --target x86_64-unknown-linux-musl
+                  rustup toolchain install "$channel" --profile minimal --target "${TARGET}"
                   rustup default "$channel"
             - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
               with:
@@ -434,11 +485,12 @@ jobs:
                   cp "$RUNNER_TEMP/notices/THIRD-PARTY.txt" .
             - name: Build the static executable
               run: |
-                  CC_x86_64_unknown_linux_musl=musl-gcc cargo build --manifest-path njmule-engine/Cargo.toml \
-                      --locked --release --target x86_64-unknown-linux-musl --bin njmule
+                  cc_var="CC_${TARGET//-/_}"
+                  env "${cc_var}=musl-gcc" cargo build --manifest-path njmule-engine/Cargo.toml \
+                      --locked --release --target "${TARGET}" --bin njmule
             - name: Smoke test
               run: |
-                  exe=njmule-engine/target/x86_64-unknown-linux-musl/release/njmule
+                  exe="njmule-engine/target/${TARGET}/release/njmule"
                   if ldd "$exe" 2>&1 | grep -q '=>'; then
                       echo "njmule links to libraries of the system" >&2
                       ldd "$exe" >&2
@@ -447,13 +499,16 @@ jobs:
                   "$exe" --version
             - name: Pack
               run: |
-                  exe=njmule-engine/target/x86_64-unknown-linux-musl/release/njmule
-                  mkdir -p build/synology dist
-                  SPK_BUILD="$(git rev-list --count HEAD)" packaging/synology/build-spk.sh \
-                      "$exe" x86_64 build/synology
-                  mv build/synology/*.spk "dist/njmule-${VERSION}-synology-x86_64.spk"
-                  # The same executable alone, for any x64 Linux whatever its libc (old glibc, musl).
-                  name="njmule-${VERSION}-linux-x64-static"
+                  exe="njmule-engine/target/${TARGET}/release/njmule"
+                  mkdir -p dist
+                  if [[ "${SYNOLOGY}" == "true" ]]; then
+                      mkdir -p build/synology
+                      SPK_BUILD="$(git rev-list --count HEAD)" packaging/synology/build-spk.sh \
+                          "$exe" x86_64 build/synology
+                      mv build/synology/*.spk "dist/njmule-${VERSION}-synology-x86_64.spk"
+                  fi
+                  # The same executable alone, for any Linux of this architecture whatever its libc (old glibc, musl).
+                  name="njmule-${VERSION}-linux-${ARCH}-static"
                   mkdir -p "archive/${name}"
                   install -m 755 "$exe" "archive/${name}/njmule"
                   cp LICENSE NOTICE THIRD-PARTY.txt README.md CHANGELOG.md \
@@ -462,21 +517,21 @@ jobs:
                   tar -C archive -cJf "dist/${name}.tar.xz" "${name}"
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: synology-x86_64
+                  name: linux-static-${{ matrix.arch }}
                   path: dist/
-            # The amd64 Docker image takes it too.
+            # Both Docker platforms take the static executables.
             - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
               with:
-                  name: headless-linux-x64-static
-                  path: njmule-engine/target/x86_64-unknown-linux-musl/release/njmule
+                  name: headless-linux-${{ matrix.arch }}-static
+                  path: njmule-engine/target/${{ matrix.target }}/release/njmule
 
-    # The headless engine with its web interface as a Docker image for linux/amd64 (the static
-    # executable of the Synology job) and linux/arm64 (the Linux job's), with no emulation and no
-    # second compilation. The amd64 image is tried first; a tag pushes both to the GitHub Container
+    # The headless engine with its web interface as a Docker image for linux/amd64 and linux/arm64
+    # (both static musl executables from linux-static on scratch), with no emulation and no second
+    # compilation. The amd64 image is tried first; a tag pushes both to the GitHub Container
     # Registry.
     docker:
         name: docker image
-        needs: [prepare, linux, synology]
+        needs: [prepare, linux-static]
         runs-on: ubuntu-24.04
         permissions:
             actions: read
@@ -492,12 +547,12 @@ jobs:
                   GH_TOKEN: ${{ github.token }}
               run: |
                   gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" \
-                      --name headless-linux-x64-static --name headless-linux-arm64 --dir "$RUNNER_TEMP/headless"
+                      --name headless-linux-x64-static --name headless-linux-arm64-static --dir "$RUNNER_TEMP/headless"
                   gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" \
                       --name notices --dir "$RUNNER_TEMP/notices"
                   cp "$RUNNER_TEMP/notices/THIRD-PARTY.txt" .
-                  for pair in x64-static:amd64 arm64:arm64; do
-                      install -D -m 755 "$RUNNER_TEMP/headless/headless-linux-${pair%%:*}/njmule" \
+                  for pair in x64:amd64 arm64:arm64; do
+                      install -D -m 755 "$RUNNER_TEMP/headless/headless-linux-${pair%%:*}-static/njmule" \
                           "$RUNNER_TEMP/binary/${pair##*:}/njmule"
                   done
                   file "$RUNNER_TEMP"/binary/*/njmule
@@ -789,13 +844,15 @@ jobs:
                   gh run download "$env:GITHUB_RUN_ID" --repo "$env:GITHUB_REPOSITORY" --name e2e-update --dir e2e
                   gh run download "$env:GITHUB_RUN_ID" --repo "$env:GITHUB_REPOSITORY" --name notices --dir "$env:RUNNER_TEMP\notices"
                   Copy-Item "$env:RUNNER_TEMP\notices\THIRD-PARTY.txt" .
+                  Expand-Archive -Path "dist\njmule-$env:VERSION-windows-x64.zip" -DestinationPath "$env:RUNNER_TEMP\zip-extract" -Force
+                  New-Item -ItemType Directory -Force window | Out-Null
+                  Copy-Item "$env:RUNNER_TEMP\zip-extract\*\njmule-gui.exe" window\
             - name: Build the test version
               shell: bash
               run: |
                   cat e2e/e2e.pub >> njmule-engine/assets/keys.pub
                   NJMULE_VERSION=0.0.0-e2e.0 cargo build \
                       --manifest-path njmule-engine/Cargo.toml --locked --release --bin njmule
-                  unzip -j -o "dist/njmule-${VERSION}-windows-x64.zip" '*/njmule-gui.exe' -d window
             - name: Update the installed MSI and the unpacked zip
               shell: pwsh
               run: |
@@ -963,7 +1020,7 @@ jobs:
     virustotal:
         name: virustotal scan
         if: github.ref_type == 'tag'
-        needs: [windows-x64, linux, flatpak, macos-arm64, synology]
+        needs: [windows-x64, linux, flatpak, macos-arm64, linux-static]
         runs-on: ubuntu-24.04
         permissions:
             actions: read
@@ -977,7 +1034,8 @@ jobs:
               run: |
                   gh run download "${GITHUB_RUN_ID}" --repo "${GITHUB_REPOSITORY}" --dir packages \
                       --name windows-x64 --name linux-x64 --name linux-arm64 \
-                      --name flatpak-x64 --name flatpak-arm64 --name macos-arm64 --name synology-x86_64
+                      --name flatpak-x64 --name flatpak-arm64 --name macos-arm64 \
+                      --name linux-static-x64 --name linux-static-arm64
                   mkdir -p dist
                   find packages -type f -exec cp {} dist/ \;
             # The public API allows 4 requests a minute; every Rust package is under 32 MiB (one request
@@ -999,7 +1057,7 @@ jobs:
     release:
         name: draft release
         if: github.ref_type == 'tag'
-        needs: [prepare, windows-x64, windows-arm64, linux, flatpak, macos-arm64, docker, synology, virustotal]
+        needs: [prepare, windows-x64, windows-arm64, linux, flatpak, macos-arm64, docker, linux-static, virustotal]
         runs-on: ubuntu-latest
         environment: release
         permissions:
@@ -1018,7 +1076,7 @@ jobs:
                   # The packages only: not the headless executables of the Docker image, nor build records.
                   gh run download "${GITHUB_RUN_ID}" --dir packages --name windows-x64 --name linux-x64 \
                       --name linux-arm64 --name flatpak-x64 --name flatpak-arm64 --name macos-arm64 \
-                      --name synology-x86_64
+                      --name linux-static-x64 --name linux-static-arm64
                   gh run download "${GITHUB_RUN_ID}" --dir "$RUNNER_TEMP/notices" --name notices
                   chmod +x "$RUNNER_TEMP/notices/xtask"
                   mkdir -p dist

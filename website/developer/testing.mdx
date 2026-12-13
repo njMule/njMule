@@ -177,7 +177,7 @@ request, and once a week on everything:
 | `rust engine + SonarQube Cloud` | on Ubuntu: `xtask` checks, then `njmule-engine` `cargo fmt --check`, Clippy (`-D warnings`), `cargo llvm-cov --locked` (≥ 70% lines + LCOV), `cargo-deny`, `cargo-about` (`THIRD-PARTY.txt`), `cargo-cyclonedx` (SBOM), and SonarQube Cloud analysis |
 | `engine (windows-x64)` | builds `ui-compress`, `native-service` and `njmule.exe` in release mode, smoke-tests `--version`/`--license`, and runs the real Windows service install/start/stop/uninstall test |
 | `engine (macos-arm64)` | builds `ui-compress` and `njmule` in release mode, and smoke-tests `--version`/`--license` |
-| `synology package (x86_64)` | builds the static musl `njmule` executable, verifies `ldd` reports no dynamic libraries, smoke-tests it, and builds and verifies the `.spk` package |
+| `linux static (x64, arm64)` | builds the static musl `njmule` executable on x64 and arm64, verifies `ldd` reports no dynamic libraries, smoke-tests it, and on x64 builds and verifies the Synology `.spk` package |
 | `REUSE compliance` | `reuse lint` across the repository |
 | `actionlint` | lints GitHub Actions workflows when they change |
 | `CI result` | the single required branch check: passes when every job passed or was skipped |
