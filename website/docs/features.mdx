@@ -45,9 +45,9 @@ network.
   when one ends, preview of the first and last parts in your video player, renaming, and tidy file
   names. Downloads that receive nothing for a number of days can be deleted by themselves (off by
   default).
-- **Uploads** through a queue scored by waiting time, credits and file priority, with secure
-  identification, so that your credits with other clients stay yours; bans for clients that ask too
-  often.
+- **Uploads** through a queue scored by waiting time, credits and file priority (with waiting
+  times preserved across restarts and brief disconnections), with secure identification, so that
+  your credits with other clients stay yours; bans for clients that ask too often.
 
 More in [Transfers](desktop/transfers.mdx), [Search](desktop/search.mdx) and
 [Servers and Kad](network/servers-and-kad.mdx).
@@ -79,8 +79,9 @@ More in [Network](desktop/network.mdx) and [Servers and Kad](network/servers-and
   shared within seconds; the incoming folder is always shared. Shared files are hashed once and
   remembered.
 - **Safe by default**: njMule asks before sharing a whole drive, your user folder or a system folder,
-  and never shares private folders, its own configuration, backup and temporary files, or the
-  files other programs are still writing.
+  lets you exclude files by name or glob pattern across every shared folder, and never shares
+  private folders, its own configuration, backup and temporary files, or the files other programs
+  are still writing.
 - **Upload priorities** (Very low to Release, or Auto), renaming, comments and ratings, and the
   requests, accepted requests and bytes sent of each file, for this session or all of them.
 - **Who may see your files**: everybody, your friends or nobody (the default).
