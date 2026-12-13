@@ -555,16 +555,16 @@ pub async fn start(
         }
     });
     let binding = shared.routes.binding();
+    let preferences = shared.preferences.borrow().clone();
     // A scan at the start shares the files known from before at once, the others once hashed.
     let mut shared_files = SharedFiles::load(&dirs.config);
     shared_files.set_exclude(ShareExcludeFilter::parse(&applied.share_exclude).unwrap_or_default());
-    let shares = SharesSide::new(ticks_in.clone());
+    let shares = SharesSide::new(ticks_in.clone(), preferences.hashing_disk_load);
     let (links_in, links) = mpsc::unbounded_channel();
     let (peers_in, peers) = mpsc::unbounded_channel();
     let (disk_in, disk) = mpsc::unbounded_channel();
     let (reads_in, reads) = mpsc::unbounded_channel();
     let (kad_in, kad) = mpsc::unbounded_channel();
-    let preferences = shared.preferences.borrow().clone();
     let temp = preferences.temp_dir.clone().unwrap_or_else(|| dirs.temp.clone());
     let categories = categories_codec::load(&dirs.config.join(categories_codec::FILE_NAME)).unwrap_or_else(|e| {
         tracing::warn!("Cannot read the categories: {e}");
@@ -1655,6 +1655,9 @@ impl Network {
         if was.share_exclude != self.applied.share_exclude {
             let patterns = self.applied.share_exclude.clone();
             self.share_exclude_changed(&patterns);
+        }
+        if was.hashing_disk_load != self.applied.hashing_disk_load {
+            self.shares.set_hashing_disk_load(self.applied.hashing_disk_load);
         }
     }
 

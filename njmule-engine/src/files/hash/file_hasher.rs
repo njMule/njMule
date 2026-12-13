@@ -11,6 +11,7 @@ use std::path::Path;
 use md4::{Digest, Md4};
 use sha1::Sha1;
 
+use crate::files::disk_load_limiter::{DiskLoadLimiter, LimitedReader};
 use crate::files::hash::aich_tree::AichTree;
 use crate::files::hash::ed2k::{self, EMBLOCKSIZE, EMPTY_PART_HASH, PARTSIZE};
 use crate::files::hash::ed2k_hash_set::Ed2kHashSet;
@@ -26,6 +27,22 @@ pub fn hash_file(file: &Path) -> io::Result<FileHashes> {
     let mut input = File::open(file)?;
     let size = input.metadata()?.len();
     hash(&mut input, size, |_| ControlFlow::Continue(()))
+}
+
+/// Hashes `file` while throttling blocking reads through `limiter` and aborting promptly when `limiter` is stopped.
+pub fn hash_file_with(file: &Path, limiter: &mut DiskLoadLimiter) -> io::Result<FileHashes> {
+    limiter.set_file(file);
+    if limiter.is_stopped() {
+        return Err(io::Error::new(ErrorKind::Interrupted, "hashing cancelled"));
+    }
+    let input = File::open(file)?;
+    let size = input.metadata()?.len();
+    let mut reader = LimitedReader::new(input, limiter);
+    let result = hash(&mut reader, size, |_| ControlFlow::Continue(()));
+    if result.is_err() && limiter.is_stopped() {
+        return Err(io::Error::new(ErrorKind::Interrupted, "hashing cancelled"));
+    }
+    result
 }
 
 /// Hashes exactly `size` bytes from `input`; `progress` receives the bytes hashed so far after each block, and breaking

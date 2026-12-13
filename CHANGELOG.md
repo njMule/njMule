@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Hashing disk load limiter (`files.hashingDiskLoad`, 10–100%, default 100%) under
+  **Options → Directories → Shared Files**: measures blocking read time per storage volume and
+  inserts proportional pauses (accumulating at least 20 ms, capped at 2 s and interrupted
+  immediately on shutdown) so hashing large libraries on HDDs or NAS volumes does not saturate the
+  disk.
 - Behavioral transfer guards: per-user-hash `FruitlessSessionLedger` pauses (3 min) and then
   quarantines (4 h) peers whose download slots end with less than a block delivered without
   affecting other peers behind the same NAT, and `RepeatChunkGuard` tracks full part deliveries

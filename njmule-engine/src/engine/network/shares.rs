@@ -6,6 +6,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc as std_mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -20,6 +21,7 @@ use crate::api::log_line::Level as LogLevel;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
 use crate::api::upload_priority::UploadPriority;
+use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::share_exclude::ShareExcludeFilter;
 use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, Sharing};
@@ -38,6 +40,10 @@ const HASHING_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 pub(super) struct SharesSide {
     // The files to hash, which the hasher takes one after the other.
     to_hash: std_mpsc::Sender<Found>,
+    // Target hashing disk load percentage (10-100), updated live from preferences.
+    hashing_disk_load: Arc<AtomicU32>,
+    // Signals the background hasher thread to cancel pauses and exit promptly on shutdown.
+    stop_hasher: StopSignal,
     // Whether a scan runs, and whether another was asked for meanwhile.
     scanning: bool,
     again: bool,
@@ -134,23 +140,34 @@ impl FileCounts for Counter {
     }
 }
 
+impl Drop for SharesSide {
+    fn drop(&mut self) {
+        self.stop_hasher.stop();
+    }
+}
+
 impl SharesSide {
     /// Starts the hasher, whose hashes come back as ticks. It runs on a thread of its own, not on one of the runtime's,
     /// so that a large file being hashed holds up neither the scans nor the engine's stop.
-    pub(super) fn new(ticks: mpsc::UnboundedSender<Tick>) -> Self {
+    pub(super) fn new(ticks: mpsc::UnboundedSender<Tick>, hashing_disk_load: u32) -> Self {
         let watch = Watch::start(ticks.clone())
             .map_err(|e| tracing::warn!("Changes in the shared folders show at the next rescan only: {e}"))
             .ok()
             .map(|watch| Arc::new(Mutex::new(watch)));
         let (to_hash, files) = std_mpsc::channel::<Found>();
+        let disk_load = Arc::new(AtomicU32::new(hashing_disk_load));
+        let stop_hasher = StopSignal::new();
+        let worker_load = Arc::clone(&disk_load);
+        let worker_stop = stop_hasher.clone();
         let started = std::thread::Builder::new().name("njmule-hasher".to_owned()).spawn(move || {
+            let mut limiter = DiskLoadLimiter::new(move || worker_load.load(Ordering::Relaxed), worker_stop.clone());
             // Ends once the network is gone.
             for found in files {
-                if ticks.send(Tick::Hashing(found.clone())).is_err() {
+                if worker_stop.is_stopped() || ticks.send(Tick::Hashing(found.clone())).is_err() {
                     return;
                 }
-                let (hashes, after) = shared_files::hash_checked(&found);
-                if ticks.send(Tick::Hashed(found, hashes, after)).is_err() {
+                let (hashes, after) = shared_files::hash_checked_with(&found, &mut limiter, &worker_stop);
+                if worker_stop.is_stopped() || ticks.send(Tick::Hashed(found, hashes, after)).is_err() {
                     return;
                 }
             }
@@ -160,6 +177,8 @@ impl SharesSide {
         }
         Self {
             to_hash,
+            hashing_disk_load: disk_load,
+            stop_hasher,
             scanning: false,
             again: false,
             next_scan: Instant::now(),
@@ -177,6 +196,11 @@ impl SharesSide {
             batch_hashed: 0,
             batch_failed: 0,
         }
+    }
+
+    /// Updates the hashing disk load limit live without restarting the hasher thread.
+    pub(super) fn set_hashing_disk_load(&self, percent: u32) {
+        self.hashing_disk_load.store(percent, Ordering::Relaxed);
     }
 
     /// Lets the upload queue read the priorities of the files and count their requests, slots and bytes.
