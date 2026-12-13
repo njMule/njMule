@@ -251,6 +251,13 @@ impl RoutingTable {
         }
     }
 
+    /// Restores contacts whose unanswered checks started at or after `since`, leaving them due for a fresh check.
+    pub fn void_checks_since(&mut self, since: Instant, now: Instant) {
+        for contact in self.contacts.values_mut() {
+            contact.void_checks_since(since, now);
+        }
+    }
+
     pub fn remove(&mut self, id: &UInt128) -> Option<KadContact> {
         let bin = &mut leaf_mut(&mut self.root, *id ^ self.own).bin;
         let at = bin.iter().position(|kept| kept == id)?;

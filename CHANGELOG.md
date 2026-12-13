@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Kad local outage detection (`NetworkWatch`): distinguishes a local uplink drop or system sleep
+  from contacts disappearing, keeping routing-table contacts alive and undoing unanswered checks
+  started during the silence until network traffic returns.
 - Static headless Linux archive for arm64 (`njmule-<version>-linux-arm64-static.tar.xz`), linked
   with musl so it needs no system C library.
 

@@ -27,6 +27,7 @@ use crate::kad::kad_notes::{self, Note};
 use crate::kad::kad_publisher;
 use crate::kad::keywords;
 use crate::kad::lookup::{self, AddressTest, Kind, Lookup, Requested, Requests};
+use crate::kad::network_watch::{self, NetworkWatch, WatchEvent};
 use crate::kad::packet_tracking::PacketTracking;
 use crate::kad::proven_ids::ProvenIds;
 use crate::kad::response_times::ResponseTimes;
@@ -444,6 +445,7 @@ pub struct KadNode {
     identity: KadIdentity,
     table: RoutingTable,
     tracking: PacketTracking,
+    network_watch: NetworkWatch,
     proven_ids: ProvenIds,
     response_times: ResponseTimes,
     index: KadIndex,
@@ -513,10 +515,12 @@ impl KadNode {
     ) -> Self {
         let now = clock();
         let trusted = Arc::clone(&settings.trusted);
+        let watch_trusted = Arc::clone(&settings.trusted);
         Self {
             table: RoutingTable::new(identity.id(), move |ip| trusted(ip)),
             identity,
             tracking: PacketTracking::new(),
+            network_watch: NetworkWatch::new(watch_trusted, now),
             proven_ids: ProvenIds::new(),
             response_times: ResponseTimes::new(),
             index: KadIndex::new(),
@@ -629,6 +633,17 @@ impl KadNode {
         let now = (self.clock)();
         self.last_packet.is_some_and(|last| now.saturating_duration_since(last) < CONNECTED_FOR)
             && self.table.size() > 0
+    }
+
+    /// Whether the local network currently appears down based on silence and unanswered requests.
+    pub fn is_network_offline(&self) -> bool {
+        self.network_watch.is_offline()
+    }
+
+    /// Starts a fresh silence window (for example after wake from sleep or an interface change).
+    pub fn reset_network_watch(&mut self) {
+        let now = (self.clock)();
+        self.network_watch.reset(now);
     }
 
     /// Checks again whether other nodes can reach our TCP port, the next contacts heard from being asked at once, and
@@ -864,7 +879,7 @@ impl KadNode {
         self.asked_from_list.insert(contact.ip);
         let key = (contact.version >= OBFUSCATION_VERSION).then_some(contact.id);
         self.send(contact.ip, contact.udp_port, &kad_messages::bootstrap_request(), key, 0);
-        self.tracking.sent(contact.ip, kad::BOOTSTRAP_REQ, now);
+        track_request(&mut self.tracking, &mut self.network_watch, contact.ip, kad::BOOTSTRAP_REQ, now);
     }
 
     /// Looks for contacts at once rather than at the next rounds: when asked to connect, or after new ones came.
@@ -991,7 +1006,7 @@ impl KadNode {
     pub fn bootstrap(&mut self, ip: u32, port: u16) {
         self.send(ip, port, &kad_messages::bootstrap_request(), None, 0);
         let now = (self.clock)();
-        self.tracking.sent(ip, kad::BOOTSTRAP_REQ, now);
+        track_request(&mut self.tracking, &mut self.network_watch, ip, kad::BOOTSTRAP_REQ, now);
     }
 
     /// A client met over eD2K whose hello names a Kad 2 node at `ip:kad_port`: while we are not connected, it is asked
@@ -1221,13 +1236,25 @@ impl KadNode {
         let targets: Vec<UInt128> = self.lookups.keys().copied().collect();
         for target in targets {
             let reach = self.reach();
-            let Self { lookups, transport, tracking, table, identity, settings, response_times, public_ip, .. } = self;
+            let Self {
+                lookups,
+                transport,
+                tracking,
+                network_watch,
+                table,
+                identity,
+                settings,
+                response_times,
+                public_ip,
+                ..
+            } = self;
             let Some(Running { lookup, data, .. }) = lookups.get_mut(&target) else {
                 continue;
             };
             let mut sender = LookupSender {
                 transport: &mut **transport,
                 tracking,
+                network_watch,
                 table,
                 identity,
                 settings,
@@ -1240,6 +1267,16 @@ impl KadNode {
             if lookup.is_stopped() {
                 self.lookup_ended(target);
             }
+        }
+        if self.network_watch.update(now) == WatchEvent::WentOffline {
+            let since = self.network_watch.silence_since();
+            tracing::info!(
+                "Kad: no answer for {} s from {}+ networks — local network appears down, keeping contacts until it \
+                 returns",
+                now.saturating_duration_since(since).as_secs(),
+                network_watch::OFFLINE_SITES
+            );
+            self.table.void_checks_since(since, now);
         }
         if now >= self.next_small_timer {
             self.next_small_timer = later(now, SMALL_TIMER);
@@ -1459,6 +1496,10 @@ impl KadNode {
             return;
         }
         self.last_packet = Some(now);
+        if self.network_watch.packet_received(ip, now) == WatchEvent::BackOnline {
+            tracing::info!("Kad: network is back online");
+            self.next_small_timer = now;
+        }
         let peer =
             Peer { ip, port, valid_key: receiver_key != 0 && receiver_key == self.identity.verify_key(ip), sender_key };
         let handled = match opcode {
@@ -1596,7 +1637,7 @@ impl KadNode {
         }
         if version >= KEYS_VERSION {
             self.answer(peer, &kad_messages::ping());
-            self.tracking.sent(peer.ip, kad::PING, now);
+            track_request(&mut self.tracking, &mut self.network_watch, peer.ip, kad::PING, now);
             self.tracking.challenged(peer.ip, kad::PING, UInt128::ZERO, id, now);
             return;
         }
@@ -1604,7 +1645,7 @@ impl KadNode {
         // Such nodes cannot open obfuscated packets.
         if let Ok(request) = (kad_messages::Request { count: CHALLENGE_CONTACTS, target, receiver: id }).encode() {
             self.transport.send(peer.ip, peer.port, &request, None, 0, 0);
-            self.tracking.sent(peer.ip, kad::REQ, now);
+            track_request(&mut self.tracking, &mut self.network_watch, peer.ip, kad::REQ, now);
             self.tracking.challenged(peer.ip, kad::REQ, target, id, now);
         }
     }
@@ -1703,11 +1744,23 @@ impl KadNode {
             }
         }
         let reach = self.reach();
-        let Self { lookups, transport, tracking, table, identity, settings, response_times, public_ip, .. } = self;
+        let Self {
+            lookups,
+            transport,
+            tracking,
+            network_watch,
+            table,
+            identity,
+            settings,
+            response_times,
+            public_ip,
+            ..
+        } = self;
         if let Some(Running { lookup, data, .. }) = lookups.get_mut(&answer.target) {
             let mut sender = LookupSender {
                 transport: &mut **transport,
                 tracking,
+                network_watch,
                 table,
                 identity,
                 settings,
@@ -1999,19 +2052,22 @@ impl KadNode {
             Some(contact) => self.request(&contact, &request, kad::FIREWALLED2_REQ, now),
             None => {
                 self.send(peer.ip, peer.port, &request, None, peer.sender_key);
-                self.tracking.sent(peer.ip, kad::FIREWALLED2_REQ, now);
+                track_request(&mut self.tracking, &mut self.network_watch, peer.ip, kad::FIREWALLED2_REQ, now);
             }
         }
     }
 
-    // Each minute a bin checks its oldest contact; contacts that keep failing are dropped.
+    // Each minute a bin checks its oldest contact; contacts that keep failing are dropped unless the local network
+    // appears down.
     fn check_contacts(&mut self, now: Instant) {
+        let offline = self.network_watch.is_offline();
         let bins: Vec<Vec<UInt128>> = self.table.leaves().iter().map(|zone| zone.contacts().to_vec()).collect();
         for bin in bins {
             for id in &bin {
-                let dead = self.table.get(id).is_some_and(|contact| {
-                    contact.contact_type() == kad_contact::DEAD && contact.is_expired(now) && !contact.in_use()
-                });
+                let dead = !offline
+                    && self.table.get(id).is_some_and(|contact| {
+                        contact.contact_type() == kad_contact::DEAD && contact.is_expired(now) && !contact.in_use()
+                    });
                 if dead {
                     self.table.remove(id);
                 } else if let Some(contact) = self.table.get_mut(id) {
@@ -2029,9 +2085,11 @@ impl KadNode {
                 continue;
             }
             let version = contact.version();
-            if let Some(contact) = self.table.get_mut(&oldest) {
+            if !offline && let Some(contact) = self.table.get_mut(&oldest) {
                 contact.checking(now);
             }
+            // Rotate the probed contact so repeated offline probes cycle through the bin rather than hitting one peer.
+            self.table.to_back(&oldest);
             if let (Ok(hello), Some(contact)) =
                 (self.hello(version, false).encode(false), self.table.get(&oldest).cloned())
             {
@@ -2071,11 +2129,12 @@ impl KadNode {
         let lookup = Lookup::new(target, kind, Arc::clone(&self.settings.trusted), now);
         self.lookups.insert(target, Running { lookup, data, serial });
         let reach = self.reach();
-        let Self { lookups, transport, tracking, table, identity, settings, public_ip, .. } = self;
+        let Self { lookups, transport, tracking, network_watch, table, identity, settings, public_ip, .. } = self;
         if let Some(Running { lookup, data, .. }) = lookups.get_mut(&target) {
             let mut sender = LookupSender {
                 transport: &mut **transport,
                 tracking,
+                network_watch,
                 table,
                 identity,
                 settings,
@@ -2129,6 +2188,7 @@ impl KadNode {
         request_known(
             &mut *self.transport,
             &mut self.tracking,
+            &mut self.network_watch,
             &self.identity,
             self.public_ip,
             contact,
@@ -2248,6 +2308,7 @@ impl kad_notes::Finder for KadNode {
 struct LookupSender<'a> {
     transport: &'a mut dyn Transport,
     tracking: &'a mut PacketTracking,
+    network_watch: &'a mut NetworkWatch,
     table: &'a RoutingTable,
     identity: &'a KadIdentity,
     settings: &'a Settings,
@@ -2263,6 +2324,7 @@ impl LookupSender<'_> {
             request_known(
                 &mut *self.transport,
                 self.tracking,
+                self.network_watch,
                 self.identity,
                 self.public_ip,
                 known,
@@ -2275,7 +2337,7 @@ impl LookupSender<'_> {
         let key = (contact.version >= OBFUSCATION_VERSION).then_some(contact.id);
         let sender_key = self.identity.verify_key(contact.ip);
         self.transport.send(contact.ip, contact.udp_port, request, key, 0, sender_key);
-        self.tracking.sent(contact.ip, kind, self.now);
+        track_request(self.tracking, self.network_watch, contact.ip, kind, self.now);
     }
 }
 
@@ -2354,6 +2416,7 @@ impl Requests for LookupSender<'_> {
 fn request_known(
     transport: &mut dyn Transport,
     tracking: &mut PacketTracking,
+    network_watch: &mut NetworkWatch,
     identity: &KadIdentity,
     public_ip: u32,
     contact: &KadContact,
@@ -2365,7 +2428,15 @@ fn request_known(
     let stored = contact.udp_key();
     let receiver_key = if stored.ip == public_ip { stored.key } else { 0 };
     transport.send(contact.ip(), contact.udp_port(), request, key, receiver_key, identity.verify_key(contact.ip()));
-    tracking.sent(contact.ip(), kind, now);
+    track_request(tracking, network_watch, contact.ip(), kind, now);
+}
+
+fn track_request(tracking: &mut PacketTracking, network_watch: &mut NetworkWatch, ip: u32, kind: u8, now: Instant) {
+    tracking.sent(ip, kind, now);
+    // Buddy requests normally receive no reply, and hello replies only ask for an ACK on unverified peers.
+    if !matches!(kind, kad::FINDBUDDY_REQ | kad::HELLO_RES) {
+        network_watch.request_sent(ip, now);
+    }
 }
 
 // What a search answer brings: the usable results, as an event, and how many there were.
