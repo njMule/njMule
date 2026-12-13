@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Save Upload Queue Waiting Time (`upload.saveWaitTime`, enabled by default under Options ->
+  Connection -> Limits): preserves queued peers' accumulated waiting times across restarts and
+  brief disconnections (12-hour TTL, 24-hour cap, no offline accumulation) in a dedicated
+  `upload_wait_times.dat` file so `clients.met` stays standard-compatible; SecureIdent-verified
+  peers keep their wait across IP changes while unsecured peers are bound to their IP (#381).
 - Kad lookup action packets (`PUBLISH_*_REQ`, `SEARCH_*_REQ`, `FINDBUDDY_REQ`) now echo the UDP
   verify key carried by `KADEMLIA2_RES` on lookup-owned contacts without mutating routing-table
   entries, and inbound `FIREWALLED2_REQ` requests without a valid receiver key are rejected

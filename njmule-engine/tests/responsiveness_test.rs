@@ -310,6 +310,7 @@ impl DeferredCredits {
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size: 100,
+            save_wait_time: true,
             obfuscation: false,
             friend_slot: None,
         };
@@ -368,6 +369,7 @@ impl DeferredCredits {
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size: 100,
+            save_wait_time: true,
             obfuscation: false,
             friend_slot: None,
         };

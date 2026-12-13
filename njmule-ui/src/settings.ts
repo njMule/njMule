@@ -344,6 +344,7 @@ export const PAGES: Page[] = [
                     number('net.newConnectionsPer5s', 'IDS_MAXCON5SECLABEL', 1, 1000),
                     number('download.maxSourcesPerFile', 'IDS_PW_MAXSOURCES', 1, 10000),
                     number('upload.queueSize', 'IDS_QUEUESIZE', 100, 100000),
+                    toggle('upload.saveWaitTime', 'nj.settings.saveWaitTime', { hint: 'nj.settings.saveWaitTimeHint' }),
                 ],
             },
         ],
