@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Endgame source trimming (`endgame_trim`): once a download enters its final stretch (at most
+  3 blocks left, 99.9% complete, or under 30 s remaining), incomplete sources, sources at least
+  5x slower than the fastest complete source (after a 10 s settling grace period), and excess
+  sources beyond the remaining blocks are released cleanly so the fastest complete sources finish
+  without tail stalls.
 - Save Upload Queue Waiting Time (`upload.saveWaitTime`, enabled by default under Options ->
   Connection -> Limits): preserves queued peers' accumulated waiting times across restarts and
   brief disconnections (12-hour TTL, 24-hour cap, no offline accumulation) in a dedicated

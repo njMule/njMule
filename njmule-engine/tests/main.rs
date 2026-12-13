@@ -98,6 +98,7 @@ mod emule_import_dry_run_test;
 mod emule_importer_test;
 mod emule_notifier_import_test;
 mod emule_profile_test;
+mod endgame_trim_test;
 mod engine_api_test;
 mod engine_import_manifest_test;
 mod engine_import_test;

@@ -25,6 +25,7 @@ use crate::config::next_download::NextDownload;
 use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::download::download_queue::{self, DownloadQueue, QueueEvent};
 use crate::download::download_session::{Budget, Context, DownloadSession, Note, Outcome, State};
+use crate::download::endgame_trim;
 use crate::download::known_sources::{self, Candidate, Standing};
 use crate::files::comment_filter::CommentFilter;
 use crate::files::hash::aich_recovery;
@@ -311,6 +312,8 @@ struct Source {
     sources_asked: Option<Instant>,
     // Whether its queue was full, as it last answered over UDP.
     queue_full: bool,
+    // Recent payload delivery rate of the current session, reset when the session ends.
+    rate: Option<RateMeter>,
 }
 
 struct Entry {
@@ -334,6 +337,8 @@ struct Entry {
     // When Kad is asked for its sources next, and how many times it was.
     next_kad_search: Instant,
     kad_steps: u32,
+    // Next time slow/incomplete downloading sources are trimmed in the endgame stretch.
+    next_endgame_trim: Instant,
 }
 
 impl Entry {
@@ -354,6 +359,7 @@ impl Entry {
             sources_answered: None,
             next_kad_search: now,
             kad_steps: 0,
+            next_endgame_trim: now,
         }
     }
 
@@ -1229,6 +1235,17 @@ impl DownloadManager {
                 if let Some(kad) = kad.as_deref_mut() {
                     self.search_kad(&hash, size, kad, now, settings);
                 }
+                let trim_due = self.entries.get_mut(&hash).is_some_and(|entry| {
+                    if now >= entry.next_endgame_trim {
+                        entry.next_endgame_trim = instants::later(now, endgame_trim::INTERVAL);
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if trim_due {
+                    self.trim_endgame(&hash, now, ours);
+                }
             }
             let changed = self.entries.get_mut(&hash).is_some_and(|entry| std::mem::take(&mut entry.changed));
             if changed {
@@ -1807,6 +1824,12 @@ impl DownloadManager {
                     entry.received = entry.received.saturating_add(bytes);
                     if let Some(source) = entry.sources.get_mut(&address) {
                         source.received = source.received.saturating_add(bytes);
+                        if source.rate.is_none() {
+                            source.rate = RateMeter::new(RATE_WINDOW);
+                        }
+                        if let Some(meter) = &mut source.rate {
+                            meter.add(bytes, now);
+                        }
                     }
                 }
                 if let Some(session) = self.clients.get(&address).and_then(|client| client.session.as_ref())
@@ -2237,11 +2260,12 @@ impl DownloadManager {
         if let Some(parts) = parts {
             self.set_parts(&hash, &address, Some(parts));
         }
-        if let (Some(rank), Some(source)) =
-            (rank, self.entries.get_mut(&hash).and_then(|e| e.sources.get_mut(&address)))
-        {
-            source.rank = rank;
-            source.queue_full = false;
+        if let Some(source) = self.entries.get_mut(&hash).and_then(|e| e.sources.get_mut(&address)) {
+            source.rate = None;
+            if let Some(rank) = rank {
+                source.rank = rank;
+                source.queue_full = false;
+            }
         }
         if outcome == Outcome::Gone {
             self.detach(&hash, &address, ours);
@@ -2631,6 +2655,57 @@ impl DownloadManager {
             client.current = *hash;
         }
         true
+    }
+
+    // Releases slow or incomplete downloading sources once a download enters its endgame stretch, so the fastest
+    // complete sources finish the remaining blocks without tail stalls.
+    fn trim_endgame(&mut self, hash: &[u8; 16], now: Instant, ours: &Hello) {
+        let Some((left, size, needed_parts)) = self.queue.get(hash).map(|d| {
+            let needed: Vec<usize> = (0..d.file.part_count()).filter(|&p| !d.file.is_part_complete(p)).collect();
+            (d.file.missing_bytes(), d.file.size(), needed)
+        }) else {
+            return;
+        };
+        if needed_parts.is_empty() {
+            return;
+        }
+        let file_rate = self.entries.get(hash).map_or(0, Entry::rate);
+        if !endgame_trim::reached(left, size, file_rate, ed2k::EMBLOCKSIZE) {
+            return;
+        }
+        let blocks_left =
+            left.saturating_add(ed2k::EMBLOCKSIZE.saturating_sub(1)).checked_div(ed2k::EMBLOCKSIZE).unwrap_or(1).max(1);
+        let meter_now = self.meter_clock();
+        let mut candidates = Vec::new();
+        if let Some(entry) = self.entries.get_mut(hash) {
+            for (&address, source) in &mut entry.sources {
+                let Some(session) = self
+                    .clients
+                    .get(&address)
+                    .filter(|c| c.current == *hash)
+                    .and_then(|c| c.session.as_ref())
+                    .filter(|s| s.state() == State::Downloading)
+                else {
+                    continue;
+                };
+                let settled = session
+                    .downloading_since()
+                    .is_some_and(|since| now.saturating_duration_since(since) >= endgame_trim::GRACE);
+                if !settled {
+                    continue;
+                }
+                let has_all = session
+                    .source_parts()
+                    .is_some_and(|parts| needed_parts.iter().all(|&part| part_file::has(parts, part)));
+                let rate = source.rate.as_mut().map_or(0, |meter| meter.rate(meter_now));
+                candidates.push(endgame_trim::Candidate { id: address, rate, has_all, droppable: true });
+            }
+        }
+        let drop = endgame_trim::to_drop(candidates, blocks_left);
+        for address in drop {
+            tracing::debug!("Endgame trim: releasing slow or incomplete source {address}");
+            self.with_session(&address, ours, |session, ctx| session.close("endgame trim", ctx));
+        }
     }
 
     // Ends the sessions of the download; the clients stay its sources.
