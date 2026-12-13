@@ -9,3 +9,4 @@ pub mod request_tracker;
 pub mod upload_manager;
 pub mod upload_session;
 pub mod uploadable;
+pub mod wait_times;

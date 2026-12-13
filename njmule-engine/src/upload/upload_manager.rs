@@ -29,10 +29,11 @@ use crate::protocol::ed2k::source_exchange as exchange;
 use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
-use crate::upload::credits::{Credits, CreditsSnapshot};
+use crate::upload::credits::{self, Credits, CreditsSnapshot};
 use crate::upload::request_tracker::{Key, RequestTracker};
 use crate::upload::upload_session::{Block, RecoveryAsked, Request, UploadSession, Visible};
 use crate::upload::uploadable::Uploadable;
+use crate::upload::wait_times::{self, WaitTimes, WaitTimesSnapshot};
 use crate::util::ipv6;
 use crate::util::rate_meter::RateMeter;
 
@@ -85,14 +86,16 @@ const HEADER: u64 = 6;
 const MIN_COMPRESSIBLE: u64 = 32;
 
 /// What the uploads need from the preferences: the upload limit, 0 for none, optional maximum simultaneous slots and
-/// per-slot speed cap (0 for automatic), how many clients may wait, whether the clients we call are reached obfuscated
-/// when they take it, and the friend served before anyone else.
+/// per-slot speed cap (0 for automatic), how many clients may wait, whether queue waiting times are saved across
+/// restarts and brief disconnections, whether the clients we call are reached obfuscated when they take it, and the
+/// friend served before anyone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub max_upload_kibps: u32,
     pub max_slots: usize,
     pub slot_speed_kibps: u32,
     pub queue_size: usize,
+    pub save_wait_time: bool,
     pub obfuscation: bool,
     pub friend_slot: Option<[u8; 16]>,
 }
@@ -190,12 +193,26 @@ struct Client {
     // The connection it waits on.
     link: Option<LinkId>,
     wait_start: Instant,
+    // Waiting time carried over from an earlier session or queue turn before a brief absence.
+    carried_wait: Duration,
+    // Whether we already checked for a saved waiting time for this queue entry.
+    wait_restored: bool,
     // When it was last heard of, to forget it when it stops asking.
     last_ask: Instant,
     // Whether credits applied when it was last connected.
     trusted: bool,
     // What it told of itself when it first asked.
     hello: Hello,
+}
+
+impl Client {
+    fn waited(&self, now: Instant) -> Duration {
+        self.carried_wait.saturating_add(now.saturating_duration_since(self.wait_start))
+    }
+
+    fn waited_until_last_ask(&self) -> Duration {
+        self.carried_wait.saturating_add(self.last_ask.saturating_duration_since(self.wait_start))
+    }
 }
 
 // A packet to send and the file bytes it completes.
@@ -239,10 +256,12 @@ pub struct UploadManager {
     turn: usize,
     reads: UnboundedSender<BlockRead>,
     credits: Credits,
+    wait_times: WaitTimes,
     priorities: Priorities,
     next_credits_save: Option<Instant>,
     defer_credits_save: bool,
     pending_credits_save: Option<CreditsSnapshot>,
+    pending_wait_times_save: Option<WaitTimesSnapshot>,
     // The start of the meters' clock.
     epoch: Instant,
     // Payload sent in this session, and its rate.
@@ -277,10 +296,12 @@ impl UploadManager {
             turn: 0,
             reads,
             credits,
+            wait_times: WaitTimes::in_memory(credits::system_clock()),
             priorities: Box::new(|_| UploadPriority::Auto),
             next_credits_save: None,
             defer_credits_save: false,
             pending_credits_save: None,
+            pending_wait_times_save: None,
             epoch: Instant::now(),
             sending: RateMeter::new(RATE_SECONDS),
             bans: HashMap::new(),
@@ -297,7 +318,11 @@ impl UploadManager {
     /// Updates the manager's settings immediately so commands like setting the friend slot take effect before the next
     /// tick.
     pub fn set_settings(&mut self, settings: Settings) {
+        let disabled_wait_times = self.settings.save_wait_time && !settings.save_wait_time;
         self.settings = settings;
+        if disabled_wait_times {
+            self.disable_wait_times();
+        }
         if settings.max_upload_kibps == 0 {
             self.budget = None;
         } else if self.budget.is_none() {
@@ -309,6 +334,14 @@ impl UploadManager {
             } else if slot.budget.is_none() {
                 slot.budget = Some(0);
             }
+        }
+    }
+
+    /// Installs the persistent store for saved upload queue waiting times.
+    pub fn set_wait_times(&mut self, wait_times: WaitTimes) {
+        self.wait_times = wait_times;
+        if !self.settings.save_wait_time {
+            self.disable_wait_times();
         }
     }
 
@@ -411,6 +444,44 @@ impl UploadManager {
         self.credits.mark_dirty();
     }
 
+    /// Takes a pending `upload_wait_times.dat` snapshot when deferred saving is enabled.
+    pub fn take_wait_times_save(&mut self) -> Option<WaitTimesSnapshot> {
+        self.pending_wait_times_save.take()
+    }
+
+    /// Marks saved wait times dirty again when a deferred background write failed.
+    pub fn restore_wait_times_dirty(&mut self) {
+        self.wait_times.mark_dirty();
+    }
+
+    /// Called once a connection finishes secure identification successfully: marks its session trusted and restores any
+    /// saved queue waiting time that was held back while verification was pending.
+    pub fn identified(&mut self, link: LinkId) {
+        if let Some(session) = self.sessions.get_mut(&link) {
+            session.set_trusted(true);
+        }
+        for slot in &mut self.slots {
+            if slot.link == link {
+                slot.client.trusted = true;
+            }
+        }
+        let target = self
+            .waiting
+            .values()
+            .find(|client| client.link == Some(link))
+            .map(|client| (client.user_hash, client.ip, client.wait_restored));
+        if let Some((user_hash, ip, wait_restored)) = target {
+            let restored = if !wait_restored { self.restore_wait(&user_hash, ip, true) } else { None };
+            if let Some(client) = self.waiting.get_mut(&user_hash) {
+                client.trusted = true;
+                client.wait_restored = true;
+                if let Some(saved) = restored {
+                    client.carried_wait = client.carried_wait.saturating_add(saved).min(wait_times::MAX_WAITED);
+                }
+            }
+        }
+    }
+
     /// Clients waiting for a slot.
     pub fn waiting_count(&self) -> usize {
         self.waiting.len()
@@ -457,6 +528,11 @@ impl UploadManager {
         tracing::debug!("Banning {ip}: {reason}");
         let banned = ipv6::network(ip);
         self.bans.insert(banned, now.checked_add(BAN_TIME).unwrap_or(now));
+        for slot in &self.slots {
+            if ipv6::network(slot.client.ip) == banned {
+                self.wait_times.remove(&slot.client.user_hash);
+            }
+        }
         let gone: Vec<[u8; 16]> = self
             .waiting
             .values()
@@ -464,6 +540,7 @@ impl UploadManager {
             .map(|client| client.user_hash)
             .collect();
         for user_hash in gone {
+            self.wait_times.remove(&user_hash);
             if let Some(link) = self.waiting.shift_remove(&user_hash).and_then(|client| client.link)
                 && !self.slots.iter().any(|slot| slot.link == link)
                 && let Some(session) = self.sessions.get(&link)
@@ -471,14 +548,20 @@ impl UploadManager {
                 session.link().close();
             }
         }
+        self.wait_times.remove_ip(banned);
     }
 
     /// Ends the uploads to and drops the waiting clients at the addresses `refused` takes; answers how many.
     pub fn drop_clients(&mut self, refused: &dyn Fn(IpAddr) -> bool) -> usize {
         let mut dropped = 0usize;
-        let gone: Vec<LinkId> =
-            self.slots.iter().filter(|slot| refused(slot.client.ip)).map(|slot| slot.link).collect();
-        for link in gone {
+        let gone: Vec<(LinkId, [u8; 16])> = self
+            .slots
+            .iter()
+            .filter(|slot| refused(slot.client.ip))
+            .map(|slot| (slot.link, slot.client.user_hash))
+            .collect();
+        for (link, user_hash) in gone {
+            self.wait_times.remove(&user_hash);
             self.slots.retain(|slot| slot.link != link);
             if let Some(session) = self.sessions.get(&link) {
                 session.link().close();
@@ -488,6 +571,7 @@ impl UploadManager {
         let waiting: Vec<[u8; 16]> =
             self.waiting.values().filter(|client| refused(client.ip)).map(|client| client.user_hash).collect();
         for user_hash in waiting {
+            self.wait_times.remove(&user_hash);
             if let Some(link) = self.waiting.shift_remove(&user_hash).and_then(|client| client.link)
                 && let Some(session) = self.sessions.get(&link)
             {
@@ -562,11 +646,20 @@ impl UploadManager {
         }
     }
 
-    /// A client we called could not be reached, or left before its hello: it leaves the queue.
+    /// A client we called could not be reached, or left before its hello: it leaves the queue, keeping its waiting
+    /// time up to its last ask when wait-time saving is enabled.
     pub fn call_failed(&mut self, user_hash: [u8; 16], reason: &str) {
+        self.call_failed_at(user_hash, reason, Instant::now());
+    }
+
+    pub fn call_failed_at(&mut self, user_hash: [u8; 16], reason: &str, now: Instant) {
         if self.waiting.get(&user_hash).is_some_and(|client| client.connecting) {
             tracing::debug!("Cannot reach a client for its slot: {reason}");
-            self.waiting.shift_remove(&user_hash);
+            if let Some(client) = self.waiting.shift_remove(&user_hash)
+                && !self.is_banned(client.ip, now)
+            {
+                self.remember_client(&client, true, now);
+            }
         }
     }
 
@@ -669,28 +762,56 @@ impl UploadManager {
         }
     }
 
-    /// Ends the uploads, saving the credits.
+    /// Ends the uploads, saving the credits and any queued waiting times.
     pub fn close(&mut self) {
+        self.close_at(Instant::now());
+    }
+
+    pub fn close_at(&mut self, now: Instant) {
         for slot in self.slots.drain(..) {
             if let Some(session) = self.sessions.get(&slot.link) {
                 session.link().close();
             }
         }
-        self.waiting.clear();
+        let waiting: Vec<Client> = self.waiting.drain(..).map(|(_, client)| client).collect();
+        if self.settings.save_wait_time {
+            for client in &waiting {
+                if !self.is_banned(client.ip, now) {
+                    self.remember_client(client, false, now);
+                }
+            }
+        }
+        self.wait_times.save_with(&[], self.settings.queue_size, false);
         self.credits.save();
     }
 
     /// One step of the queue: the budget renewed, slots fed, ended and filled.
     pub fn tick(&mut self, settings: Settings, find: Find<'_>, now: Instant) {
+        let disabled_wait_times = self.settings.save_wait_time && !settings.save_wait_time;
         self.settings = settings;
+        if disabled_wait_times {
+            self.disable_wait_times();
+        }
         self.budget = refill_budget(self.budget, settings.max_upload_kibps);
         for slot in &mut self.slots {
             slot.budget = refill_budget(slot.budget, settings.slot_speed_kibps);
         }
         self.bans.retain(|_, until| now < *until);
-        self.waiting.retain(|_, client| {
-            now.saturating_duration_since(client.last_ask) <= PURGE_AFTER && find(&client.file).is_some()
-        });
+        let expired: Vec<[u8; 16]> = self
+            .waiting
+            .values()
+            .filter(|client| {
+                now.saturating_duration_since(client.last_ask) > PURGE_AFTER || find(&client.file).is_none()
+            })
+            .map(|client| client.user_hash)
+            .collect();
+        for user_hash in expired {
+            if let Some(client) = self.waiting.shift_remove(&user_hash)
+                && !self.is_banned(client.ip, now)
+            {
+                self.remember_client(&client, true, now);
+            }
+        }
         let waiting = !self.waiting.is_empty();
         let friend = self.settings.friend_slot;
         let mut requeued = Vec::new();
@@ -753,6 +874,7 @@ impl UploadManager {
             } else {
                 self.credits.save();
             }
+            self.save_wait_times_periodic(now);
         }
     }
 
@@ -823,17 +945,27 @@ impl UploadManager {
             }
             return;
         }
-        if let Some(client) = self.waiting.get_mut(&user_hash) {
-            client.last_ask = now;
-            client.link = Some(link);
-            client.file = file;
-            client.trusted = trusted;
-            if client.next_connect && self.can_open_slot(true) {
-                if let Some(client) = self.waiting.shift_remove(&user_hash) {
-                    self.open(client, link, now);
+        if let Some(client) = self.waiting.get(&user_hash) {
+            let needs_restore = trusted && !client.wait_restored;
+            let restored = if needs_restore { self.restore_wait(&user_hash, ip, true) } else { None };
+            if let Some(client) = self.waiting.get_mut(&user_hash) {
+                client.last_ask = now;
+                client.link = Some(link);
+                client.file = file;
+                client.trusted = trusted;
+                if needs_restore {
+                    client.wait_restored = true;
+                    if let Some(saved) = restored {
+                        client.carried_wait = client.carried_wait.saturating_add(saved).min(wait_times::MAX_WAITED);
+                    }
                 }
-            } else {
-                self.tell_rank(link, &user_hash, now);
+                if client.next_connect && self.can_open_slot(true) {
+                    if let Some(client) = self.waiting.shift_remove(&user_hash) {
+                        self.open(client, link, now);
+                    }
+                } else {
+                    self.tell_rank(link, &user_hash, now);
+                }
             }
             return;
         }
@@ -846,6 +978,15 @@ impl UploadManager {
         let low_id = session.peer().client_id != 0 && session.peer().client_id < 0x0100_0000;
         let crypt = session.peer().misc_options2() & hello::MISC2_SUPPORTS_CRYPT != 0;
         let (udp_port, udp_version) = (session.peer().udp_port(), session.peer().udp_version());
+        let peer_hello = session.peer().clone();
+        let immediate_slot = self.waiting.is_empty() && self.can_open_slot(false);
+        let (carried_wait, wait_restored) = if immediate_slot {
+            (Duration::ZERO, true)
+        } else if trusted {
+            (self.restore_wait(&user_hash, ip, true).unwrap_or(Duration::ZERO), true)
+        } else {
+            (Duration::ZERO, false)
+        };
         let client = Client {
             user_hash,
             ip,
@@ -859,11 +1000,13 @@ impl UploadManager {
             file,
             link: Some(link),
             wait_start: now,
+            carried_wait,
+            wait_restored,
             last_ask: now,
             trusted,
-            hello: session.peer().clone(),
+            hello: peer_hello,
         };
-        if self.waiting.is_empty() && self.can_open_slot(false) {
+        if immediate_slot {
             self.open(client, link, now);
             return;
         }
@@ -1152,6 +1295,8 @@ impl UploadManager {
         let mut client = slot.client;
         client.link = Some(link);
         client.wait_start = now;
+        client.carried_wait = Duration::ZERO;
+        client.wait_restored = true;
         client.last_ask = now;
         let user_hash = client.user_hash;
         self.waiting.insert(user_hash, client);
@@ -1224,6 +1369,7 @@ impl UploadManager {
         let Some(session) = self.sessions.get_mut(&link) else {
             return;
         };
+        self.wait_times.remove(&client.user_hash);
         session.link().set_timeout(SLOT_TIMEOUT);
         session.accept();
         tracing::debug!("Upload slot for {}", session.link().remote());
@@ -1306,6 +1452,73 @@ impl UploadManager {
     fn clock(&self, now: Instant) -> i64 {
         i64::try_from(now.saturating_duration_since(self.epoch).as_nanos()).unwrap_or(i64::MAX)
     }
+
+    fn has_pinned_key(&self, user_hash: &[u8; 16]) -> bool {
+        self.credits.get(user_hash).is_some_and(|credit| !credit.public_key.is_empty())
+    }
+
+    fn restore_wait(&mut self, user_hash: &[u8; 16], ip: IpAddr, trusted: bool) -> Option<Duration> {
+        if !self.settings.save_wait_time || !trusted {
+            return None;
+        }
+        let identified = self.has_pinned_key(user_hash);
+        self.wait_times.take(user_hash, ip, identified)
+    }
+
+    fn remember_client(&mut self, client: &Client, at_last_ask: bool, now: Instant) {
+        if !self.settings.save_wait_time {
+            return;
+        }
+        let trusted =
+            client.link.and_then(|link| self.sessions.get(&link)).map_or(client.trusted, UploadSession::is_trusted);
+        if !trusted {
+            return;
+        }
+        let (waited, age) = if at_last_ask {
+            (client.waited_until_last_ask(), now.saturating_duration_since(client.last_ask))
+        } else {
+            (client.waited(now), Duration::ZERO)
+        };
+        let bound_ip = (!self.has_pinned_key(&client.user_hash)).then_some(client.ip);
+        self.wait_times.record(client.user_hash, waited, age, bound_ip, self.settings.queue_size);
+    }
+
+    fn disable_wait_times(&mut self) {
+        self.wait_times.clear();
+        if self.defer_credits_save {
+            self.pending_wait_times_save = self.wait_times.take_snapshot(&[], self.settings.queue_size, true);
+        } else {
+            self.wait_times.save_with(&[], self.settings.queue_size, true);
+        }
+    }
+
+    fn save_wait_times_periodic(&mut self, now: Instant) {
+        if !self.settings.save_wait_time {
+            return;
+        }
+        let active: Vec<([u8; 16], Duration, Option<IpAddr>)> = self
+            .waiting
+            .values()
+            .filter_map(|client| {
+                let trusted = client
+                    .link
+                    .and_then(|link| self.sessions.get(&link))
+                    .map_or(client.trusted, UploadSession::is_trusted);
+                if !trusted || self.is_banned(client.ip, now) {
+                    return None;
+                }
+                let bound_ip = (!self.has_pinned_key(&client.user_hash)).then_some(client.ip);
+                Some((client.user_hash, client.waited(now), bound_ip))
+            })
+            .collect();
+        if self.defer_credits_save {
+            if let Some(snapshot) = self.wait_times.take_snapshot(&active, self.settings.queue_size, false) {
+                self.pending_wait_times_save = Some(snapshot);
+            }
+        } else {
+            self.wait_times.save_with(&active, self.settings.queue_size, false);
+        }
+    }
 }
 
 /// Scores at one moment: waiting time times credits times the factor of the file's priority. The factors, which count
@@ -1337,7 +1550,7 @@ impl<'a> Scoring<'a> {
         if !client.low_id && self.manager.has_friend_slot(&client.user_hash, trusted) {
             return f64::MAX;
         }
-        let waited = self.now.saturating_duration_since(client.wait_start).as_secs_f64();
+        let waited = client.waited(self.now).as_secs_f64();
         let ratio = self.manager.credits.ratio(&client.user_hash, trusted);
         waited * ratio * f64::from(self.factor(&client.file)) / 10.0
     }
@@ -1406,6 +1619,6 @@ fn state(client: &Client, sent: Option<u64>, rate: u64, now: Instant) -> UploadS
         nick: client.hello.nick().map(str::to_owned),
         software: peer_software::describe(&client.hello),
         rate,
-        waited: now.saturating_duration_since(client.wait_start),
+        waited: client.waited(now),
     }
 }

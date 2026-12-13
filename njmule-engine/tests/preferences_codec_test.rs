@@ -62,6 +62,7 @@ fn should_round_trip_through_the_file() {
         upload_capacity_kibps: 512,
         max_upload_slots: 6,
         upload_slot_speed_kibps: 40,
+        save_upload_queue_wait_time: false,
         min_free_space_mib: 2048,
         proxy: ProxySettings {
             kind: ProxyType::Socks,
@@ -97,6 +98,7 @@ fn should_round_trip_through_the_file() {
         "download.autoClearCompleted=true",
         "upload.maxSlots=6",
         "upload.slotSpeedKiBps=40",
+        "upload.saveWaitTime=false",
         "update.mode=DOWNLOAD",
         "update.installAt=EXIT_OR_NIGHT",
         "update.nightHours=01\\:00-04\\:30",

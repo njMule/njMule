@@ -122,6 +122,8 @@ pub struct Preferences {
     pub search_spam_filter: bool,
     pub new_connections_per_five_seconds: u32,
     pub upload_queue_size: u32,
+    /// Preserves upload queue waiting times across restarts and brief peer disconnections.
+    pub save_upload_queue_wait_time: bool,
     /// Maximum simultaneous upload slots; 0 chooses automatically.
     pub max_upload_slots: u32,
     /// Target and per-slot upload speed cap in KiB/s; 0 chooses automatically.
@@ -213,6 +215,7 @@ impl Default for Preferences {
             search_spam_filter: true,
             new_connections_per_five_seconds: DEFAULT_NEW_CONNECTIONS,
             upload_queue_size: DEFAULT_UPLOAD_QUEUE,
+            save_upload_queue_wait_time: true,
             max_upload_slots: 0,
             upload_slot_speed_kibps: 0,
             shared_files_visibility: SharedFilesVisibility::Nobody,

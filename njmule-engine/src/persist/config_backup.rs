@@ -3,7 +3,8 @@
 
 //! Timestamped zip copies of the configuration, the latest few kept: what a disk failure or a bad edit would otherwise
 //! take. Lock and handoff files, temporary and backup copies are left out, and so are the AICH hash sets, which can be
-//! large and are rebuilt by hashing the files again, and the Kad index, other nodes' entries that live a day at most.
+//! large and are rebuilt by hashing the files again, the Kad index, other nodes' entries that live a day at most, and
+//! saved upload queue waiting times, which expire within hours.
 
 use std::fs;
 use std::io::{self, Write};
@@ -20,8 +21,16 @@ pub const FOLDER: &str = "backups";
 
 const PREFIX: &str = "njmule-config-";
 const SUFFIX: &str = ".zip";
-const LEFT_OUT: [&str; 7] =
-    ["njmule.lock", "handoff", "known2_64.met", "key_index.dat", "src_index.dat", "notes_index.dat", "load_index.dat"];
+const LEFT_OUT: [&str; 8] = [
+    "njmule.lock",
+    "handoff",
+    "known2_64.met",
+    "key_index.dat",
+    "src_index.dat",
+    "notes_index.dat",
+    "load_index.dat",
+    "upload_wait_times.dat",
+];
 
 /// Writes a copy of the files of `config` made `at` into `folder` and removes the oldest copies beyond `keep`; returns
 /// the new copy.

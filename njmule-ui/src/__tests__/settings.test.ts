@@ -107,6 +107,12 @@ describe('settings', () => {
         thenTheTextReads('nj.settings.automatic');
     });
 
+    it('should default saving upload queue waiting times to enabled', () => {
+        givenTheDefault(rowOf('upload.saveWaitTime'), 'true');
+        whenTheDefaultIsWritten();
+        thenTheTextReads('IDS_YES');
+    });
+
     it('should format a non-zero default of the per-slot upload speed as a rate', () => {
         givenTheDefault(rowOf('upload.slotSpeedKiBps'), '50');
         whenTheDefaultIsWritten();

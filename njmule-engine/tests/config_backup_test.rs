@@ -40,7 +40,7 @@ fn should_copy_the_configuration_and_keep_the_latest_ones() {
     let directory = tempfile::tempdir().unwrap();
     let config = configuration_with(
         directory.path(),
-        &["njmule.lock", "handoff", "known2_64.met", "server.met.bak", "known.met.tmp"],
+        &["njmule.lock", "handoff", "known2_64.met", "upload_wait_times.dat", "server.met.bak", "known.met.tmp"],
     );
     fs::write(config.join("njmule.properties"), "net.tcpPort=4662\n").unwrap();
     fs::write(config.join("server.met"), [0xE0, 0, 0, 0, 0]).unwrap();
