@@ -20,6 +20,7 @@ use crate::api::file_comment::FileComment;
 use crate::api::kad_contact_info::KadContactInfo;
 use crate::api::kad_search_info::{self, KadSearchInfo};
 use crate::api::search_result::{Media, SearchResult};
+use crate::kad::buddy_store::{self, BuddyEntry, BuddyStore, SessionVerdict};
 use crate::kad::kad_contact::{self, KadContact};
 use crate::kad::kad_identity::KadIdentity;
 use crate::kad::kad_index::{self, KadIndex, Matcher};
@@ -159,6 +160,26 @@ pub trait Buddies: Send {
     /// The UDP port of our buddy, 0 without one.
     fn buddy_udp_port(&self) -> u16 {
         0
+    }
+
+    /// How many firewalled nodes we currently serve.
+    fn served_count(&self) -> usize {
+        usize::from(self.state() == BuddyState::Serving)
+    }
+
+    /// Effective served-buddy slot limit.
+    fn served_limit(&self) -> usize {
+        1
+    }
+
+    /// Whether this node can accept another firewalled node to serve as its buddy.
+    fn can_serve_another(&self) -> bool {
+        self.state() == BuddyState::None
+    }
+
+    /// Whether `ip` recently failed to dial or complete a buddy handshake and should be skipped.
+    fn is_failed_candidate(&self, _ip: u32) -> bool {
+        false
     }
 
     /// The node at `ip` answered our search and offers to be our buddy.
@@ -375,7 +396,7 @@ const DIRECT_CALLBACK: u8 = 0x08;
 const ALL_ONES: UInt128 = UInt128(u128::MAX);
 // A firewalled node looks for a buddy a while after the start, when its state is known, then now and then.
 const FIND_BUDDY_FIRST: Duration = Duration::from_secs(5 * 60);
-const FIND_BUDDY_EVERY: Duration = Duration::from_secs(20 * 60);
+const FIND_BUDDY_EVERY: Duration = Duration::from_secs(10 * 60);
 const EXTERNAL_PORT_ASK_EVERY: Duration = Duration::from_secs(15);
 // A bootstrap contact is asked every so often while we are not connected, more often while we know no one.
 const BOOTSTRAP_EVERY: Duration = Duration::from_secs(15);
@@ -493,6 +514,9 @@ pub struct KadNode {
     buddy_state: BuddyState,
     find_buddy: bool,
     next_find_buddy: Instant,
+    buddy_search_attempts: u32,
+    buddy_store: BuddyStore,
+    asked_remembered_on_connect: bool,
     next_external_port_ask: Instant,
     next_udp_helper_lookup: Instant,
     udp_helper_lookups: u32,
@@ -564,6 +588,9 @@ impl KadNode {
             buddy_state: BuddyState::None,
             find_buddy: false,
             next_find_buddy: later(now, FIND_BUDDY_FIRST),
+            buddy_search_attempts: 0,
+            buddy_store: BuddyStore::new(),
+            asked_remembered_on_connect: false,
             next_external_port_ask: now,
             next_udp_helper_lookup: now,
             udp_helper_lookups: 0,
@@ -591,7 +618,58 @@ impl KadNode {
 
     /// Where the buddy links are kept; none until set.
     pub fn use_buddies(&mut self, links: Box<dyn Buddies>) {
+        self.tracking.set_callback_slots(u32::try_from(links.served_limit()).unwrap_or(u32::MAX));
         self.buddies = links;
+    }
+
+    /// Loads remembered buddy offers (`kadbuddies.dat`) from `self.config_dir`.
+    pub fn load_buddy_store(&mut self) {
+        let path = self.config_dir.join(buddy_store::FILE_NAME);
+        self.buddy_store.load(&path, wall_seconds());
+    }
+
+    /// Saves remembered buddy offers and the current session firewall verdict to `kadbuddies.dat`.
+    pub fn save_buddy_store(&mut self) -> io::Result<()> {
+        if let Some(verdict) = self.session_verdict() {
+            self.buddy_store.set_last_session_verdict(verdict);
+        }
+        let path = self.config_dir.join(buddy_store::FILE_NAME);
+        self.buddy_store.save(&path, wall_seconds())
+    }
+
+    /// Records that a TCP buddy link to `(ip, tcp_port)` completed its handshake.
+    pub fn note_buddy_connected(&mut self, ip: u32, tcp_port: u16) {
+        self.buddy_store.note_connected(ip, tcp_port, wall_seconds());
+    }
+
+    /// How many firewalled nodes we currently serve as their buddy.
+    pub fn buddies_served(&self) -> usize {
+        self.buddies.served_count()
+    }
+
+    /// Effective limit on firewalled nodes we may serve as their buddy.
+    pub fn buddies_limit(&self) -> usize {
+        self.buddies.served_limit()
+    }
+
+    /// The buddy store, to inspect in tests.
+    pub fn buddy_store(&self) -> &BuddyStore {
+        &self.buddy_store
+    }
+
+    /// Mutable access to the buddy store, for tests.
+    pub fn buddy_store_mut(&mut self) -> &mut BuddyStore {
+        &mut self.buddy_store
+    }
+
+    fn session_verdict(&self) -> Option<SessionVerdict> {
+        if !self.is_firewalled() || (!self.is_firewalled_udp() && self.udp_test.is_verified()) {
+            Some(SessionVerdict::Open)
+        } else if self.firewall_reports >= FIREWALL_CHECKS {
+            Some(SessionVerdict::Firewalled)
+        } else {
+            None
+        }
     }
 
     /// Defers periodic saves in [`Self::tick`] so the caller can write them off the engine's task via
@@ -1468,6 +1546,7 @@ impl KadNode {
 
     // A buddy is looked for while we are firewalled on both ports, and let go once we are not.
     fn tick_buddies(&mut self, now: Instant) {
+        self.tracking.set_callback_slots(u32::try_from(self.buddies.served_limit()).unwrap_or(u32::MAX));
         if now >= self.next_find_buddy {
             self.find_buddy = true;
             self.next_find_buddy = later(now, FIND_BUDDY_EVERY);
@@ -1483,10 +1562,15 @@ impl KadNode {
             return;
         }
         if !self.needs_buddy() {
+            self.buddy_search_attempts = 0;
             if matches!(state, BuddyState::Connected | BuddyState::Connecting) {
                 tracing::debug!("Kad: our buddy is no longer needed");
                 self.buddies.release();
             }
+            return;
+        }
+        if state == BuddyState::Connected {
+            self.buddy_search_attempts = 0;
             return;
         }
         // A buddy lost is replaced at once.
@@ -1494,12 +1578,65 @@ impl KadNode {
             self.find_buddy = true;
         }
         // Callback requests to us cannot be obfuscated, so a node that requires it cannot use a buddy.
-        if state == BuddyState::None && self.find_buddy && self.settings.connect_options() & OBFUSCATION_REQUIRED == 0 {
+        if self.settings.connect_options() & OBFUSCATION_REQUIRED != 0 {
+            return;
+        }
+        if state == BuddyState::None
+            && !self.asked_remembered_on_connect
+            && self.buddy_store.last_session_verdict() == SessionVerdict::Firewalled
+        {
+            self.asked_remembered_on_connect = true;
+            self.ask_remembered_buddies(now, true);
+        }
+        if state == BuddyState::None && self.find_buddy {
             self.find_buddy = false;
-            let target = self.identity.id() ^ ALL_ONES;
-            if self.start_lookup(target, Kind::FindBuddy, LookupData::Nothing).is_none() {
+            self.ask_remembered_buddies(now, false);
+            // First search targets ~KadID as in classic Kad; subsequent retries probe fresh random neighborhoods.
+            let target = if self.buddy_search_attempts == 0 {
+                self.identity.id() ^ ALL_ONES
+            } else {
+                UInt128::random(&mut self.random)
+            };
+            if self.start_lookup(target, Kind::FindBuddy, LookupData::Nothing).is_some() {
+                self.buddy_search_attempts = self.buddy_search_attempts.saturating_add(1);
+            } else {
                 self.find_buddy = true;
             }
+        }
+    }
+
+    fn ask_remembered_buddies(&mut self, now: Instant, ignore_reask: bool) {
+        let wall = wall_seconds();
+        let buddies_ref = &self.buddies;
+        let due = self.buddy_store.take_due(wall, ignore_reask, |ip| buddies_ref.is_failed_candidate(ip));
+        if due.is_empty() {
+            return;
+        }
+        let find = kad_messages::FindBuddy {
+            buddy_id: self.identity.id() ^ ALL_ONES,
+            user_hash: UInt128::from_big_endian(self.settings.user_hash),
+            tcp_port: self.settings.tcp_port,
+            connect_options: Some(self.settings.connect_options()),
+        }
+        .encode();
+        for entry in due {
+            if !self.is_good_address(entry.ip) || entry.udp_port == 0 {
+                continue;
+            }
+            if !self.outbound_guard.allows(entry.ip, kad::FINDBUDDY_REQ, OutboundPriority::Foreground, 1, now) {
+                continue;
+            }
+            let key = (entry.kad_id != UInt128::ZERO).then_some(entry.kad_id);
+            let sender_key = self.identity.verify_key(entry.ip);
+            self.transport.send(entry.ip, entry.udp_port, &find, key, 0, sender_key);
+            track_request(
+                &mut self.tracking,
+                &mut self.network_watch,
+                &mut self.outbound_guard,
+                entry.ip,
+                kad::FINDBUDDY_REQ,
+                now,
+            );
         }
     }
 
@@ -2047,14 +2184,14 @@ impl KadNode {
         Ok(())
     }
 
-    // We serve one firewalled node, and only when both our ports are open: it must be able to reach us.
+    // We serve firewalled nodes up to our slot limit when both our ports are open: they must be able to reach us.
     fn buddy_requested(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let request = kad_messages::FindBuddy::decode(packet)?;
         log_receiver_key("FINDBUDDY_REQ", peer);
         if self.is_firewalled()
             || self.is_firewalled_udp()
             || !self.udp_test.is_verified()
-            || self.buddies.state() != BuddyState::None
+            || !self.buddies.can_serve_another()
             || request.tcp_port == 0
             || !self.is_good_address(peer.ip)
             || self.firewall_checks.contains_key(&peer.ip)
@@ -2093,14 +2230,34 @@ impl KadNode {
             return Ok(());
         }
         let user_hash = offer.user_hash.to_big_endian();
-        self.buddies.offered(peer.ip, offer.tcp_port, peer.port, user_hash, offer.connect_options.unwrap_or(0));
+        let connect_options = offer.connect_options.unwrap_or(0);
+        let kad_id = self
+            .table
+            .all()
+            .find(|c| c.ip() == peer.ip && c.udp_port() == peer.port)
+            .map_or(UInt128::ZERO, KadContact::id);
+        self.buddy_store.note_offer(
+            BuddyEntry {
+                ip: peer.ip,
+                udp_port: peer.port,
+                tcp_port: offer.tcp_port,
+                user_hash,
+                kad_id,
+                connect_options,
+                last_offered: 0,
+                last_asked: 0,
+                last_connected: 0,
+            },
+            wall_seconds(),
+        );
+        self.buddies.offered(peer.ip, offer.tcp_port, peer.port, user_hash, connect_options);
         Ok(())
     }
 
-    // The node we serve is asked to connect to whoever sent this; the buddy id must be the one it registered.
+    // The served node named by `buddy_id` is asked to connect to whoever sent this.
     fn callback_requested(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let request = kad_messages::CallbackRequest::decode(packet)?;
-        if request.tcp_port == 0 || !self.is_good_address(peer.ip) || self.buddies.state() != BuddyState::Serving {
+        if request.tcp_port == 0 || !self.is_good_address(peer.ip) || self.buddies.served_count() == 0 {
             return Ok(());
         }
         if self.buddies.relay(request.buddy_id, request.file, peer.ip, request.tcp_port) {

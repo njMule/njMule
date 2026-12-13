@@ -1056,6 +1056,8 @@ fn demo_kad(udp_port: u16) -> KadInfo {
         udp_firewalled: false,
         udp_verified: true,
         buddy: Buddy::None,
+        buddies_served: 0,
+        buddies_limit: 8,
         users: 1_840_000,
         files: 112_000_000,
     }

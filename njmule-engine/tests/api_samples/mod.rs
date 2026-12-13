@@ -81,6 +81,8 @@ pub fn kad() -> KadInfo {
         udp_firewalled: false,
         udp_verified: true,
         buddy: Buddy::None,
+        buddies_served: 0,
+        buddies_limit: 8,
         users: 2_100_000,
         files: 310_000_000,
     }

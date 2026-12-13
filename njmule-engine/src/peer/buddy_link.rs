@@ -1,10 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The TCP link between Kad buddies. Firewalled, we connect to the nodes that offered to be our buddy, one at a time,
-//! keep the first link that stands and ping it now and then. Open, we serve one firewalled node that asked us: we take
-//! its connection and relay to it the callback requests and the UDP re-asks of other clients. The network makes the
-//! connections the link asks for and hands it their packets.
+//! The TCP links between Kad buddies.
+//!
+//! Firewalled, we dial all offering nodes in parallel and keep the first link whose hello matches; failed candidates
+//! are skipped for one hour. Open, we can serve multiple firewalled nodes simultaneously (bounded by configured or
+//! upload-capacity-tiered slots, at most one tenth of `max_connections`, and at most one buddy per IP), enforcing a
+//! 64 KiB/min relay byte budget per buddy, per-sender callback throttling, and a 30-minute cool-off for silent links.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -12,6 +14,10 @@ use std::time::{Duration, Instant};
 
 use crate::kad::kad_node::{Buddies, BuddyState};
 use crate::kad::uint128::UInt128;
+use crate::peer::buddy_relay_budget::{
+    CALLBACKS_PER_SENDER_PER_MIN, MAX_REASK_CALLBACK_UDP_SIZE, RELAY_BYTES_PER_MIN, RELAYED_CALLBACK_SIZE,
+    relayed_reask_size,
+};
 use crate::peer::peer_link::{LinkHandle, LinkId};
 use crate::protocol::ed2k::client_reasks::{Relayed, ThroughBuddy};
 use crate::protocol::ed2k::hello::Hello;
@@ -31,23 +37,66 @@ pub const PONG_GAP: Duration = Duration::from_secs(13 * 60);
 /// sends a pong every twenty.
 pub const LINK_TIMEOUT: Duration = Duration::from_secs(25 * 60);
 
-/// A firewalled node that asked us waits this long for its connection to be taken.
-pub const EXPECTED_FOR: Duration = Duration::from_secs(10 * 60);
+/// A pending claim (answered `FINDBUDDY_REQ`, not yet connected) expires after 5 minutes.
+pub const EXPECTED_FOR: Duration = Duration::from_secs(5 * 60);
 
-/// The re-asks of one client, by address and UDP port, are relayed to the node we serve this rarely at most.
+/// The re-asks of one client, by address and UDP port, are relayed to a served node this rarely at most.
 pub const RELAY_GAP: Duration = Duration::from_secs(30);
 
-// Clients whose re-asks were relayed within the gap, kept at once: beyond, new ones wait.
+/// A candidate that failed to dial or complete the hello handshake is skipped for 1 hour.
+pub const FAILED_CANDIDATE_COOLDOWN: Duration = Duration::from_secs(60 * 60);
+
+/// A served buddy that stays silent for at least 15 minutes gets a 30-minute cool-off when its link drops.
+pub const SILENT_BUDDY_AGE: Duration = Duration::from_secs(15 * 60);
+pub const SILENT_BUDDY_COOL_OFF: Duration = Duration::from_secs(30 * 60);
+
+/// Maximum configurable served-buddy slots.
+pub const MAX_SERVED_BUDDIES_LIMIT: u32 = 128;
+
+// Clients whose re-asks were relayed within the gap, kept per served node at once: beyond, new ones wait.
 const MAX_RELAYED: usize = 512;
 
-// Offers and requests kept at once: the first link to stand wins, the rest are dropped.
+// Offers dialled in parallel at once: the first link to complete the hello wins, the rest are closed.
 const MAX_OFFERS: usize = 10;
-const MAX_EXPECTED: usize = 4;
+// Total pending claims kept at once; a further one evicts the oldest so forged UDP requests cannot lock out real peers.
+const MAX_PENDING_CLAIMS: usize = 64;
+const RELAY_WINDOW: Duration = Duration::from_secs(60);
 
 pub type Clock = Box<dyn Fn() -> Instant + Send>;
 
 /// Whether we deal with a client at this IPv4 address already (in the order the network gives it).
 pub type Known = Box<dyn Fn(u32) -> bool + Send>;
+
+/// Automatic served-buddy slot tier derived from configured upload capacity (KiB/s).
+pub fn auto_served_buddies(upload_capacity_kibps: u32) -> usize {
+    if upload_capacity_kibps == 0 {
+        8
+    } else if upload_capacity_kibps < 488 {
+        4
+    } else if upload_capacity_kibps < 2_441 {
+        8
+    } else if upload_capacity_kibps < 12_207 {
+        16
+    } else if upload_capacity_kibps < 61_035 {
+        32
+    } else if upload_capacity_kibps < 122_070 {
+        64
+    } else {
+        128
+    }
+}
+
+/// Effective served-buddy limit: `configured` (0 = auto by upload capacity, else 1..=128), capped at one tenth of
+/// `max_connections` (minimum 1).
+pub fn effective_served_limit(configured: u32, upload_capacity_kibps: u32, max_connections: u32) -> usize {
+    let desired = if configured == 0 {
+        auto_served_buddies(upload_capacity_kibps)
+    } else {
+        usize::try_from(configured.clamp(1, MAX_SERVED_BUDDIES_LIMIT)).unwrap_or(1)
+    };
+    let conn_cap = usize::try_from(max_connections / 10).unwrap_or(1).max(1);
+    desired.min(conn_cap)
+}
 
 /// What the link asks of the network, or passes on to it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -56,6 +105,8 @@ pub enum BuddyAction {
     /// `connect_options` and ours allow, then hand the link over with [`BuddyLink::opened`] or tell
     /// [`BuddyLink::failed`].
     Connect { attempt: u64, address: SocketAddrV4, user_hash: [u8; 16], connect_options: u8 },
+    /// A candidate completed the handshake and is now our active buddy.
+    BuddyConnected { ip: u32, tcp_port: u16 },
     /// Our buddy relays the callback request of another client.
     CallBack(Callback),
     /// Our buddy relays the UDP re-ask of a client in our queue.
@@ -71,7 +122,6 @@ struct Offer {
     tcp_port: u16,
     udp_port: u16,
     user_hash: [u8; 16],
-    connect_options: u8,
 }
 
 /// A firewalled node that asked us to be its buddy and will connect.
@@ -83,31 +133,104 @@ struct Expected {
     since: Instant,
 }
 
-/// The connection to the node that offered, until its hello answer.
+/// One in-flight connection to an offering node, until its hello answer.
 struct Connecting {
     attempt: u64,
     offer: Offer,
     link: Option<LinkHandle>,
 }
 
+/// One firewalled node we currently serve as its buddy.
+struct ServedBuddy {
+    link: LinkHandle,
+    ip: u32,
+    connected_at: Instant,
+    next_pong: Instant,
+    had_activity: bool,
+    relayed_reasks: HashMap<(u32, u16), Instant>,
+    byte_sends: VecDeque<(Instant, u32)>,
+    bytes_in_window: u32,
+    sender_callbacks: HashMap<u32, (Instant, u32)>,
+}
+
+impl ServedBuddy {
+    fn new(link: LinkHandle, ip: u32, connected_at: Instant, next_pong: Instant) -> Self {
+        Self {
+            link,
+            ip,
+            connected_at,
+            next_pong,
+            had_activity: false,
+            relayed_reasks: HashMap::new(),
+            byte_sends: VecDeque::new(),
+            bytes_in_window: 0,
+            sender_callbacks: HashMap::new(),
+        }
+    }
+
+    fn prune_windows(&mut self, now: Instant) {
+        self.relayed_reasks.retain(|_, at| now.saturating_duration_since(*at) < RELAY_GAP);
+        while let Some(&(at, bytes)) = self.byte_sends.front() {
+            if now.saturating_duration_since(at) >= RELAY_WINDOW {
+                self.bytes_in_window = self.bytes_in_window.saturating_sub(bytes);
+                self.byte_sends.pop_front();
+            } else {
+                break;
+            }
+        }
+        self.sender_callbacks.retain(|_, (start, _)| now.saturating_duration_since(*start) < RELAY_WINDOW);
+    }
+
+    fn try_charge_bytes(&mut self, bytes: u32, now: Instant) -> bool {
+        self.prune_windows(now);
+        if self.bytes_in_window.saturating_add(bytes) > RELAY_BYTES_PER_MIN {
+            return false;
+        }
+        self.byte_sends.push_back((now, bytes));
+        self.bytes_in_window = self.bytes_in_window.saturating_add(bytes);
+        true
+    }
+
+    fn allow_callback_sender(&mut self, sender_ip: u32, combined_below_half: bool, now: Instant) -> bool {
+        let count = self
+            .sender_callbacks
+            .get(&sender_ip)
+            .filter(|(start, _)| now.saturating_duration_since(*start) < RELAY_WINDOW)
+            .map_or(0, |&(_, count)| count);
+        if count >= CALLBACKS_PER_SENDER_PER_MIN && !combined_below_half {
+            return false;
+        }
+        self.sender_callbacks
+            .entry(sender_ip)
+            .and_modify(|entry| {
+                if now.saturating_duration_since(entry.0) >= RELAY_WINDOW {
+                    *entry = (now, 1);
+                } else {
+                    entry.1 = entry.1.saturating_add(1);
+                }
+            })
+            .or_insert((now, 1));
+        true
+    }
+}
+
 pub struct BuddyLink {
     clock: Clock,
     known: Known,
-    state: BuddyState,
-    offers: VecDeque<Offer>,
-    expected: Vec<Expected>,
-    // When the re-asks of each client (address and UDP port) were last relayed to the node we serve.
-    relayed: HashMap<(u32, u16), Instant>,
-    connecting: Option<Connecting>,
+    // Firewalled side: our active buddy link and parallel dial attempts.
+    connecting: Vec<Connecting>,
     next_attempt: u64,
     link: Option<LinkHandle>,
-    // Our buddy's address and UDP port while we have one.
     buddy: Option<(u32, u16)>,
-    // The id the node we serve was found by; callback requests must name it.
-    served_id: Option<UInt128>,
-    // When our buddy is pinged next, and when the node we serve may get its next pong.
     next_ping: Instant,
-    next_pong: Instant,
+    // IPs whose dial or hello handshake failed, skipped for 1 hour.
+    failed_candidates: HashMap<u32, Instant>,
+    // Open side: pending claims and currently served firewalled nodes keyed by BuddyID.
+    served_limit: usize,
+    expected: VecDeque<Expected>,
+    served: HashMap<UInt128, ServedBuddy>,
+    // IPs that held a served slot silently for >= 15 min, refused for 30 min.
+    silent_cool_off: HashMap<u32, Instant>,
     actions: Vec<BuddyAction>,
 }
 
@@ -117,29 +240,47 @@ impl BuddyLink {
         Self {
             clock,
             known,
-            state: BuddyState::None,
-            offers: VecDeque::new(),
-            expected: Vec::new(),
-            relayed: HashMap::new(),
-            connecting: None,
+            connecting: Vec::new(),
             next_attempt: 1,
             link: None,
             buddy: None,
-            served_id: None,
             next_ping: now,
-            next_pong: now,
+            failed_candidates: HashMap::new(),
+            served_limit: 1,
+            expected: VecDeque::new(),
+            served: HashMap::new(),
+            silent_cool_off: HashMap::new(),
             actions: Vec::new(),
         }
     }
 
-    /// The address of the firewalled node we serve, while we serve one.
-    pub fn served(&self) -> Option<SocketAddr> {
-        self.link.as_ref().filter(|_| self.state == BuddyState::Serving).map(LinkHandle::remote)
+    /// Sets how many firewalled nodes this node may serve simultaneously (at least 1). If lowered below the current
+    /// count, the most recently connected served buddies are dropped first.
+    pub fn set_served_limit(&mut self, limit: usize) {
+        self.served_limit = limit.max(1);
+        self.trim_served_to_limit();
     }
 
-    /// Whether `link` is the buddy link, or the connection to a node that offered.
+    /// The address of one firewalled node we serve, while we serve at least one.
+    pub fn served(&self) -> Option<SocketAddr> {
+        self.served.values().next().map(|entry| entry.link.remote())
+    }
+
+    /// How many firewalled nodes we currently serve.
+    pub fn served_count(&self) -> usize {
+        self.served.len()
+    }
+
+    /// Effective served-buddy slot limit.
+    pub fn served_limit(&self) -> usize {
+        self.served_limit
+    }
+
+    /// Whether `link` belongs to our buddy, a parallel dial attempt, or any served buddy.
     pub fn has_link(&self, link: LinkId) -> bool {
-        self.is_buddy_link(link) || self.connecting_link() == Some(link)
+        self.is_our_buddy_link(link)
+            || self.connecting.iter().any(|c| c.link.as_ref().is_some_and(|h| h.id() == link))
+            || self.served.values().any(|s| s.link.id() == link)
     }
 
     /// What the link asked of the network or passed on since the last call.
@@ -147,34 +288,45 @@ impl BuddyLink {
         std::mem::take(&mut self.actions)
     }
 
-    /// Takes a connection a client opened when it is the firewalled node we agreed to serve.
+    /// Takes a connection a client opened when it is a firewalled node we agreed to serve.
     pub fn adopt(&mut self, link: &LinkHandle, hello: &Hello) -> bool {
         let IpAddr::V4(from) = link.remote().ip().to_canonical() else {
             return false;
         };
-        if self.state != BuddyState::None {
+        if self.link.is_some() || !self.connecting.is_empty() {
             return false;
         }
+        let now = (self.clock)();
+        self.forget_stale(now);
         let at = u32::from(from);
-        let Some(expected) = self.expected.iter().find(|e| e.ip == at && e.user_hash == hello.user_hash).copied()
-        else {
+        if self.is_in_silent_cool_off(at, now) {
+            return false;
+        }
+        let Some(pos) = self.expected.iter().position(|e| e.ip == at && e.user_hash == hello.user_hash) else {
             return false;
         };
-        self.expected.clear();
-        self.offers.clear();
-        self.attach(link.clone());
-        self.state = BuddyState::Serving;
-        self.served_id = Some(expected.buddy_id);
-        // The first ping is answered once the node has waited as long as between two pongs.
-        self.next_pong = instants::later(expected.since, PONG_GAP);
-        tracing::info!("Kad: we are now the buddy of {}", link.remote());
+        let Some(expected) = self.expected.remove(pos) else {
+            return false;
+        };
+        // Reject if a second connection from the same IP or BuddyID arrived or if slots are already full.
+        if self.served.contains_key(&expected.buddy_id)
+            || self.served.values().any(|s| s.ip == at)
+            || self.served.len() >= self.served_limit
+        {
+            return false;
+        }
+        link.set_timeout(LINK_TIMEOUT);
+        let next_pong = instants::later(expected.since, PONG_GAP);
+        self.served.insert(expected.buddy_id, ServedBuddy::new(link.clone(), at, now, next_pong));
+        tracing::info!("Kad: serving buddy {} ({}/{})", link.remote(), self.served.len(), self.served_limit);
         true
     }
 
-    /// Relays to the node we serve the re-ask a client at `ip` and UDP `port` sent us, when it names that node; false
-    /// otherwise.
+    /// Relays to the served node named in `through_buddy` the re-ask a client at `ip` and UDP `port` sent us.
     pub fn relay_reask(&mut self, ip: u32, port: u16, through_buddy: &Packet) -> bool {
-        if self.state != BuddyState::Serving {
+        if self.served.is_empty()
+            || through_buddy.payload().len() > usize::try_from(MAX_REASK_CALLBACK_UDP_SIZE).unwrap_or(usize::MAX)
+        {
             return false;
         }
         let reask = match ThroughBuddy::decode(through_buddy) {
@@ -184,104 +336,151 @@ impl BuddyLink {
                 return false;
             }
         };
+        let buddy_id = UInt128::from_big_endian(reask.buddy_id);
+        let Some(served) = self.served.get_mut(&buddy_id) else {
+            return false;
+        };
         let now = (self.clock)();
-        let last = self.relayed.get(&(ip, port)).copied();
-        if self.served_id != Some(UInt128::from_big_endian(reask.buddy_id))
-            || last.is_some_and(|at| now.saturating_duration_since(at) < RELAY_GAP)
-            || (last.is_none() && self.relayed.len() >= MAX_RELAYED)
+        served.prune_windows(now);
+        let last = served.relayed_reasks.get(&(ip, port)).copied();
+        if last.is_some_and(|at| now.saturating_duration_since(at) < RELAY_GAP)
+            || (last.is_none() && served.relayed_reasks.len() >= MAX_RELAYED)
         {
             return false;
         }
-        self.relayed.insert((ip, port), now);
-        self.send(Relayed { requester_ip: ip, requester_port: port, ping: reask.ping }.encode())
+        let relayed_size = relayed_reask_size(u32::try_from(through_buddy.payload().len()).unwrap_or(u32::MAX), false);
+        if !served.try_charge_bytes(relayed_size, now) {
+            return false;
+        }
+        served.relayed_reasks.insert((ip, port), now);
+        served.had_activity = true;
+        served.link.send(Relayed { requester_ip: ip, requester_port: port, ping: reask.ping }.encode())
     }
 
-    /// Runs every second: pings our buddy, forgets stale requests, and connects to the next offer.
+    /// Runs every second: pings our buddy and expires stale claims, cool-offs and relay windows.
     pub fn tick(&mut self) {
         let now = (self.clock)();
-        self.forget_expected(now);
-        self.relayed.retain(|_, at| now.saturating_duration_since(*at) < RELAY_GAP);
-        if self.state == BuddyState::Connected && now >= self.next_ping {
-            self.next_ping = instants::later(now, PING_EVERY);
-            self.send(low_id_messages::buddy_ping());
+        self.forget_stale(now);
+        for served in self.served.values_mut() {
+            served.prune_windows(now);
         }
-        self.connect_next();
+        if self.link.is_some() && now >= self.next_ping {
+            self.next_ping = instants::later(now, PING_EVERY);
+            self.send_to_our_buddy(low_id_messages::buddy_ping());
+        }
     }
 
     /// The connection of `attempt` is open, with our hello sent over `link`; false when it is no longer wanted, and the
     /// network closes it.
     pub fn opened(&mut self, attempt: u64, link: &LinkHandle) -> bool {
-        match &mut self.connecting {
-            Some(connecting) if connecting.attempt == attempt && connecting.link.is_none() => {
+        match self.connecting.iter_mut().find(|c| c.attempt == attempt && c.link.is_none()) {
+            Some(connecting) => {
                 connecting.link = Some(link.clone());
                 true
             }
-            _ => false,
+            None => false,
         }
     }
 
     /// The connection of `attempt` could not be made.
     pub fn failed(&mut self, attempt: u64, reason: &str) {
-        if self.connecting.as_ref().is_some_and(|connecting| connecting.attempt == attempt) {
-            self.give_up(reason);
+        if let Some(pos) = self.connecting.iter().position(|c| c.attempt == attempt) {
+            let connecting = self.connecting.remove(pos);
+            self.abandon(connecting, reason, true);
         }
     }
 
     /// The client on `link` answered our hello: only the node that offered, by its user hash, becomes our buddy.
     pub fn greeted(&mut self, link: LinkId, hello: &Hello) {
-        if self.connecting_link() != Some(link) {
-            return;
-        }
-        let Some(connecting) = self.connecting.take() else {
+        let Some(pos) = self.connecting.iter().position(|c| c.link.as_ref().is_some_and(|h| h.id() == link)) else {
             return;
         };
+        let connecting = self.connecting.remove(pos);
         if hello.user_hash != connecting.offer.user_hash {
-            self.abandon(connecting, "another client answered");
+            self.abandon(connecting, "another client answered", true);
             return;
         }
         let (offer, Some(handle)) = (connecting.offer, connecting.link) else {
             return;
         };
-        self.offers.clear();
+        // First candidate to succeed wins; close every other parallel dial attempt.
+        for other in self.connecting.drain(..) {
+            if let Some(other_link) = other.link {
+                other_link.close();
+            }
+        }
         tracing::info!("Kad: {} is our buddy", handle.remote());
-        self.attach(handle);
+        handle.set_timeout(LINK_TIMEOUT);
+        self.link = Some(handle);
         let udp_port = hello.udp_port();
         self.buddy = Some((offer.ip, if udp_port != 0 { udp_port } else { offer.udp_port }));
-        self.state = BuddyState::Connected;
         self.next_ping = instants::later((self.clock)(), PING_EVERY);
+        self.actions.push(BuddyAction::BuddyConnected { ip: offer.ip, tcp_port: offer.tcp_port });
     }
 
     /// A packet for the buddy side from the client on `link`.
     pub fn received(&mut self, link: LinkId, packet: &Packet) {
-        if !self.is_buddy_link(link) || packet.protocol() != protocol::EMULE {
+        if packet.protocol() != protocol::EMULE {
             return;
         }
         let now = (self.clock)();
-        match packet.opcode() {
-            extended::BUDDYPING if self.state == BuddyState::Serving && now >= self.next_pong => {
-                self.next_pong = instants::later(now, PONG_GAP);
-                self.send(low_id_messages::buddy_pong());
+        if self.is_our_buddy_link(link) {
+            match packet.opcode() {
+                extended::BUDDYPONG => {
+                    self.next_ping = instants::later(now, PING_EVERY);
+                }
+                extended::CALLBACK => match Callback::decode(packet) {
+                    Ok(callback) => self.actions.push(BuddyAction::CallBack(callback)),
+                    Err(e) => tracing::debug!("Bad callback from our buddy: {e}"),
+                },
+                extended::REASKCALLBACKTCP => self.reask(packet),
+                _ => {}
             }
-            extended::BUDDYPONG if self.state == BuddyState::Connected => {
-                self.next_ping = instants::later(now, PING_EVERY);
+            return;
+        }
+        if packet.opcode() == extended::BUDDYPING
+            && let Some(served) = self.served.values_mut().find(|s| s.link.id() == link)
+        {
+            served.had_activity = true;
+            if now >= served.next_pong {
+                served.next_pong = instants::later(now, PONG_GAP);
+                served.link.send(low_id_messages::buddy_pong());
             }
-            extended::CALLBACK if self.state == BuddyState::Connected => match Callback::decode(packet) {
-                Ok(callback) => self.actions.push(BuddyAction::CallBack(callback)),
-                Err(e) => tracing::debug!("Bad callback from our buddy: {e}"),
-            },
-            extended::REASKCALLBACKTCP if self.state == BuddyState::Connected => self.reask(packet),
-            // Nothing else travels on a buddy link.
-            _ => {}
         }
     }
 
     /// `link` is closed.
     pub fn closed(&mut self, link: LinkId, reason: Option<&str>) {
-        if self.is_buddy_link(link) {
-            tracing::info!("Kad: buddy link closed{}", reason.map(|reason| format!(": {reason}")).unwrap_or_default());
-            self.drop_link();
-        } else if self.connecting_link() == Some(link) {
-            self.give_up(reason.unwrap_or("closed before the hello"));
+        if self.is_our_buddy_link(link) {
+            tracing::info!("Kad: buddy link closed{}", reason.map(|r| format!(": {r}")).unwrap_or_default());
+            self.link = None;
+            self.buddy = None;
+            return;
+        }
+        if let Some(pos) = self.connecting.iter().position(|c| c.link.as_ref().is_some_and(|h| h.id() == link)) {
+            let connecting = self.connecting.remove(pos);
+            self.abandon(connecting, reason.unwrap_or("closed before the hello"), true);
+            return;
+        }
+        if let Some((&buddy_id, _)) = self.served.iter().find(|(_, s)| s.link.id() == link)
+            && let Some(served) = self.served.remove(&buddy_id)
+        {
+            let now = (self.clock)();
+            let age = now.saturating_duration_since(served.connected_at);
+            if !served.had_activity && age >= SILENT_BUDDY_AGE {
+                tracing::debug!(
+                    "Kad: served buddy {} was silent for {} s — cooling off IP for 30 min",
+                    served.link.remote(),
+                    age.as_secs()
+                );
+                self.silent_cool_off.insert(served.ip, now);
+            } else {
+                tracing::info!(
+                    "Kad: stopped serving buddy {}{}",
+                    served.link.remote(),
+                    reason.map(|r| format!(" ({r})")).unwrap_or_default()
+                );
+            }
         }
     }
 
@@ -300,74 +499,65 @@ impl BuddyLink {
         }
     }
 
-    fn connect_next(&mut self) {
-        if self.state != BuddyState::None || self.connecting.is_some() {
-            return;
-        }
-        let Some(offer) = self.offers.pop_front() else {
-            return;
-        };
-        let attempt = self.next_attempt;
-        self.next_attempt = self.next_attempt.wrapping_add(1);
-        self.connecting = Some(Connecting { attempt, offer, link: None });
-        self.state = BuddyState::Connecting;
-        self.actions.push(BuddyAction::Connect {
-            attempt,
-            address: SocketAddrV4::new(Ipv4Addr::from(offer.ip), offer.tcp_port),
-            user_hash: offer.user_hash,
-            connect_options: offer.connect_options,
-        });
-    }
-
-    // The node that offered is no buddy of ours: the next offer is tried.
-    fn give_up(&mut self, reason: &str) {
-        if let Some(connecting) = self.connecting.take() {
-            self.abandon(connecting, reason);
-        }
-    }
-
-    fn abandon(&mut self, connecting: Connecting, reason: &str) {
+    fn abandon(&mut self, connecting: Connecting, reason: &str, record_failure: bool) {
         tracing::debug!("Kad: no buddy link to {}: {reason}", Ipv4Addr::from(connecting.offer.ip));
+        if record_failure {
+            self.failed_candidates.insert(connecting.offer.ip, (self.clock)());
+        }
         if let Some(link) = connecting.link {
             link.close();
         }
-        self.state = BuddyState::None;
-        self.connect_next();
     }
 
-    fn forget_expected(&mut self, now: Instant) {
+    fn forget_stale(&mut self, now: Instant) {
         self.expected.retain(|e| now.saturating_duration_since(e.since) < EXPECTED_FOR);
+        self.failed_candidates.retain(|_, at| now.saturating_duration_since(*at) < FAILED_CANDIDATE_COOLDOWN);
+        self.silent_cool_off.retain(|_, at| now.saturating_duration_since(*at) < SILENT_BUDDY_COOL_OFF);
     }
 
-    fn attach(&mut self, link: LinkHandle) {
-        link.set_timeout(LINK_TIMEOUT);
-        self.link = Some(link);
+    fn is_in_silent_cool_off(&self, ip: u32, now: Instant) -> bool {
+        self.silent_cool_off.get(&ip).is_some_and(|at| now.saturating_duration_since(*at) < SILENT_BUDDY_COOL_OFF)
     }
 
-    fn is_buddy_link(&self, link: LinkId) -> bool {
+    fn is_our_buddy_link(&self, link: LinkId) -> bool {
         self.link.as_ref().is_some_and(|handle| handle.id() == link)
     }
 
-    fn connecting_link(&self) -> Option<LinkId> {
-        self.connecting.as_ref().and_then(|connecting| connecting.link.as_ref()).map(LinkHandle::id)
-    }
-
-    fn send(&self, packet: Packet) -> bool {
+    fn send_to_our_buddy(&self, packet: Packet) -> bool {
         self.link.as_ref().is_some_and(|link| link.send(packet))
     }
 
-    fn drop_link(&mut self) {
-        self.link = None;
-        self.state = BuddyState::None;
-        self.buddy = None;
-        self.served_id = None;
-        self.relayed.clear();
+    fn combined_relay_below_half(&self) -> bool {
+        let total_budget = u64::try_from(self.served_limit).unwrap_or(1).saturating_mul(u64::from(RELAY_BYTES_PER_MIN));
+        let used: u64 = self.served.values().map(|s| u64::from(s.bytes_in_window)).sum();
+        used < total_budget / 2
+    }
+
+    fn trim_served_to_limit(&mut self) {
+        while self.served.len() > self.served_limit {
+            let newest = self.served.iter().max_by_key(|(_, s)| s.connected_at).map(|(&id, _)| id);
+            let Some(id) = newest else {
+                break;
+            };
+            if let Some(removed) = self.served.remove(&id) {
+                tracing::info!("Kad: releasing served buddy {} (limit {})", removed.link.remote(), self.served_limit);
+                removed.link.close();
+            }
+        }
     }
 }
 
 impl Buddies for BuddyLink {
     fn state(&self) -> BuddyState {
-        self.state
+        if self.link.is_some() {
+            BuddyState::Connected
+        } else if !self.connecting.is_empty() {
+            BuddyState::Connecting
+        } else if !self.served.is_empty() {
+            BuddyState::Serving
+        } else {
+            BuddyState::None
+        }
     }
 
     fn buddy_ip(&self) -> u32 {
@@ -378,50 +568,102 @@ impl Buddies for BuddyLink {
         self.buddy.map_or(0, |(_, port)| port)
     }
 
+    fn served_count(&self) -> usize {
+        self.served.len()
+    }
+
+    fn served_limit(&self) -> usize {
+        self.served_limit
+    }
+
+    fn can_serve_another(&self) -> bool {
+        self.link.is_none() && self.connecting.is_empty() && self.served.len() < self.served_limit
+    }
+
+    fn is_failed_candidate(&self, ip: u32) -> bool {
+        let now = (self.clock)();
+        self.failed_candidates
+            .get(&ip)
+            .is_some_and(|at| now.saturating_duration_since(*at) < FAILED_CANDIDATE_COOLDOWN)
+    }
+
     fn offered(&mut self, ip: u32, tcp_port: u16, udp_port: u16, user_hash: [u8; 16], connect_options: u8) {
-        if matches!(self.state, BuddyState::Connected | BuddyState::Serving)
-            || self.offers.len() >= MAX_OFFERS
-            || self.offers.iter().any(|offer| offer.ip == ip)
+        let now = (self.clock)();
+        self.forget_stale(now);
+        if self.link.is_some()
+            || !self.served.is_empty()
+            || self.connecting.len() >= MAX_OFFERS
+            || self.connecting.iter().any(|c| c.offer.ip == ip)
+            || self.is_failed_candidate(ip)
         {
             return;
         }
-        self.offers.push_back(Offer { ip, tcp_port, udp_port, user_hash, connect_options });
-        self.connect_next();
+        let offer = Offer { ip, tcp_port, udp_port, user_hash };
+        let attempt = self.next_attempt;
+        self.next_attempt = self.next_attempt.wrapping_add(1);
+        self.connecting.push(Connecting { attempt, offer, link: None });
+        self.actions.push(BuddyAction::Connect {
+            attempt,
+            address: SocketAddrV4::new(Ipv4Addr::from(ip), tcp_port),
+            user_hash,
+            connect_options,
+        });
     }
 
     fn asked(&mut self, ip: u32, _tcp_port: u16, _udp_port: u16, user_hash: [u8; 16], buddy_id: UInt128) -> bool {
         let now = (self.clock)();
-        self.forget_expected(now);
+        self.forget_stale(now);
         // A client we deal with already would mix up both uses of the link.
-        if self.state != BuddyState::None
-            || self.expected.len() >= MAX_EXPECTED
+        if !self.can_serve_another()
+            || self.is_in_silent_cool_off(ip, now)
             || (self.known)(ip)
-            || self.expected.iter().any(|e| e.ip == ip)
+            || self.served.contains_key(&buddy_id)
+            || self.served.values().any(|s| s.ip == ip)
+            || self.expected.iter().any(|e| e.ip == ip || e.buddy_id == buddy_id)
         {
             return false;
         }
-        self.expected.push(Expected { ip, user_hash, buddy_id, since: now });
+        if self.expected.len() >= MAX_PENDING_CLAIMS {
+            self.expected.pop_front();
+        }
+        self.expected.push_back(Expected { ip, user_hash, buddy_id, since: now });
         true
     }
 
     fn relay(&mut self, buddy_id: UInt128, file: UInt128, requester_ip: u32, requester_port: u16) -> bool {
-        if self.state != BuddyState::Serving || self.served_id != Some(buddy_id) {
+        let now = (self.clock)();
+        for served in self.served.values_mut() {
+            served.prune_windows(now);
+        }
+        let below_half = self.combined_relay_below_half();
+        let Some(served) = self.served.get_mut(&buddy_id) else {
+            return false;
+        };
+        if !served.allow_callback_sender(requester_ip, below_half, now) {
             return false;
         }
-        self.send(Callback { buddy_id, file, requester_ip, requester_port }.encode())
+        if !served.try_charge_bytes(RELAYED_CALLBACK_SIZE, now) {
+            return false;
+        }
+        served.had_activity = true;
+        served.link.send(Callback { buddy_id, file, requester_ip, requester_port }.encode())
     }
 
     fn release(&mut self) {
-        self.offers.clear();
         self.expected.clear();
-        if let Some(link) = self.connecting.take().and_then(|connecting| connecting.link) {
-            link.close();
+        for connecting in self.connecting.drain(..) {
+            if let Some(link) = connecting.link {
+                link.close();
+            }
         }
-        let open = self.link.take();
-        self.drop_link();
-        if let Some(open) = open {
+        if let Some(open) = self.link.take() {
             tracing::info!("Kad: buddy link to {} released", open.remote());
             open.close();
+        }
+        self.buddy = None;
+        for (_, served) in self.served.drain() {
+            tracing::info!("Kad: served buddy {} released", served.link.remote());
+            served.link.close();
         }
     }
 }

@@ -38,6 +38,8 @@ pub struct KadInfo {
     pub udp_firewalled: bool,
     pub udp_verified: bool,
     pub buddy: Buddy,
+    pub buddies_served: usize,
+    pub buddies_limit: usize,
     pub users: u64,
     pub files: u64,
 }

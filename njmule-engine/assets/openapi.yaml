@@ -3062,6 +3062,14 @@ components:
         buddy:
           type: string
           enum: [none, connecting, connected, serving]
+        buddiesServed:
+          type: integer
+          minimum: 0
+          description: Number of firewalled Kad nodes this node currently serves as a buddy.
+        buddiesLimit:
+          type: integer
+          minimum: 0
+          description: Effective maximum number of firewalled Kad nodes this node may serve as a buddy.
         users:
           type: integer
           format: int64

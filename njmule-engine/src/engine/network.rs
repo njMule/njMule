@@ -1660,6 +1660,12 @@ impl Network {
         {
             self.guard_state.write().unwrap_or_else(PoisonError::into_inner).limits = guard_limits(&self.applied);
         }
+        if was.max_served_buddies != self.applied.max_served_buddies
+            || was.upload_capacity_kibps != self.applied.upload_capacity_kibps
+            || was.max_connections != self.applied.max_connections
+        {
+            self.sync_buddy_limit();
+        }
         if was.ed2k_enabled && !self.applied.ed2k_enabled {
             self.with_session(|session, ctx| session.disconnect(ctx));
         }

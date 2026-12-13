@@ -74,7 +74,8 @@ impl Kind {
         match self {
             Self::Sources | Self::Keyword => 300,
             Self::Notes => 50,
-            Self::StoreSource | Self::StoreKeyword | Self::StoreNotes | Self::FindBuddy => 10,
+            Self::FindBuddy => 20,
+            Self::StoreSource | Self::StoreKeyword | Self::StoreNotes => 10,
             Self::Node | Self::NodeComplete | Self::UdpHelpers => 0,
         }
     }
