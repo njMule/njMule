@@ -74,15 +74,10 @@ in THIRD-PARTY.txt (generated from njmule-engine/Cargo.lock with
                                 1.0, and a few under BSD, Zlib or ISC
                                 licenses
     musl libc                   MIT License (linked statically into the
-                                headless executable of the static Linux
-                                archive, the amd64 Docker image and the
-                                Synology DSM package, each of which ships its
-                                license text beside it)
-    Distroless base image       the Debian 13 packages of Google's distroless
-    (arm64 Docker image only)   base image, such as glibc, zlib, OpenSSL, the
-                                CA certificates and the time zone data, each
-                                under its own license; their copyright files
-                                are in the image under /usr/share/doc
+                                headless executables of the static Linux
+                                archives, the Docker images and the Synology
+                                DSM package, each of which ships its license
+                                text beside it)
 
 Test-only dependencies (proptest, tempfile, x509-parser) and build tools
 (Rust, Cargo, Node.js, Vite, TypeScript, vue-tsc, Vitest, Prettier,

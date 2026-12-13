@@ -115,13 +115,10 @@ Prettier) are not distributed.
 
 ### Libraries linked statically
 
-The fully static Linux x64 executable, inside the Synology DSM package, the
-`njmule-<version>-linux-x64-static.tar.xz` archive and the `linux/amd64` Docker image, contains
-**musl libc** (MIT License), whose licence text ships with it.
-
-The `linux/arm64` Docker image runs the glibc executable on Google's distroless base image, whose
-Debian packages (glibc, zlib, OpenSSL, the CA certificates, the time zone data) keep their own
-licences; their copyright files are in the image under `/usr/share/doc`.
+The fully static Linux executables (x64 and arm64), inside the Synology DSM package, the
+`njmule-<version>-linux-x64-static.tar.xz` and `njmule-<version>-linux-arm64-static.tar.xz`
+archives and the `linux/amd64` and `linux/arm64` Docker images, contain **musl libc** (MIT
+License), whose licence text ships with them.
 
 ## The complete list
 

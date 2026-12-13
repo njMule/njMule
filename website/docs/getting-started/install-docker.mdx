@@ -14,8 +14,8 @@ The image holds only njMule's native executable: no runtime, no shell, no packag
 
 | Platform | Executable | Base |
 |---|---|---|
-| `linux/amd64` | the static one, linked with musl | empty (`scratch`) |
-| `linux/arm64` | the glibc one | distroless |
+| `linux/amd64` | static, linked with musl | empty (`scratch`) |
+| `linux/arm64` | static, linked with musl | empty (`scratch`) |
 
 It runs as user and group 1000, keeps all its data in the volume `/njmule`, and exposes three
 ports: 4662/TCP (eD2K), 4672/UDP (eD2K and Kad) and 4711/TCP (web interface). By default it starts
@@ -241,6 +241,6 @@ From a checkout of the repository:
 docker build -f packaging/docker/Dockerfile -t njmule .
 ```
 
-It compiles njMule from the sources inside the build, for the platform of the machine that builds
-it: on amd64 the static musl executable, on arm64 the glibc one. See
+It compiles njMule from the sources inside the build as a static musl executable for the platform
+of the machine that builds it (`linux/amd64` or `linux/arm64`). See
 [Building](/developer/building).

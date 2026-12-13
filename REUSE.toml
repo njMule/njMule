@@ -69,8 +69,8 @@ precedence = "override"
 SPDX-FileCopyrightText = "NONE"
 SPDX-License-Identifier = "CC0-1.0"
 
-# The license text of musl, linked statically into the Synology DSM executable and shipped with its
-# package: musl 1.2.5's COPYRIGHT unchanged.
+# The license text of musl, linked statically into the static Linux executables (Synology DSM,
+# linux-*-static archives and Docker images) and shipped beside them: musl 1.2.5's COPYRIGHT unchanged.
 [[annotations]]
 path = "packaging/synology/licenses/musl-COPYRIGHT"
 precedence = "override"
