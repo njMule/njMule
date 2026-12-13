@@ -171,6 +171,7 @@ mod kad_node_unusable_contacts_test;
 mod kad_notes_engine_test;
 mod kad_notes_simulation_test;
 mod kad_notes_test;
+mod kad_outbound_guard_test;
 mod kad_port_engine_test;
 mod kad_publisher_notes_test;
 mod kad_publisher_test;

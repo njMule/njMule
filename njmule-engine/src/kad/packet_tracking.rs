@@ -21,7 +21,7 @@ const BAN_DEBT_MS: i64 = 3 * MINUTE_MS;
 const MAX_CHALLENGES: usize = 1_000;
 
 // The requests each address may send a minute.
-fn per_minute(request: u8) -> Option<i64> {
+pub(crate) fn requests_per_minute(request: u8) -> Option<i64> {
     Some(match request {
         kad::BOOTSTRAP_REQ
         | kad::PUBLISH_NOTES_REQ
@@ -39,6 +39,11 @@ fn per_minute(request: u8) -> Option<i64> {
         kad::CALLBACK_REQ => 1,
         _ => return None,
     })
+}
+
+/// Maps `request` to the flood-control bucket it shares with related opcodes.
+pub(crate) fn bucket_opcode(request: u8) -> u8 {
+    if request == kad::FIREWALLED2_REQ { kad::FIREWALLED_REQ } else { request }
 }
 
 // The requests an answer may answer.
@@ -95,14 +100,14 @@ impl PacketTracking {
 
     /// Whether a request may be served; may ban the address.
     pub fn allow(&mut self, ip: u32, request: u8, now: Instant) -> bool {
-        let Some(per_minute) = per_minute(request) else {
+        let Some(per_minute) = requests_per_minute(request) else {
             return true;
         };
         if self.is_banned(ip, now) {
             return false;
         }
         // Firewall requests share one budget.
-        let kind = if request == kad::FIREWALLED2_REQ { kad::FIREWALLED_REQ } else { request };
+        let kind = bucket_opcode(request);
         let cost = MINUTE_MS.checked_div(per_minute).unwrap_or(MINUTE_MS);
         let Some(bucket) = self.buckets.get_mut(&(ip, kind)) else {
             self.buckets.insert((ip, kind), Bucket { tokens: MINUTE_MS.saturating_sub(cost), at: now });

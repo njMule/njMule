@@ -104,6 +104,16 @@ pub enum Requested {
 
 /// What a lookup sends.
 pub trait Requests {
+    /// Whether `contact` has outbound flood budget right now for a lookup (`ask`) request.
+    fn can_ask(&self, _kind: Kind, _contact: &Contact) -> bool {
+        true
+    }
+
+    /// Whether `contact` has outbound flood budget right now for the search or publish (`request`) packet(s).
+    fn can_request(&self, _kind: Kind, _contact: &Contact) -> bool {
+        true
+    }
+
     /// Asks `contact` for `count` contacts closer to the target.
     fn ask(&mut self, target: UInt128, kind: Kind, contact: &Contact, count: u8);
 
@@ -219,9 +229,12 @@ impl Lookup {
             if self.tried.len() >= first {
                 break;
             }
+            if !requests.can_ask(self.kind, &contact) {
+                continue;
+            }
             self.ask(&contact, self.kind.count(), self.started, requests);
         }
-        if self.tried.is_empty() {
+        if self.possible.is_empty() {
             self.stopped = true;
         }
     }
@@ -300,7 +313,7 @@ impl Lookup {
             }
             self.possible.insert(distance, *contact);
             self.referrers.entry(distance).or_default().insert(responder.ip);
-            if distance < responder_distance && self.is_among_best(distance) {
+            if distance < responder_distance && self.is_among_best(distance) && requests.can_ask(self.kind, contact) {
                 self.ask(contact, self.kind.count(), now, requests);
             }
         }
@@ -372,14 +385,20 @@ impl Lookup {
         let possible: Vec<(UInt128, Contact)> = self.possible.iter().map(|(d, c)| (*d, *c)).collect();
         for (distance, contact) in possible {
             if !self.tried.contains_key(&distance) {
-                self.ask(&contact, self.kind.count(), now, requests);
-                return;
+                if requests.can_ask(self.kind, &contact) {
+                    self.ask(&contact, self.kind.count(), now, requests);
+                    return;
+                }
+                continue;
             }
             if self.responded.contains(&contact.id) {
                 if self.is_waiting(distance, &contact) {
                     continue;
                 }
                 if self.kind.sends_value() && distance.top32() <= TOLERANCE && !self.requested.contains(&contact.id) {
+                    if !requests.can_request(self.kind, &contact) {
+                        continue;
+                    }
                     self.request(&contact, now, requests);
                     if self.stopped {
                         return;
@@ -416,7 +435,10 @@ impl Lookup {
     fn request_waiting(&mut self, now: Instant, requests: &mut impl Requests) {
         let possible: Vec<(UInt128, Contact)> = self.possible.iter().map(|(d, c)| (*d, *c)).collect();
         for (distance, contact) in possible {
-            if self.responded.contains(&contact.id) && self.is_waiting(distance, &contact) {
+            if self.responded.contains(&contact.id)
+                && self.is_waiting(distance, &contact)
+                && requests.can_request(self.kind, &contact)
+            {
                 self.request(&contact, now, requests);
                 if self.stopped {
                     return;
@@ -446,6 +468,9 @@ impl Lookup {
             return;
         }
         let again = *again;
+        if !requests.can_ask(self.kind, &again) {
+            return;
+        }
         self.re_asked = Some(again);
         requests.ask(self.target, self.kind, &again, RE_ASK_COUNT);
     }
