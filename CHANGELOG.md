@@ -21,6 +21,10 @@ All notable changes to this project are documented here. The format follows
   and server/Kad file publishing avoid repeated full-library clones, and UI polling no longer queues
   overlapping requests or reloads `/shared` on every hashed file.
 
+- Recovered or salvaged `known.met` files are now marked dirty so they are rewritten promptly,
+  files whose size changes without an mtime change during hashing are rescanned instead of recorded
+  inconsistently, and `DEBUG` logs now report why shared files are queued for hashing.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added
