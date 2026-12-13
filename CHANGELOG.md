@@ -10,6 +10,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-13
+
 ### Added
 
 - Save Upload Queue Waiting Time (`upload.saveWaitTime`, enabled by default under Options ->
@@ -45,7 +47,6 @@ All notable changes to this project are documented here. The format follows
 - Linux `.deb`, `.rpm` and `.tar.xz` packages (x64 and arm64) are now built on Debian 12
   (Bookworm, glibc 2.36) instead of Ubuntu 24.04 (glibc 2.39), fixing startup on Debian 12 and
   Raspberry Pi OS Bookworm systems (#383).
-
 - Recovered or salvaged `known.met` files are now marked dirty so they are rewritten promptly,
   files whose size changes without an mtime change during hashing are rescanned instead of recorded
   inconsistently, and `DEBUG` logs now report why shared files are queued for hashing.
