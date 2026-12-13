@@ -50,11 +50,6 @@ All notable changes to this project are documented here. The format follows
   5x slower than the fastest complete source (after a 10 s settling grace period), and excess
   sources beyond the remaining blocks are released cleanly so the fastest complete sources finish
   without tail stalls.
-- Save Upload Queue Waiting Time (`upload.saveWaitTime`, enabled by default under Options ->
-  Connection -> Limits): preserves queued peers' accumulated waiting times across restarts and
-  brief disconnections (12-hour TTL, 24-hour cap, no offline accumulation) in a dedicated
-  `upload_wait_times.dat` file so `clients.met` stays standard-compatible; SecureIdent-verified
-  peers keep their wait across IP changes while unsecured peers are bound to their IP (#381).
 - Kad lookup action packets (`PUBLISH_*_REQ`, `SEARCH_*_REQ`, `FINDBUDDY_REQ`) now echo the UDP
   verify key carried by `KADEMLIA2_RES` on lookup-owned contacts without mutating routing-table
   entries, and inbound `FIREWALLED2_REQ` requests without a valid receiver key are rejected
@@ -62,12 +57,22 @@ All notable changes to this project are documented here. The format follows
 - Kad outbound per-IP flood guard (`OutboundGuard`): mirrors remote Kad rate limits so heavy
   publishing and routing maintenance do not trigger 2-hour bans, while reserving lookup capacity
   for user searches and downloads.
-- Option **Auto clear completed downloads** (`download.autoClearCompleted`, imported from eMule's
-  `AutoClearCompleted`) under **Options → Directories → Downloads** to remove downloads from the
-  list automatically once they finish while keeping the files in the incoming folder (#384).
 - Kad local outage detection (`NetworkWatch`): distinguishes a local uplink drop or system sleep
   from contacts disappearing, keeping routing-table contacts alive and undoing unanswered checks
   started during the silence until network traffic returns.
+
+## [0.9.0] - 2026-12-13
+
+### Added
+
+- Save Upload Queue Waiting Time (`upload.saveWaitTime`, enabled by default under Options ->
+  Connection -> Limits): preserves queued peers' accumulated waiting times across restarts and
+  brief disconnections (12-hour TTL, 24-hour cap, no offline accumulation) in a dedicated
+  `upload_wait_times.dat` file so `clients.met` stays standard-compatible; SecureIdent-verified
+  peers keep their wait across IP changes while unsecured peers are bound to their IP (#381).
+- Option **Auto clear completed downloads** (`download.autoClearCompleted`, imported from eMule's
+  `AutoClearCompleted`) under **Options → Directories → Downloads** to remove downloads from the
+  list automatically once they finish while keeping the files in the incoming folder (#384).
 - Static headless Linux archive for arm64 (`njmule-<version>-linux-arm64-static.tar.xz`), linked
   with musl so it needs no system C library.
 - Shared-file exclusion filter (**Options → Directories → Shared Files → Exclude from sharing**,
@@ -93,7 +98,6 @@ All notable changes to this project are documented here. The format follows
 - Linux `.deb`, `.rpm` and `.tar.xz` packages (x64 and arm64) are now built on Debian 12
   (Bookworm, glibc 2.36) instead of Ubuntu 24.04 (glibc 2.39), fixing startup on Debian 12 and
   Raspberry Pi OS Bookworm systems (#383).
-
 - Recovered or salvaged `known.met` files are now marked dirty so they are rewritten promptly,
   files whose size changes without an mtime change during hashing are rescanned instead of recorded
   inconsistently, and `DEBUG` logs now report why shared files are queued for hashing.
