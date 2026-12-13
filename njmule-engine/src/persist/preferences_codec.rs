@@ -164,6 +164,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
         bool_key("search.store", |p| p.store_searches, |p, v| p.store_searches = v),
         bool_key("download.addPaused", |p| p.add_downloads_paused, |p, v| p.add_downloads_paused = v),
         name_key("download.startNext", |p| p.next_download.name(), |p, v: NextDownload| p.next_download = v),
+        bool_key("download.autoClearCompleted", |p| p.auto_clear_completed, |p, v| p.auto_clear_completed = v),
         int_key("server.deadRetries", |p| p.dead_server_retries, |p, v| p.dead_server_retries = v),
         bool_key("server.addFromServer", |p| p.add_servers_from_server, |p, v| p.add_servers_from_server = v),
         bool_key("server.addFromClients", |p| p.add_servers_from_clients, |p, v| p.add_servers_from_clients = v),

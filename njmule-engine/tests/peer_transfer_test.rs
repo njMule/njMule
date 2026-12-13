@@ -17,7 +17,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use njmule_engine::api::download_info::DownloadInfo;
+use njmule_engine::api::download_info::{DownloadInfo, DownloadStatus};
 use njmule_engine::api::ed2k_link::Ed2kLink;
 use njmule_engine::api::engine_event::EngineEvent;
 use njmule_engine::api::file_comment::FileComment;
@@ -27,6 +27,7 @@ use njmule_engine::api::shared_file_info::SharedFileInfo;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
 use njmule_engine::config::shared_files_visibility::SharedFilesVisibility;
+use njmule_engine::download::finished_downloads::FinishedDownloads;
 use njmule_engine::engine::Engine;
 use njmule_engine::persist::format::clients_met::{self, Credit};
 use rand::rngs::StdRng;
@@ -40,6 +41,7 @@ const WAIT: Duration = Duration::from_secs(60);
 struct Lab {
     dir: TempDir,
     uploader_settings: String,
+    downloader_settings: String,
     uploader_root: Option<PathBuf>,
     uploader: Option<Engine>,
     shared: Option<SharedFileInfo>,
@@ -56,6 +58,7 @@ impl Lab {
         Self {
             dir: TempDir::new().unwrap(),
             uploader_settings: String::new(),
+            downloader_settings: String::new(),
             uploader_root: None,
             uploader: None,
             shared: None,
@@ -74,6 +77,10 @@ impl Lab {
 
     fn given_the_uploader_sends_at_most_kibps(&mut self, kibps: u32) {
         self.uploader_settings = format!("limits.uploadKiBps={kibps}\n");
+    }
+
+    fn given_the_downloader_auto_clears_completed_downloads(&mut self) {
+        self.downloader_settings = "download.autoClearCompleted=true\n".to_owned();
     }
 
     async fn given_an_uploader_sharing_random_bytes(&mut self, name: &str, size: usize) {
@@ -126,7 +133,7 @@ impl Lab {
 
     async fn given_a_downloader(&mut self) {
         let root = self.dir.path().join("downloader");
-        let engine = start_engine(&root, "").await;
+        let engine = start_engine(&root, &self.downloader_settings).await;
         self.downloader_root = Some(root);
         self.downloader = Some(engine);
     }
@@ -174,6 +181,10 @@ impl Lab {
         self.browsed = self.browse_the_uploader().await;
     }
 
+    async fn when_the_downloader_downloads_the_whole_file_from_the_uploader(&self) {
+        self.given_the_downloader_downloaded_the_whole_file_from_the_uploader_at("127.0.0.1").await;
+    }
+
     async fn when_the_downloader_waits_to_hear_what_peers_say_of_the_file(&mut self) {
         let deadline = Instant::now() + WAIT;
         let hash = self.shared.as_ref().unwrap().hash;
@@ -211,6 +222,26 @@ impl Lab {
     fn then_the_downloader_heard_only_the_uploaders_comment(&self) {
         assert_eq!(self.heard.len(), 1);
         assert_eq!(self.heard[0].comment, *self.comment.as_ref().unwrap());
+    }
+
+    async fn then_the_downloader_lists_the_completed_download(&self) {
+        let hash = self.shared.as_ref().unwrap().hash;
+        let downloads = self.downloader.as_ref().unwrap().downloads().await;
+        assert_eq!(downloads.len(), 1);
+        assert_eq!(downloads[0].hash, hash);
+        assert_eq!(downloads[0].status, DownloadStatus::Complete);
+        let kept = FinishedDownloads::load(&self.downloader_root.as_ref().unwrap().join("config"));
+        assert_eq!(kept.downloads().map(|d| d.hash).collect::<Vec<_>>(), [hash]);
+    }
+
+    async fn then_the_downloader_does_not_list_the_completed_download_but_shares_it(&self) {
+        let hash = self.shared.as_ref().unwrap().hash;
+        let downloader = self.downloader.as_ref().unwrap();
+        assert!(downloader.downloads().await.is_empty());
+        let kept = FinishedDownloads::load(&self.downloader_root.as_ref().unwrap().join("config"));
+        assert_eq!(kept.downloads().count(), 0);
+        let shared = downloader.shared_files().await;
+        assert!(shared.iter().any(|f| f.hash == hash), "completed file should still be shared");
     }
 
     async fn add_the_file_with_the_uploader_as_source(&self, host: &str) -> DownloadInfo {
@@ -320,5 +351,30 @@ async fn should_let_a_downloader_hear_what_the_uploader_says_of_the_file() {
     t.when_the_downloader_waits_to_hear_what_peers_say_of_the_file().await;
 
     t.then_the_downloader_heard_only_the_uploaders_comment();
+    t.stop().await;
+}
+
+#[tokio::test]
+async fn should_keep_a_completed_download_in_the_list_by_default() {
+    let mut t = Lab::new();
+    t.given_an_uploader_sharing_random_bytes("keep.bin", 64_000).await;
+    t.given_a_downloader().await;
+
+    t.when_the_downloader_downloads_the_whole_file_from_the_uploader().await;
+
+    t.then_the_downloader_lists_the_completed_download().await;
+    t.stop().await;
+}
+
+#[tokio::test]
+async fn should_clear_a_completed_download_from_the_list_when_auto_clear_is_on() {
+    let mut t = Lab::new();
+    t.given_an_uploader_sharing_random_bytes("clear.bin", 64_000).await;
+    t.given_the_downloader_auto_clears_completed_downloads();
+    t.given_a_downloader().await;
+
+    t.when_the_downloader_downloads_the_whole_file_from_the_uploader().await;
+
+    t.then_the_downloader_does_not_list_the_completed_download_but_shares_it().await;
     t.stop().await;
 }

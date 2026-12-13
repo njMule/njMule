@@ -504,6 +504,7 @@ export const PAGES: Page[] = [
                         },
                         { label: 'IDS_STARTNEXTFILE' },
                     ),
+                    toggle('download.autoClearCompleted', 'IDS_AUTOREMOVEFD'),
                     toggle('files.cleanUpNewNames', 'IDS_AUTOCLEANUPFN'),
                     one(
                         { key: 'files.nameCleanups', kind: 'text', grow: true, columns: 30 },

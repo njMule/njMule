@@ -62,6 +62,7 @@ describe('settings', () => {
 
     it.each([
         ['net.tcpPort', 'IDS_PW_CLIENTPORT (TCP)'],
+        ['download.autoClearCompleted', 'IDS_AUTOREMOVEFD'],
         ['proxy.port', 'nj.proxy.host'],
         ['proxy.password', 'nj.proxy.user'],
         ['notify.smtpPort', 'IDS_SMTPSERVER'],
