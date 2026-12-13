@@ -18,6 +18,7 @@ use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_channel::UpdateChannel;
 use crate::config::update_install_time::UpdateInstallTime;
 use crate::config::update_mode::UpdateMode;
+use crate::files::disk_load_limiter;
 use crate::files::share_exclude::ShareExcludeFilter;
 use crate::security::ip_whitelist;
 use crate::util::white_space::strip;
@@ -134,6 +135,8 @@ pub struct Preferences {
     pub shared_files_visibility: SharedFilesVisibility,
     /// File name patterns excluded from sharing, one per line (see [`invalid_share_exclude_entry`]).
     pub share_exclude: String,
+    /// Target disk load percentage (10–100) while hashing shared files; 100 runs at full speed.
+    pub hashing_disk_load: u32,
     pub preview_first: bool,
     pub video_player: String,
     pub video_player_args: String,
@@ -225,6 +228,7 @@ impl Default for Preferences {
             upload_slot_speed_kibps: 0,
             shared_files_visibility: SharedFilesVisibility::Nobody,
             share_exclude: String::new(),
+            hashing_disk_load: disk_load_limiter::DEFAULT_PERCENT,
             preview_first: false,
             video_player: String::new(),
             video_player_args: String::new(),
@@ -281,6 +285,12 @@ impl Preferences {
         range("uploadQueueSize", self.upload_queue_size, MIN_UPLOAD_QUEUE, MAX_UPLOAD_QUEUE)?;
         range("maxUploadSlots", self.max_upload_slots, 0, MAX_UPLOAD_SLOTS)?;
         range("uploadSlotSpeedKiBps", self.upload_slot_speed_kibps, 0, MAX_RATE_KIBPS)?;
+        range(
+            "hashingDiskLoad",
+            self.hashing_disk_load,
+            disk_load_limiter::MIN_PERCENT,
+            disk_load_limiter::MAX_PERCENT,
+        )?;
         self.video_player = strip(&self.video_player).to_owned();
         self.video_player_args = strip(&self.video_player_args).to_owned();
         self.bind_interface = strip(&self.bind_interface).to_owned();

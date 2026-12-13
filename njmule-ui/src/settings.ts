@@ -567,6 +567,14 @@ export const PAGES: Page[] = [
                         },
                         { label: 'nj.settings.shareExclude', hint: 'nj.settings.shareExcludeHint', wide: true },
                     ),
+                    one(
+                        { key: 'files.hashingDiskLoad', kind: 'number', min: 10, max: 100 },
+                        {
+                            label: 'nj.settings.hashingDiskLoad',
+                            suffix: ' %',
+                            hint: 'nj.settings.hashingDiskLoadHint',
+                        },
+                    ),
                 ],
             },
         ],

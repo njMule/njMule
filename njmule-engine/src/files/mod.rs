@@ -5,6 +5,7 @@
 
 pub mod cancelled_files;
 pub mod comment_filter;
+pub mod disk_load_limiter;
 pub mod file_comments;
 pub mod file_types;
 pub mod hash;

@@ -71,6 +71,7 @@ mod default_lists_kad_test;
 mod default_lists_test;
 mod desktop_system_test;
 mod disk_images_test;
+mod disk_load_limiter_test;
 mod download_a4af_test;
 mod download_callback_test;
 mod download_completion_test;

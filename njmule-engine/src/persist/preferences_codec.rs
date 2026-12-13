@@ -120,6 +120,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
         text_key("comments.filter", |p| p.comment_filter.clone(), |p, v| p.comment_filter = v),
         text_key("files.nameCleanups", |p| p.name_cleanups.clone(), |p, v| p.name_cleanups = v),
         bool_key("files.cleanUpNewNames", |p| p.clean_up_new_names, |p, v| p.clean_up_new_names = v),
+        int_key("files.hashingDiskLoad", |p| p.hashing_disk_load, |p, v| p.hashing_disk_load = v),
         bool_key("notify.sound", |p| p.notification_sound, |p, v| p.notification_sound = v),
         bool_key("system.preventSleep", |p| p.prevent_sleep, |p, v| p.prevent_sleep = v),
         bool_key("geo.countries", |p| p.show_countries, |p, v| p.show_countries = v),

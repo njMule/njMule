@@ -20,6 +20,7 @@ use crate::api::ed2k_link::FileLink;
 use crate::api::shared_directory::{self, SharedDirectory};
 use crate::api::shared_file_info::Statistics;
 use crate::api::upload_priority::UploadPriority;
+use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::aich_tree::AichTree;
 use crate::files::hash::file_hasher::{self, FileHashes};
 use crate::files::hash::{aich_recovery, ed2k};
@@ -1318,6 +1319,17 @@ pub fn hash_checked(found: &Found) -> (Result<FileHashes, String>, AfterHash) {
     (hashes, after)
 }
 
+/// As [`hash_checked`], throttling disk reads through `limiter` and cancelling promptly on `stop`.
+pub fn hash_checked_with(
+    found: &Found,
+    limiter: &mut DiskLoadLimiter,
+    stop: &StopSignal,
+) -> (Result<FileHashes, String>, AfterHash) {
+    let hashes = hash_with(found, limiter, stop).map_err(|e| e.to_string());
+    let after = after_hash(&found.path);
+    (hashes, after)
+}
+
 fn after_hash(path: &Path) -> AfterHash {
     match fs::symlink_metadata(path) {
         Ok(now) => AfterHash::Present { size: now.len(), mtime: mtime(&now) },
@@ -1344,6 +1356,31 @@ pub fn hash(found: &Found) -> io::Result<FileHashes> {
                 tracing::debug!("Cannot read {} yet: {e}", found.path.display());
                 attempt = attempt.saturating_add(1);
                 std::thread::sleep(HASH_RETRY_DELAY);
+            }
+            hashed => return hashed,
+        }
+    }
+}
+
+fn hash_with(found: &Found, limiter: &mut DiskLoadLimiter, stop: &StopSignal) -> io::Result<FileHashes> {
+    let mut attempt = 1;
+    loop {
+        match file_hasher::hash_file_with(&found.path, limiter) {
+            Err(e)
+                if attempt < HASH_ATTEMPTS
+                    && !matches!(
+                        e.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::PermissionDenied
+                            | io::ErrorKind::UnexpectedEof
+                            | io::ErrorKind::Interrupted
+                    ) =>
+            {
+                tracing::debug!("Cannot read {} yet: {e}", found.path.display());
+                attempt = attempt.saturating_add(1);
+                if stop.wait(HASH_RETRY_DELAY) {
+                    return Err(io::Error::new(io::ErrorKind::Interrupted, "hashing cancelled"));
+                }
             }
             hashed => return hashed,
         }

@@ -74,6 +74,7 @@ fn should_round_trip_through_the_file() {
         name_cleanups: "dvdrip|sponsored".to_owned(),
         search_spam_filter: false,
         clean_up_new_names: true,
+        hashing_disk_load: 75,
         auto_clear_completed: true,
         update_mode: UpdateMode::Download,
         update_install_time: UpdateInstallTime::ExitOrNight,
@@ -96,6 +97,7 @@ fn should_round_trip_through_the_file() {
     for part in [
         "net.tcpPort=12345",
         "download.autoClearCompleted=true",
+        "files.hashingDiskLoad=75",
         "upload.maxSlots=6",
         "upload.slotSpeedKiBps=40",
         "upload.saveWaitTime=false",
