@@ -58,6 +58,61 @@ pub trait Transport: Send {
     );
 }
 
+/// Snapshot of `nodes.dat` and the Kad index files, ready to be serialised and written off the engine's task.
+pub struct KadSnapshot {
+    config_dir: PathBuf,
+    nodes: Vec<nodes_dat::Contact>,
+    keywords: kad_index_files::KeywordIndex,
+    sources: kad_index_files::SourceIndex,
+    notes: kad_index_files::SourceIndex,
+    loads: kad_index_files::LoadIndex,
+}
+
+impl KadSnapshot {
+    pub fn write(self) {
+        let file = self.config_dir.join(NODES_FILE);
+        if self.nodes.is_empty() || (self.nodes.len() < MIN_SAVED_CONTACTS && file.exists()) {
+            tracing::debug!("Keeping {NODES_FILE}: only {} contacts heard from", self.nodes.len());
+        } else {
+            match nodes_dat::write(&self.nodes) {
+                Ok(data) => {
+                    if let Err(e) = atomic_files::write(&file, &data) {
+                        tracing::warn!("Cannot save the Kad contacts: {e}");
+                    }
+                }
+                Err(e) => tracing::warn!("Cannot save the Kad contacts: {e}"),
+            }
+        }
+        write_index_file(
+            &self.config_dir,
+            KEYWORD_INDEX_FILE,
+            kad_index_files::write_keywords(&self.keywords).map_err(|e| e.to_string()),
+        );
+        write_index_file(
+            &self.config_dir,
+            SOURCE_INDEX_FILE,
+            kad_index_files::write_sources(&self.sources).map_err(|e| e.to_string()),
+        );
+        write_index_file(
+            &self.config_dir,
+            NOTE_INDEX_FILE,
+            kad_index_files::write_sources(&self.notes).map_err(|e| e.to_string()),
+        );
+        write_index_file(
+            &self.config_dir,
+            LOAD_INDEX_FILE,
+            kad_index_files::write_load(&self.loads).map_err(|e| e.to_string()),
+        );
+    }
+}
+
+fn write_index_file(config_dir: &Path, name: &str, data: Result<Vec<u8>, String>) {
+    let written = data.and_then(|data| atomic_files::write(&config_dir.join(name), &data).map_err(|e| e.to_string()));
+    if let Err(e) = written {
+        tracing::warn!("Cannot save {name}: {e}");
+    }
+}
+
 /// What the node needs from the client around it.
 pub trait Host: Send {
     /// Connects to `ip:port` over TCP to prove to that node it is reachable.
@@ -443,6 +498,8 @@ pub struct KadNode {
     udp_open_nodes: u32,
     self_lookup_done: bool,
     was_open: bool,
+    defer_saves: bool,
+    save_due: bool,
 }
 
 impl KadNode {
@@ -507,12 +564,41 @@ impl KadNode {
             udp_open_nodes: 0,
             self_lookup_done: false,
             was_open: false,
+            defer_saves: false,
+            save_due: false,
         }
     }
 
     /// Where the buddy links are kept; none until set.
     pub fn use_buddies(&mut self, links: Box<dyn Buddies>) {
         self.buddies = links;
+    }
+
+    /// Defers periodic saves in [`Self::tick`] so the caller can write them off the engine's task via
+    /// [`Self::take_deferred_save`].
+    pub fn defer_periodic_saves(&mut self) {
+        self.defer_saves = true;
+    }
+
+    /// Takes a pending periodic save snapshot when [`Self::defer_periodic_saves`] is enabled and a save is due.
+    pub fn take_deferred_save(&mut self) -> Option<KadSnapshot> {
+        if !self.save_due {
+            return None;
+        }
+        self.save_due = false;
+        let wall = wall_seconds();
+        let now = self.ticks((self.clock)());
+        let nodes = self
+            .table
+            .bootstrap_contacts(nodes_dat::MAX_WRITTEN, is_known_live, &mut self.random)
+            .into_iter()
+            .map(KadContact::record)
+            .collect();
+        let keywords = self.index.keyword_file(self.identity.id(), wall, now);
+        let sources = self.index.source_file(wall, now);
+        let notes = self.index.note_file(wall, now);
+        let loads = self.index.load_file(wall, now);
+        Some(KadSnapshot { config_dir: self.config_dir.clone(), nodes, keywords, sources, notes, loads })
     }
 
     pub fn id(&self) -> UInt128 {
@@ -1180,8 +1266,12 @@ impl KadNode {
         }
         if now >= self.next_save {
             self.next_save = later(now, SAVE_EVERY);
-            self.save_nodes();
-            self.save_index();
+            if self.defer_saves {
+                self.save_due = true;
+            } else {
+                self.save_nodes();
+                self.save_index();
+            }
         }
         if now >= self.next_self_lookup && self.table.size() > 0 {
             self.next_self_lookup = later(now, SELF_LOOKUP_EVERY);

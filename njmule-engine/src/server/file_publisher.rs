@@ -61,6 +61,12 @@ impl FilePublisher {
         self.needed = true;
     }
 
+    /// Whether an offer may be sent at `now` on a connected session; callers can skip building the offer list when
+    /// false.
+    pub fn is_due(&self, now: Instant, id: Option<IdChange>) -> bool {
+        id.is_some() && self.needed && self.next.is_some_and(|next| now >= next)
+    }
+
     /// The offer due now, if any: the files not offered yet, in a packet for the server we are on.
     pub fn tick(
         &mut self,

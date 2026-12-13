@@ -14,6 +14,12 @@ All notable changes to this project are documented here. The format follows
 
 - Kad no longer connects automatically at startup when **Autoconnect on startup** (`net.autoConnect`)
   is disabled.
+- The engine no longer freezes or stalls downloads and the web/desktop UI while hashing large
+  libraries or after hours of operation: `known.met`, `known2_64.met` (now streamed without a large
+  buffer), `clients.met`, and Kad periodic saves run off the network task with debouncing during
+  hashing, malformed peer packets no longer trigger synchronous disk flushes, shared-list browsing
+  and server/Kad file publishing avoid repeated full-library clones, and UI polling no longer queues
+  overlapping requests or reloads `/shared` on every hashed file.
 
 ## [0.8.0] - 2026-12-10
 

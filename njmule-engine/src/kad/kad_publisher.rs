@@ -6,6 +6,7 @@
 //! Only a node that is ready and reachable publishes.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
@@ -27,6 +28,9 @@ const START_EVERY: Duration = Duration::from_secs(2);
 const MAX_KEYWORD_PUBLISHES: usize = 3;
 const MAX_SOURCE_PUBLISHES: usize = 4;
 const MAX_NOTE_PUBLISHES: usize = 1;
+
+/// Looks up our local comment on a file hash.
+pub type CommentLookup<'a> = &'a dyn Fn(&[u8; 16]) -> Option<FileComment>;
 
 /// A file we share; `complete` is false for the checked parts of a download.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -72,6 +76,13 @@ pub trait Node {
     fn publish_note(&mut self, hash: [u8; 16], name: &str, size: u64) -> bool;
 }
 
+#[derive(Debug)]
+struct KeywordCache {
+    snapshot: Arc<[Shared]>,
+    by_keyword: IndexMap<String, Vec<usize>>,
+    next_ready: Option<Instant>,
+}
+
 #[derive(Debug, Default)]
 pub struct KadPublisher {
     keyword_done: HashMap<String, Instant>,
@@ -88,6 +99,9 @@ pub struct KadPublisher {
     last_keyword: Option<String>,
     last_source: Option<[u8; 16]>,
     last_note: Option<[u8; 16]>,
+    // Cached keyword index and earliest re-publish times for the current shared-files snapshot.
+    keyword_cache: Option<KeywordCache>,
+    source_ready: Option<(Arc<[Shared]>, Instant)>,
 }
 
 impl KadPublisher {
@@ -95,26 +109,27 @@ impl KadPublisher {
         Self::default()
     }
 
+    /// Whether any publish step may run at `now`; callers can skip preparing snapshots when false.
+    pub fn is_due(&self, node: &dyn Node, now: Instant) -> bool {
+        if !node.is_ready() || !node.is_connected() || !node.is_reachable() {
+            return false;
+        }
+        if node.buddy_ip() != self.last_buddy {
+            return true;
+        }
+        (is_due(self.next_keyword, now) && node.running_keyword_publishes() < MAX_KEYWORD_PUBLISHES)
+            || (is_due(self.next_source, now) && node.running_source_publishes() < MAX_SOURCE_PUBLISHES)
+            || (is_due(self.next_note, now) && node.running_note_publishes() < MAX_NOTE_PUBLISHES)
+    }
+
     /// Runs every second: starts at most one keyword, one source and one note publish every two seconds, of the
     /// `shared` files with our `comments` on them. A new buddy has every source published again at once: the old ones
     /// point to the buddy we left.
-    pub fn tick(
-        &mut self,
-        node: &mut dyn Node,
-        shared: &[Shared],
-        comments: &dyn Fn(&[u8; 16]) -> Option<FileComment>,
-        now: Instant,
-    ) {
+    pub fn tick(&mut self, node: &mut dyn Node, shared: &[Shared], comments: CommentLookup<'_>, now: Instant) {
         if !node.is_ready() || !node.is_connected() || !node.is_reachable() {
             return;
         }
-        let buddy = node.buddy_ip();
-        if buddy != self.last_buddy {
-            self.last_buddy = buddy;
-            if buddy != 0 {
-                self.source_done.clear();
-            }
-        }
+        self.check_buddy(node);
         let next = now.checked_add(START_EVERY);
         if is_due(self.next_keyword, now) && node.running_keyword_publishes() < MAX_KEYWORD_PUBLISHES {
             self.next_keyword = next;
@@ -127,6 +142,154 @@ impl KadPublisher {
         if is_due(self.next_note, now) && node.running_note_publishes() < MAX_NOTE_PUBLISHES {
             self.next_note = next;
             self.publish_one_note(node, shared, comments, now);
+        }
+    }
+
+    /// As [`Self::tick`], reusing a cached keyword index across ticks while `shared` points to the same snapshot;
+    /// pass `None` for `comments` when no file has a local comment.
+    pub fn tick_snapshot(
+        &mut self,
+        node: &mut dyn Node,
+        shared: &Arc<[Shared]>,
+        comments: Option<CommentLookup<'_>>,
+        now: Instant,
+    ) {
+        if !node.is_ready() || !node.is_connected() || !node.is_reachable() {
+            return;
+        }
+        self.check_buddy(node);
+        let next = now.checked_add(START_EVERY);
+        if is_due(self.next_keyword, now) && node.running_keyword_publishes() < MAX_KEYWORD_PUBLISHES {
+            self.next_keyword = next;
+            self.publish_one_keyword_cached(node, shared, now);
+        }
+        if is_due(self.next_source, now) && node.running_source_publishes() < MAX_SOURCE_PUBLISHES {
+            self.next_source = next;
+            self.publish_one_source_cached(node, shared, now);
+        }
+        if is_due(self.next_note, now) && node.running_note_publishes() < MAX_NOTE_PUBLISHES {
+            self.next_note = next;
+            match comments {
+                Some(comments) => self.publish_one_note(node, shared, comments, now),
+                None => self.note_done.clear(),
+            }
+        }
+    }
+
+    fn check_buddy(&mut self, node: &dyn Node) {
+        let buddy = node.buddy_ip();
+        if buddy != self.last_buddy {
+            self.last_buddy = buddy;
+            if buddy != 0 {
+                self.source_done.clear();
+                self.source_ready = None;
+            }
+        }
+    }
+
+    fn publish_one_keyword_cached(&mut self, node: &mut dyn Node, shared: &Arc<[Shared]>, now: Instant) {
+        let valid = self.keyword_cache.as_ref().is_some_and(|cache| Arc::ptr_eq(&cache.snapshot, shared));
+        if !valid {
+            let mut by_keyword: IndexMap<String, Vec<usize>> = IndexMap::new();
+            for (index, file) in shared.iter().enumerate() {
+                if !file.complete {
+                    continue;
+                }
+                for word in keywords::of(&file.name) {
+                    by_keyword.entry(word).or_default().push(index);
+                }
+            }
+            self.keyword_cache = Some(KeywordCache { snapshot: Arc::clone(shared), by_keyword, next_ready: None });
+        }
+        let Some(cache) = self.keyword_cache.as_mut() else {
+            return;
+        };
+        if cache.next_ready.is_some_and(|ready| now < ready) {
+            return;
+        }
+        let total = cache.by_keyword.len();
+        if total == 0 {
+            return;
+        }
+        let start_at = self
+            .last_keyword
+            .as_ref()
+            .and_then(|last| cache.by_keyword.get_index_of(last))
+            .map_or(0, |last| last.saturating_add(1).checked_rem(total).unwrap_or(0));
+        let mut earliest: Option<Instant> = None;
+        for step in 0..total {
+            let at = start_at.saturating_add(step).checked_rem(total).unwrap_or(0);
+            let Some((word, indices)) = cache.by_keyword.get_index(at) else {
+                continue;
+            };
+            if let Some(done) = self.keyword_done.get(word)
+                && now.saturating_duration_since(*done) < KEYWORD_EVERY
+            {
+                if let Some(ready) = done.checked_add(KEYWORD_EVERY) {
+                    earliest = Some(earliest.map_or(ready, |best| best.min(ready)));
+                }
+                continue;
+            }
+            self.last_keyword = Some(word.clone());
+            if indices.is_empty() {
+                return;
+            }
+            let start = self.keyword_start.get(word).copied().unwrap_or(0).checked_rem(indices.len()).unwrap_or(0);
+            let entries: Vec<Entry> = indices
+                .iter()
+                .cycle()
+                .skip(start)
+                .take(indices.len().min(FILES_PER_KEYWORD))
+                .filter_map(|&index| shared.get(index))
+                .map(|file| Entry { id: UInt128::from_big_endian(file.hash), tags: tags(file) })
+                .collect();
+            let published = entries.len();
+            if node.publish_keyword(word, entries) {
+                self.keyword_done.insert(word.clone(), now);
+                self.keyword_start
+                    .insert(word.clone(), start.saturating_add(published).checked_rem(indices.len()).unwrap_or(0));
+            }
+            cache.next_ready = None;
+            return;
+        }
+        cache.next_ready = earliest;
+    }
+
+    fn publish_one_source_cached(&mut self, node: &mut dyn Node, shared: &Arc<[Shared]>, now: Instant) {
+        if self.source_ready.as_ref().is_some_and(|(snap, ready)| Arc::ptr_eq(snap, shared) && now < *ready) {
+            return;
+        }
+        let total = shared.len();
+        if total == 0 {
+            return;
+        }
+        let start_at = self
+            .last_source
+            .and_then(|last| shared.iter().position(|file| file.hash == last))
+            .map_or(0, |last| last.saturating_add(1).checked_rem(total).unwrap_or(0));
+        let mut earliest: Option<Instant> = None;
+        for step in 0..total {
+            let at = start_at.saturating_add(step).checked_rem(total).unwrap_or(0);
+            let Some(file) = shared.get(at) else {
+                continue;
+            };
+            if let Some(done) = self.source_done.get(&file.hash)
+                && now.saturating_duration_since(*done) < SOURCE_EVERY
+            {
+                if let Some(ready) = done.checked_add(SOURCE_EVERY) {
+                    earliest = Some(earliest.map_or(ready, |best| best.min(ready)));
+                }
+                continue;
+            }
+            self.last_source = Some(file.hash);
+            if node.publish_source(file.hash, file.size) {
+                self.source_done.insert(file.hash, now);
+            }
+            self.source_ready = None;
+            return;
+        }
+        if let Some(ready) = earliest {
+            self.source_ready = Some((Arc::clone(shared), ready));
         }
     }
 

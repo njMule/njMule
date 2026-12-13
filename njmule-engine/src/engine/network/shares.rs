@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use tokio::sync::mpsc;
+use tokio::task::JoinHandle;
 
 use super::{Network, Tick};
 use crate::api::engine_status::HashingStatus;
@@ -20,7 +21,7 @@ use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
 use crate::api::upload_priority::UploadPriority;
 use crate::files::hash::file_hasher::FileHashes;
-use crate::files::shared_files::{self, Changes, Found, Listing, Sharing};
+use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, Sharing};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
 use crate::upload::upload_manager::{FileCounts, UploadManager};
@@ -29,6 +30,8 @@ use crate::upload::upload_manager::{FileCounts, UploadManager};
 const RESCAN_DELAY: Duration = Duration::from_secs(5);
 /// A change in a shared folder is looked at this long after the last of a burst, such as a file being copied.
 const WATCH_DELAY: Duration = Duration::from_secs(5);
+/// How often `known.met` and `known2_64.met` are checkpointed to disk while a hashing batch is still running.
+const HASHING_SAVE_INTERVAL: Duration = Duration::from_secs(60);
 
 /// What the network keeps of its scans.
 pub(super) struct SharesSide {
@@ -40,6 +43,10 @@ pub(super) struct SharesSide {
     next_scan: Instant,
     // When the folders last changed, a scan follows a moment later; the rescans every ten minutes go on meanwhile.
     changed_scan: Option<Instant>,
+    // Background write of `known.met` / `known2_64.met` in flight, serialized so only one runs at a time.
+    saving: Option<JoinHandle<()>>,
+    // Earliest time to checkpoint while a hashing batch is running; cleared once hashing finishes.
+    next_hashing_save: Option<Instant>,
     // The folders read, watched for changes; none where the system watches nothing.
     watch: Option<Arc<Mutex<Watch>>>,
     // The incoming and private folders of the last scan, whose change asks for another.
@@ -141,8 +148,8 @@ impl SharesSide {
                 if ticks.send(Tick::Hashing(found.clone())).is_err() {
                     return;
                 }
-                let hashes = shared_files::hash(&found).map_err(|e| e.to_string());
-                if ticks.send(Tick::Hashed(found, hashes)).is_err() {
+                let (hashes, after) = shared_files::hash_checked(&found);
+                if ticks.send(Tick::Hashed(found, hashes, after)).is_err() {
                     return;
                 }
             }
@@ -156,6 +163,8 @@ impl SharesSide {
             again: false,
             next_scan: Instant::now(),
             changed_scan: None,
+            saving: None,
+            next_hashing_save: None,
             watch,
             folders: (Vec::new(), Vec::new()),
             priorities: Arc::default(),
@@ -269,13 +278,13 @@ impl Network {
         }
     }
 
-    pub(super) fn shares_hashed(&mut self, found: Found, hashes: Result<FileHashes, String>) {
+    pub(super) fn shares_hashed(&mut self, found: Found, hashes: Result<FileHashes, String>, after: AfterHash) {
         let name = found.name.clone();
         if self.shares.current_hashing.as_deref() == Some(name.as_str()) {
             self.shares.current_hashing = None;
         }
         let error = hashes.as_ref().err().cloned();
-        let changes = self.shared_files.hashed(found, hashes);
+        let changes = self.shared_files.hashed_with(found, hashes, after);
         if let Some(reason) = error {
             if changes.to_hash.is_empty() {
                 self.shares.batch_failed = self.shares.batch_failed.saturating_add(1);
@@ -292,25 +301,69 @@ impl Network {
             }
         }
         self.shares_changed(changes);
-        if self.shared_files.hashing_count() == 0 && (self.shares.batch_hashed > 0 || self.shares.batch_failed > 0) {
-            if self.shares.batch_failed == 0 {
-                if self.shares.batch_hashed == 1 {
-                    self.user_log(LogLevel::Success, format!("Finished hashing {name}"));
+        if self.shared_files.hashing_count() == 0 {
+            self.shares.next_hashing_save = None;
+            if self.shares.batch_hashed > 0 || self.shares.batch_failed > 0 {
+                if self.shares.batch_failed == 0 {
+                    if self.shares.batch_hashed == 1 {
+                        self.user_log(LogLevel::Success, format!("Finished hashing {name}"));
+                    } else {
+                        self.user_log(
+                            LogLevel::Success,
+                            format!("Finished hashing {} files", self.shares.batch_hashed),
+                        );
+                    }
                 } else {
-                    self.user_log(LogLevel::Success, format!("Finished hashing {} files", self.shares.batch_hashed));
+                    self.user_log(
+                        LogLevel::Warning,
+                        format!(
+                            "Finished hashing: {} shared, {} failed",
+                            self.shares.batch_hashed, self.shares.batch_failed
+                        ),
+                    );
                 }
-            } else {
-                self.user_log(
-                    LogLevel::Warning,
-                    format!(
-                        "Finished hashing: {} shared, {} failed",
-                        self.shares.batch_hashed, self.shares.batch_failed
-                    ),
-                );
+                self.shares.batch_hashed = 0;
+                self.shares.batch_failed = 0;
             }
-            self.shares.batch_hashed = 0;
-            self.shares.batch_failed = 0;
+            if self.shared_files.is_unsaved() && self.shares.saving.is_none() {
+                self.save_shares_async();
+            }
+        } else if self.shares.next_hashing_save.is_none() {
+            self.shares.next_hashing_save = Some(later(HASHING_SAVE_INTERVAL));
         }
+    }
+
+    pub(super) fn shares_saved(&mut self, failed: bool, had_trees: bool) {
+        self.shares.saving = None;
+        if failed {
+            self.shared_files.restore_unsaved(had_trees);
+        } else if self.shared_files.is_unsaved() && self.shared_files.hashing_count() == 0 {
+            self.save_shares_async();
+        }
+    }
+
+    /// Waits for any in-flight background write of `known.met` / `known2_64.met` before the final shutdown save.
+    pub(super) async fn wait_shares_save(&mut self) {
+        if let Some(saving) = self.shares.saving.take() {
+            let _ = saving.await;
+        }
+    }
+
+    fn save_shares_async(&mut self) {
+        self.take_counts();
+        let snapshot = self.shared_files.take_save();
+        let had_trees = snapshot.has_trees();
+        let ticks = self.ticks.clone();
+        self.shares.saving = Some(tokio::task::spawn_blocking(move || {
+            let failed = match snapshot.write() {
+                Ok(()) => false,
+                Err(e) => {
+                    tracing::warn!("Cannot save the known files: {e}");
+                    true
+                }
+            };
+            let _ = ticks.send(Tick::SharesSaved { failed, had_trees });
+        }));
     }
 
     pub(super) fn shares_hashing_status(&self) -> Option<HashingStatus> {
@@ -319,7 +372,7 @@ impl Network {
     }
 
     /// Each second: a scan when one is due, the shared folders changed or the incoming or private folders are others,
-    /// and the known files saved when they changed.
+    /// and the known files saved off the engine's task when due.
     pub(super) fn shares_second(&mut self) {
         let now = Instant::now();
         if now >= self.shares.next_scan
@@ -330,10 +383,16 @@ impl Network {
         }
         self.shared_files.remember_downloaded(self.applied.remember_downloaded_files);
         self.take_counts();
-        if self.shared_files.is_unsaved()
-            && let Err(e) = self.shared_files.save()
-        {
-            tracing::warn!("Cannot save the known files: {e}");
+        if !self.shared_files.is_unsaved() || self.shares.saving.is_some() {
+            return;
+        }
+        let hashing = self.shared_files.hashing_count() > 0;
+        if !hashing {
+            self.shares.next_hashing_save = None;
+            self.save_shares_async();
+        } else if self.shares.next_hashing_save.is_none_or(|due| now >= due) {
+            self.shares.next_hashing_save = Some(later(HASHING_SAVE_INTERVAL));
+            self.save_shares_async();
         }
     }
 
@@ -411,6 +470,9 @@ impl Network {
     }
 
     pub(super) fn shares_changed(&mut self, changes: Changes) {
+        if !changes.sharing.is_empty() {
+            self.kad_shares_changed();
+        }
         if changes.sharing.iter().any(|sharing| matches!(sharing, Sharing::Shared(_))) {
             self.publisher.changed(None);
         }

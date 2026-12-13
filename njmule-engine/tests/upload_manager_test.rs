@@ -145,8 +145,7 @@ impl Loop {
                     downloads.lock().unwrap().contains_key(hash).then(|| told.lock().unwrap().clone())
                 };
                 let ours = self.ours.clone();
-                let visible = Arc::clone(&self.visible);
-                let visible = move || visible.lock().unwrap().clone();
+                let visible = self.visible.lock().unwrap().clone();
                 self.manager.received(&handle, &peer, true, &packet, &ours, &find, &visible, &sources, now);
                 self.calls();
             }
@@ -2882,7 +2881,7 @@ impl SteppedUploads {
         let id = self.clients.get(&seed).unwrap().0;
         let (handle, peer) = self.links.get(&id).unwrap().clone();
         let find = self.finder();
-        let visible = || None;
+        let visible: Option<Vec<SharedFile>> = None;
         let sources = |_: &[u8; 16]| None;
         self.manager.received(&handle, &peer, true, &packet, &self.ours, &find, &visible, &sources, self.now);
     }

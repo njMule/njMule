@@ -253,6 +253,7 @@ mod remote_api_contract_test;
 mod remote_api_test;
 mod remote_rates_test;
 mod request_tracker_test;
+mod responsiveness_test;
 mod restore_links_test;
 mod result_names_test;
 mod routing_table_closest_test;
