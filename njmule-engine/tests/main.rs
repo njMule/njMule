@@ -127,6 +127,7 @@ mod framing_test;
 mod friends_test;
 mod git_hub_releases_test;
 mod global_sources_test;
+mod gluetun_port_sync_test;
 mod golden_file_hash_test;
 mod hand_over_test;
 mod hash_corpus_test;

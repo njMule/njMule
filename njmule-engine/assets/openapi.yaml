@@ -2964,6 +2964,24 @@ components:
               type: integer
               minimum: 1
               description: Files still to hash, including the current one.
+        gluetun:
+          type: object
+          description: Present while Gluetun VPN port forwarding synchronisation is active.
+          properties:
+            port:
+              type: integer
+              minimum: 1
+              maximum: 65535
+              description: Forwarded port assigned by Gluetun.
+            vpnStatus:
+              type: string
+              description: VPN status reported by Gluetun.
+            publicIp:
+              type: string
+              description: Public VPN IP reported by Gluetun.
+            error:
+              type: string
+              description: Last Gluetun polling error, when unreachable or failing.
     Server:
       type: object
       required:

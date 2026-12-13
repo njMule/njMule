@@ -5,6 +5,7 @@
 
 pub mod default_gateway;
 pub mod gateway;
+pub mod gluetun_port_sync;
 pub mod igd;
 pub mod nat_pmp;
 pub mod port_forwarding;

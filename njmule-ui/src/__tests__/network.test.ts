@@ -60,6 +60,20 @@ describe('the network cards', () => {
         thenThePortsReadAs('TCP 4662 · UDP 4672');
     });
 
+    it('should describe Gluetun synced, waiting and error states on the ports card', () => {
+        status = engineStatus({ gluetun: { port: 51413, publicIp: '198.51.100.42' } });
+        whenTheCardsAreMade();
+        expect(cards?.ports.detail[0]).toBe('[nj.ports.gluetun.synced] (198.51.100.42)');
+
+        status = engineStatus({ gluetun: {} });
+        whenTheCardsAreMade();
+        expect(cards?.ports.detail[0]).toBe('[nj.ports.gluetun.waiting]');
+
+        status = engineStatus({ gluetun: { error: 'connection refused' } });
+        whenTheCardsAreMade();
+        expect(cards?.ports.detail[0]).toBe('[nj.ports.gluetun.error]');
+    });
+
     function givenConnected(lowId: boolean): void {
         connection = 'connected';
         status = engineStatus({ lowId, clientId: lowId ? 42 : 3_325_256_727 });

@@ -1398,7 +1398,7 @@ async fn should_tell_which_passwords_are_set_without_giving_them() {
     api.when_called("GET", "/api/v1/preferences/passwords", "").await;
 
     api.then_the_status_is(200);
-    api.then_the_body_is("{\"notify.smtpPassword\":false,\"proxy.password\":true}");
+    api.then_the_body_is("{\"gluetun.apiKey\":false,\"notify.smtpPassword\":false,\"proxy.password\":true}");
 }
 
 #[tokio::test]

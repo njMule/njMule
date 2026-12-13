@@ -183,6 +183,12 @@ pub struct Preferences {
     pub arr_bridge_enabled: bool,
     /// Seconds Torznab waits for live eD2K/Kad search results (3-60, default 15).
     pub arr_search_wait_seconds: u32,
+    /// Synchronise TCP and UDP listening ports from a Gluetun VPN sidecar control server.
+    pub gluetun_enabled: bool,
+    /// Base URL of the Gluetun control server (for example `http://127.0.0.1:8000`).
+    pub gluetun_url: String,
+    /// Optional `X-API-Key` secret for the Gluetun control server.
+    pub gluetun_api_key: String,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -265,6 +271,9 @@ impl Default for Preferences {
             show_countries: true,
             arr_bridge_enabled: false,
             arr_search_wait_seconds: crate::remote::arr_compat::DEFAULT_SEARCH_WAIT_SECONDS,
+            gluetun_enabled: false,
+            gluetun_url: crate::upnp::gluetun_port_sync::DEFAULT_URL.to_owned(),
+            gluetun_api_key: String::new(),
         }
     }
 }
@@ -354,6 +363,11 @@ impl Preferences {
             crate::remote::arr_compat::MIN_SEARCH_WAIT_SECONDS,
             crate::remote::arr_compat::MAX_SEARCH_WAIT_SECONDS,
         )?;
+        self.gluetun_url = strip(&self.gluetun_url).to_owned();
+        self.gluetun_api_key = strip(&self.gluetun_api_key).to_owned();
+        if self.gluetun_enabled || !self.gluetun_url.is_empty() {
+            crate::upnp::gluetun_port_sync::validate_url(&self.gluetun_url)?;
+        }
         Ok(self)
     }
 

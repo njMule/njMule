@@ -187,13 +187,21 @@ export function networkCards(
     }
     // The numbers read left to right in every language; UDP is open while Kad runs.
     const forwarding = FORWARDING[status?.forwarding ?? 'off'];
+    const gluetun = status?.gluetun;
+    const gluetunLine = gluetun
+        ? gluetun.error
+            ? t('nj.ports.gluetun.error', gluetun.error)
+            : gluetun.port
+              ? t('nj.ports.gluetun.synced', String(gluetun.port)) + (gluetun.publicIp ? ` (${gluetun.publicIp})` : '')
+              : t('nj.ports.gluetun.waiting')
+        : null;
     const ports: Card = {
         headline: `TCP ${preferences['net.tcpPort'] ?? status?.tcpPort ?? ''}${k ? ` · UDP ${k.udpPort}` : ''}`,
         term: '',
         icon: '',
         tone: '',
         detail: [
-            t(forwarding, status?.router ?? ''),
+            ...(gluetunLine !== null ? [gluetunLine] : [t(forwarding, status?.router ?? '')]),
             ...(status?.publicIpv6 ? [`IPv6: ${status.publicIpv6}`] : []),
             `${t('nj.network.natTraversal')}: ${t(status?.routerTraversal && k !== null ? 'IDS_YES' : 'IDS_NO')}`,
         ],

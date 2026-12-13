@@ -378,6 +378,9 @@ fn should_give_every_key_as_text() {
     assert_eq!(values["net.reachabilityWatch"], "false");
     assert_eq!(values["arr.enabled"], "false");
     assert_eq!(values["arr.searchWaitSeconds"], "15");
+    assert_eq!(values["gluetun.enabled"], "false");
+    assert_eq!(values["gluetun.url"], "http://127.0.0.1:8000");
+    assert_eq!(values["gluetun.apiKey"], "");
 }
 
 #[test]

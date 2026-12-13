@@ -114,7 +114,7 @@ use crate::upload::upload_manager::{self, BlockRead, UploadManager};
 use crate::upload::upload_session;
 use crate::upload::uploadable::Uploadable;
 use crate::upload::wait_times::WaitTimes;
-use crate::upnp::port_forwarding;
+use crate::upnp::{gluetun_port_sync, port_forwarding};
 use crate::util::ipv6;
 
 mod chats;
@@ -329,6 +329,8 @@ enum Tick {
     PreferencesChanged,
     // What the router made of the mappings asked in a run: the outcome, the router and a line for the log.
     Forwarded(u64, port_forwarding::Outcome, String, String),
+    // An update from the Gluetun VPN sidecar port sync task.
+    Gluetun(u64, gluetun_port_sync::GluetunUpdate),
     // A UDP test helper's link ended, after asking it for its datagram or not.
     KadUdpCheckEnded(u32, bool),
     // Kad's socket left its port: Kad starts again.
@@ -461,6 +463,8 @@ pub struct Network {
     port_check: Option<PortCheck>,
     // The router asked to forward our ports, and how it answered.
     upnp: forwarding::Upnp,
+    // Optional Gluetun VPN sidecar port sync.
+    gluetun: forwarding::Gluetun,
     port_check_kad: Option<KadRound>,
     // The interface the sockets are on, and the seconds since it was last looked at.
     binding: Binding,
@@ -743,6 +747,7 @@ pub async fn start(
         peer_events: peers_in,
         kad: KadSide::new(kad_in),
         upnp: forwarding::Upnp::new(switches.upnp),
+        gluetun: forwarding::Gluetun::default(),
         default_lists: switches.default_lists,
         automatic_connections: switches.automatic_connections,
         probe_ipv6: switches.ipv6,
@@ -760,6 +765,7 @@ pub async fn start(
     if network.automatic_connections {
         network.connect_at_start();
     }
+    network.restart_gluetun();
     network.restart_forwarding();
     let queues = Queues { commands, outcomes, ticks, datagrams, links, peers, disk, reads, kad };
     Ok(tokio::spawn(async move {
@@ -1470,6 +1476,7 @@ impl Network {
             Tick::ProbeOver(link) => self.settle_probe(link),
             Tick::PreferencesChanged => self.refresh_schedule().await,
             Tick::Forwarded(run, outcome, router, line) => self.forwarded(run, outcome, router, line),
+            Tick::Gluetun(run, update) => self.gluetun_updated(run, update),
             Tick::KadUdpCheckEnded(ip, asked) => self.kad_udp_check_ended(ip, asked),
             Tick::KadStart => self.kad_start_again(),
             Tick::ServerUdpMoved(udp) => {
@@ -1645,6 +1652,12 @@ impl Network {
         }
         self.kad_preferences(was.kad_enabled, was.udp_port, was.tcp_port).await;
         self.ip_filter_preferences(&was);
+        if was.gluetun_enabled != self.applied.gluetun_enabled
+            || was.gluetun_url != self.applied.gluetun_url
+            || was.gluetun_api_key != self.applied.gluetun_api_key
+        {
+            self.restart_gluetun();
+        }
         if was.upnp != self.applied.upnp || tcp_changed || was.udp_port != self.applied.udp_port {
             self.restart_forwarding();
         }
@@ -1976,7 +1989,7 @@ impl Network {
         self.apply_reachability_actions(actions);
     }
 
-    fn apply_reachability_actions(&mut self, actions: reachability_watch::Actions) {
+    pub(super) fn apply_reachability_actions(&mut self, actions: reachability_watch::Actions) {
         if actions.is_empty() {
             return;
         }
@@ -3007,6 +3020,7 @@ impl Network {
         if let Err(e) = self.shared_files.close() {
             tracing::warn!("Cannot save the known files: {e}");
         }
+        self.stop_gluetun().await;
         self.close_sockets();
         self.stop_kad().await;
         // The servers' spam shares change with every UDP answer.
@@ -3069,6 +3083,7 @@ impl Network {
             router: self.upnp.router.clone(),
             kad_port_taken: Some(self.kad.port_taken).filter(|port| *port != 0),
             hashing: self.shares_hashing_status(),
+            gluetun: self.gluetun.status.clone(),
         }
     }
 

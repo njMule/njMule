@@ -309,6 +309,34 @@ export const PAGES: Page[] = [
                 ],
             },
             {
+                title: 'nj.settings.gluetun.section',
+                rows: [
+                    toggle('gluetun.enabled', 'nj.settings.gluetun', { hint: 'nj.settings.gluetun.hint' }),
+                    one(
+                        {
+                            key: 'gluetun.url',
+                            kind: 'text',
+                            max: 2048,
+                            ltr: true,
+                            grow: true,
+                            columns: 28,
+                            placeholder: 'http://127.0.0.1:8000',
+                            enabledWhen: [{ key: 'gluetun.enabled', values: ['true'] }],
+                        },
+                        { label: 'nj.settings.gluetun.url', defaultWords: 'value' },
+                    ),
+                    one(
+                        {
+                            key: 'gluetun.apiKey',
+                            kind: 'password',
+                            columns: 28,
+                            enabledWhen: [{ key: 'gluetun.enabled', values: ['true'] }],
+                        },
+                        { label: 'nj.settings.gluetun.apiKey' },
+                    ),
+                ],
+            },
+            {
                 title: 'IDS_NETWORK',
                 rows: [
                     toggle('net.ed2k.enabled', 'nj.settings.ed2k'),

@@ -711,6 +711,7 @@ pub fn status(connected: bool) -> EngineStatus {
         router: String::new(),
         kad_port_taken: None,
         hashing: None,
+        gluetun: None,
     }
 }
 

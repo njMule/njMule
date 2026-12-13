@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use njmule_engine::api::category::Category;
 use njmule_engine::api::download_info::{DownloadInfo, DownloadPriority, DownloadStatus, SourceInfo, SourceState};
 use njmule_engine::api::engine_event::EngineEvent;
-use njmule_engine::api::engine_status::{EngineStatus, HashingStatus};
+use njmule_engine::api::engine_status::{EngineStatus, GluetunStatus, HashingStatus};
 use njmule_engine::api::file_comment::FileComment;
 use njmule_engine::api::friend::Friend;
 use njmule_engine::api::import_report::{Arg, ImportReport, Item, Key, Outcome, Phrase};
@@ -120,6 +120,12 @@ pub fn status(connected: bool) -> EngineStatus {
         router: if connected { "192.0.2.1" } else { "" }.to_owned(),
         kad_port_taken: connected.then_some(4672),
         hashing: connected.then(|| HashingStatus { file: Some("talk.bin".to_owned()), remaining: 3 }),
+        gluetun: connected.then(|| GluetunStatus {
+            port: Some(51413),
+            vpn_status: Some("running".to_owned()),
+            public_ip: Some("198.51.100.42".to_owned()),
+            error: None,
+        }),
     }
 }
 

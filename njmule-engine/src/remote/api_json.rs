@@ -46,7 +46,7 @@ use crate::remote::recent_log::Entry;
 use crate::remote::settings_file::WebView;
 
 // The passwords the preferences hold, which never leave.
-const SECRETS: [&str; 2] = ["notify.smtpPassword", "proxy.password"];
+const SECRETS: [&str; 3] = ["notify.smtpPassword", "proxy.password", "gluetun.apiKey"];
 
 pub fn preferences(preferences: &Preferences) -> Value {
     Value::Object(
@@ -321,6 +321,23 @@ pub fn status(status: &EngineStatus, incoming_free: Option<u64>, temp_free: Opti
                 obj.insert("file".to_owned(), json!(file));
             }
             fields.insert("hashing".to_owned(), Value::Object(obj));
+        }
+        // Present while Gluetun port sync is active.
+        if let Some(gluetun) = &status.gluetun {
+            let mut obj = Map::new();
+            if let Some(port) = gluetun.port {
+                obj.insert("port".to_owned(), json!(port));
+            }
+            if let Some(vpn_status) = &gluetun.vpn_status {
+                obj.insert("vpnStatus".to_owned(), json!(vpn_status));
+            }
+            if let Some(public_ip) = &gluetun.public_ip {
+                obj.insert("publicIp".to_owned(), json!(public_ip));
+            }
+            if let Some(error) = &gluetun.error {
+                obj.insert("error".to_owned(), json!(error));
+            }
+            fields.insert("gluetun".to_owned(), Value::Object(obj));
         }
     }
     out

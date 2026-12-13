@@ -12,6 +12,13 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Gluetun VPN sidecar port forwarding sync (**Options → Connection → Gluetun VPN port sync**, keys
+  `gluetun.enabled`, `gluetun.url`, `gluetun.apiKey` — stored and handled as a secret — plus Docker
+  environment/secret overrides `NJMULE_GLUETUN_URL`, `NJMULE_GLUETUN_API_KEY`,
+  `NJMULE_GLUETUN_API_KEY_FILE` and `/run/secrets/njmule_gluetun_api_key`): polls `/v1/portforward`
+  (falling back to legacy `/v1/openvpn/portforwarded` on 404) every 60 seconds along with VPN status
+  and public IP, automatically updating TCP and UDP listening ports, triggering `ReachabilityWatch`,
+  and reporting status in the Network view and API (`status.gluetun`).
 - Opt-in Sonarr/Radarr eD2K bridge (**Options -> Extended -> Sonarr / Radarr bridge**, keys
   `arr.enabled` off by default and `arr.searchWaitSeconds` 3-60 s, default 15 s): exposes a
   qBittorrent Web API v2 subset (`/api/v2/*`) backed by the eD2K download queue (with 40-hex
