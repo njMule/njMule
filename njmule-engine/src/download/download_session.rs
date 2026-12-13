@@ -227,6 +227,8 @@ pub struct DownloadSession {
     upload_requested: bool,
     accepted: bool,
     queue_rank: u32,
+    // When the slot started downloading, for rate-settling checks such as endgame trim.
+    downloading_since: Option<Instant>,
     // When the slot ran out of blocks to ask for.
     idle_since: Option<Instant>,
     pending: IndexMap<u64, Pending>,
@@ -258,6 +260,7 @@ impl DownloadSession {
             upload_requested: false,
             accepted: false,
             queue_rank: 0,
+            downloading_since: None,
             idle_since: None,
             pending: IndexMap::new(),
             aich_asked: None,
@@ -307,6 +310,11 @@ impl DownloadSession {
 
     pub fn state(&self) -> State {
         self.state
+    }
+
+    /// When this session entered [`State::Downloading`], if it has.
+    pub fn downloading_since(&self) -> Option<Instant> {
+        self.downloading_since
     }
 
     pub fn link(&self) -> Option<&LinkHandle> {
@@ -702,6 +710,7 @@ impl DownloadSession {
             return;
         }
         self.state = State::Downloading;
+        self.downloading_since = Some(ctx.now);
         self.queue_rank = 0;
         self.set_timeout(DATA_TIMEOUT);
         tracing::debug!("Downloading from {}", self.address);

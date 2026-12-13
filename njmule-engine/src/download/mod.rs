@@ -8,5 +8,6 @@ pub mod corruption_black_box;
 pub mod download_manager;
 pub mod download_queue;
 pub mod download_session;
+pub mod endgame_trim;
 pub mod finished_downloads;
 pub mod known_sources;
