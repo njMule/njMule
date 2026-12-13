@@ -71,6 +71,8 @@ pub const MIN_UPLOAD_QUEUE: u32 = 100;
 pub const MAX_UPLOAD_QUEUE: u32 = 100_000;
 /// Simultaneous upload slots at most; 0 chooses automatically from the upload limit.
 pub const MAX_UPLOAD_SLOTS: u32 = 100;
+/// Maximum configurable Kad served-buddy slots; 0 chooses automatically from upload capacity.
+pub const MAX_SERVED_BUDDIES: u32 = 128;
 
 /// The rates are in KiB/s, 0 for unlimited; the directories none for the profile's own.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +91,8 @@ pub struct Preferences {
     pub max_upload_kibps: u32,
     pub max_download_kibps: u32,
     pub max_connections: u32,
+    /// Firewalled Kad nodes we may serve as a buddy at once; 0 picks automatically from upload capacity.
+    pub max_served_buddies: u32,
     pub max_sources_per_file: u32,
     pub obfuscation: ObfuscationMode,
     pub secure_ident: bool,
@@ -193,6 +197,7 @@ impl Default for Preferences {
             max_upload_kibps: 0,
             max_download_kibps: 0,
             max_connections: 500,
+            max_served_buddies: 0,
             max_sources_per_file: 400,
             obfuscation: ObfuscationMode::Requested,
             secure_ident: true,
@@ -270,6 +275,7 @@ impl Preferences {
         range("maxUploadKiBps", self.max_upload_kibps, 0, MAX_RATE_KIBPS)?;
         range("maxDownloadKiBps", self.max_download_kibps, 0, MAX_RATE_KIBPS)?;
         range("maxConnections", self.max_connections, 1, MAX_CONNECTIONS)?;
+        range("maxServedBuddies", self.max_served_buddies, 0, MAX_SERVED_BUDDIES)?;
         range("maxSourcesPerFile", self.max_sources_per_file, 1, MAX_SOURCES_PER_FILE)?;
         absolute("incomingDir", self.incoming_dir.as_deref())?;
         absolute("tempDir", self.temp_dir.as_deref())?;

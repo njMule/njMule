@@ -674,6 +674,8 @@ pub fn kad(info: &KadInfo) -> Value {
         "udpFirewalled": info.udp_firewalled,
         "udpVerified": info.udp_verified,
         "buddy": info.buddy.name(),
+        "buddiesServed": info.buddies_served,
+        "buddiesLimit": info.buddies_limit,
         "users": info.users,
         "files": info.files,
     })

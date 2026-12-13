@@ -156,6 +156,7 @@ mod kad_index_test;
 mod kad_interop_test;
 mod kad_low_id_messages_test;
 mod kad_messages_test;
+mod kad_multi_buddy_test;
 mod kad_network_watch_test;
 mod kad_node_aich_test;
 mod kad_node_bootstrap_test;

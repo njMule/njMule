@@ -4,6 +4,7 @@
 //! Kad: the network's 128-bit ids, the keywords it indexes names under, and the node's routing table with what keeps
 //! it honest.
 
+pub mod buddy_store;
 pub mod kad_contact;
 pub mod kad_identity;
 pub mod kad_index;

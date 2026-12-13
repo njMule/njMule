@@ -46,9 +46,16 @@ const BUDDY: Record<Kad['buddy'], string> = {
     serving: 'nj.kad.buddyServing',
 };
 
-/** The node that relays to us while we are firewalled, or the one we relay to, in words. */
+/** The node that relays to us while we are firewalled, or the ones we relay to, in words. */
 export function buddyState(k: Kad | null | undefined): string {
-    return k?.connected ? t(BUDDY[k.buddy]) : '-';
+    if (!k?.connected) {
+        return '-';
+    }
+    const label = t(BUDDY[k.buddy]);
+    if (k.buddy === 'serving' && (k.buddiesLimit ?? 0) > 1) {
+        return `${label} (${k.buddiesServed ?? 0}/${k.buddiesLimit})`;
+    }
+    return label;
 }
 
 /** An IPv4 address as the unsigned number Kad uses for its id; empty for anything else. */

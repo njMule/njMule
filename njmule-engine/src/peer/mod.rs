@@ -4,6 +4,7 @@
 //! Other clients: greeting them and telling what they run.
 
 pub mod buddy_link;
+pub mod buddy_relay_budget;
 pub mod client_history;
 pub mod identities;
 pub mod identity_handshake;

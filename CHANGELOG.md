@@ -12,6 +12,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Multi-buddy Kad serving, parallel buddy dialling, and persistent buddy offers (`kadbuddies.dat`):
+  - Open Kad nodes can serve multiple firewalled peers simultaneously (configurable via
+    `kad.maxServedBuddies` under **Options → Connection → Limits**, `0` = automatic 4–128 slots by
+    upload capacity, capped at one tenth of `net.maxConnections`, at most 1 buddy per IP), with a
+    64 KiB/min relay byte budget per buddy, per-sender callback throttling, 30-minute cool-off for
+    silent links, and scaled `CALLBACK_REQ` flood limits.
+  - Firewalled Kad nodes now retry buddy searches every 10 minutes with up to 20 requests, use
+    fresh random targets after the initial `~KadID` lookup, dial all offers in parallel (skipping
+    failed candidates for 1 hour), remember recent offers and firewall verdicts in `kadbuddies.dat`
+    (contacting up to 5 immediately on connect when the previous session ended firewalled), and
+    mirror relay rate limits on the requester side (`BuddyRelayBudget`).
+  - `KadInfo` API and Kad view report `buddiesServed` and `buddiesLimit`.
 - Automatic LowID-to-HighID reachability watch (**Options → Connection → Network → Recheck
   reachability automatically while firewalled**, key `net.reachabilityWatch`, off by default):
   while LowID or Kad firewalled, schedules progressive rechecks (2, 10, 30, 60 min) and acts on

@@ -502,6 +502,8 @@ fn should_tell_the_tested_udp_state_and_the_buddy_in_the_kad_line() {
         udp_firewalled: true,
         udp_verified: true,
         buddy: Buddy::Connected,
+        buddies_served: 0,
+        buddies_limit: 8,
         users: 0,
         files: 0,
     };
@@ -1195,6 +1197,8 @@ fn kad(connected: bool, contacts: usize, verified_contacts: usize, firewalled: b
         udp_firewalled: false,
         udp_verified: false,
         buddy: Buddy::None,
+        buddies_served: 0,
+        buddies_limit: 8,
         users: 0,
         files: 0,
     }

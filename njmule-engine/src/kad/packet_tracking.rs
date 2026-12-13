@@ -91,6 +91,8 @@ pub struct PacketTracking {
     bans: HashMap<u32, Instant>,
     sent: VecDeque<Sent>,
     challenges: VecDeque<Challenge>,
+    // Number of served-buddy slots advertised by our node; scales CALLBACK_REQ limit when > 1.
+    callback_slots: u32,
 }
 
 impl PacketTracking {
@@ -98,10 +100,21 @@ impl PacketTracking {
         Self::default()
     }
 
+    /// Updates how many buddy slots this node can serve so `CALLBACK_REQ` flood limits scale accordingly
+    /// (`100 * slots` per minute per IP when serving multiple buddies; `1` when single-buddy).
+    pub fn set_callback_slots(&mut self, slots: u32) {
+        self.callback_slots = slots;
+    }
+
     /// Whether a request may be served; may ban the address.
     pub fn allow(&mut self, ip: u32, request: u8, now: Instant) -> bool {
-        let Some(per_minute) = requests_per_minute(request) else {
+        let Some(base_per_minute) = requests_per_minute(request) else {
             return true;
+        };
+        let per_minute = if request == kad::CALLBACK_REQ && self.callback_slots > 1 {
+            i64::from(self.callback_slots.saturating_mul(100))
+        } else {
+            base_per_minute
         };
         if self.is_banned(ip, now) {
             return false;

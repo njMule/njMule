@@ -39,7 +39,8 @@ use crate::kad::uint128::UInt128;
 use crate::net::relay_keeper::{Level, RelayKeeper};
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
-use crate::peer::buddy_link::{BuddyAction, BuddyLink};
+use crate::peer::buddy_link::{self, BuddyAction, BuddyLink};
+use crate::peer::buddy_relay_budget::{BuddyRelayBudget, RelayRequest};
 use crate::peer::nat_traversal::{NatTraversal, Request};
 use crate::peer::peer_greetings;
 use crate::peer::peer_link::{LinkHandle, LinkId};
@@ -112,8 +113,10 @@ pub(super) struct KadSide {
     known: Arc<Mutex<HashSet<u32>>>,
     // The keyword searches Kad runs, by the number the search manager gave them.
     searches: HashMap<SearchHandle, u64>,
-    // The TCP link to our buddy, or to the firewalled node we serve, which the node shares.
+    // The TCP link to our buddy, or to the firewalled nodes we serve, which the node shares.
     buddies: Arc<Mutex<BuddyLink>>,
+    // Requester-side mirror of buddy relay limits so we do not send requests a relay would drop.
+    relay_budget: BuddyRelayBudget,
     // What Kad nodes said of our files, kept while Kad stops and starts again.
     notes: KadNotes,
     // Clients that asked for a direct callback lately, by IPv4 address.
@@ -142,6 +145,7 @@ impl KadSide {
             known,
             searches: HashMap::new(),
             buddies: Arc::new(Mutex::new(buddies)),
+            relay_budget: BuddyRelayBudget::new(),
             notes: KadNotes::new(Instant::now()),
             direct_callers: HashMap::new(),
             saving: None,
@@ -165,6 +169,7 @@ impl KadSide {
             node: &mut running.node,
             socket: &running.socket,
             traversal: running.traversal.as_deref(),
+            relay_budget: &mut self.relay_budget,
             our_ip,
             calling,
         })
@@ -182,6 +187,7 @@ pub(super) struct KadFinding<'a> {
     node: &'a mut KadNode,
     socket: &'a KadSocket,
     traversal: Option<&'a NatTraversal>,
+    relay_budget: &'a mut BuddyRelayBudget,
     our_ip: u32,
     calling: Calling<'a>,
 }
@@ -239,7 +245,18 @@ impl KadLink for KadFinding<'_> {
                 udp_port: route.buddy_port,
                 id: UInt128::from_big_endian(buddy_id),
             };
-            return !(self.calling.banned)(route.buddy_ip) && self.node.request_callback(&buddy, *file);
+            if (self.calling.banned)(route.buddy_ip)
+                || !self.relay_budget.try_charge(
+                    IpAddr::V4(Ipv4Addr::from(route.buddy_ip)),
+                    buddy_id,
+                    RelayRequest::KadCallback,
+                    0,
+                    Instant::now(),
+                )
+            {
+                return false;
+            }
+            return self.node.request_callback(&buddy, *file);
         }
         let ip = u32::from(*source.address.ip());
         let Some(user_hash) = source.user_hash else {
@@ -432,10 +449,12 @@ impl Network {
         let mut node = KadNode::new(identity, Box::new(socket.transport()), Box::new(host), settings, config, {
             Box::new(Instant::now)
         });
+        self.sync_buddy_limit();
         node.use_buddies(Box::new(SharedBuddies(Arc::clone(&self.kad.buddies))));
         node.defer_periodic_saves();
         super::load_kad_contacts(&mut node, self.default_lists);
         node.load_index();
+        node.load_buddy_store();
         tracing::info!("Kad id {} on UDP port {}", identity.id().to_hex(), socket.port());
         if self.kad.port_taken != 0 {
             self.user_log(LogLevel::Success, format!("Kad started: UDP port {} is free again", preferences.udp_port));
@@ -534,6 +553,7 @@ impl Network {
         self.sync_guard_kad();
         self.kad.notes.kad_stopped(&self.comment_filter());
         Self::stop_traversal(&self.shared, &mut running);
+        let _ = running.node.save_buddy_store();
         running.node.close();
         running.relay.close();
         tokio::spawn(running.socket.close());
@@ -552,6 +572,7 @@ impl Network {
         self.sync_guard_kad();
         self.kad.notes.kad_stopped(&self.comment_filter());
         Self::stop_traversal(&self.shared, &mut running);
+        let _ = running.node.save_buddy_store();
         running.node.close();
         running.relay.close();
         self.kad.port_taken = 0;
@@ -661,6 +682,8 @@ impl Network {
                 BuddyState::Connected => Buddy::Connected,
                 BuddyState::Serving => Buddy::Serving,
             },
+            buddies_served: node.buddies_served(),
+            buddies_limit: node.buddies_limit(),
             users: node.estimated_nodes(),
             files: node.estimated_files(self.server_files_per_user()),
         })
@@ -923,6 +946,16 @@ impl Network {
         CommentFilter::of(&self.shared.preferences.borrow().comment_filter)
     }
 
+    pub(super) fn sync_buddy_limit(&mut self) {
+        let preferences = self.preferences();
+        let limit = buddy_link::effective_served_limit(
+            preferences.max_served_buddies,
+            preferences.upload_capacity_kibps,
+            preferences.max_connections,
+        );
+        self.buddies().set_served_limit(limit);
+    }
+
     fn buddies(&self) -> MutexGuard<'_, BuddyLink> {
         self.kad.buddies.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -982,6 +1015,11 @@ impl Network {
             match action {
                 BuddyAction::Connect { attempt, address, user_hash, connect_options } => {
                     self.dial_buddy(attempt, address, user_hash, connect_options);
+                }
+                BuddyAction::BuddyConnected { ip, tcp_port } => {
+                    if let Some(running) = &mut self.kad.running {
+                        running.node.note_buddy_connected(ip, tcp_port);
+                    }
                 }
                 BuddyAction::CallBack(callback) => self.relayed_callback(&callback),
                 BuddyAction::AnswerReask(reask) => self.relayed_reask(&reask),
@@ -1394,6 +1432,22 @@ impl Buddies for SharedBuddies {
 
     fn buddy_udp_port(&self) -> u16 {
         self.link().buddy_udp_port()
+    }
+
+    fn served_count(&self) -> usize {
+        self.link().served_count()
+    }
+
+    fn served_limit(&self) -> usize {
+        self.link().served_limit()
+    }
+
+    fn can_serve_another(&self) -> bool {
+        self.link().can_serve_another()
+    }
+
+    fn is_failed_candidate(&self, ip: u32) -> bool {
+        self.link().is_failed_candidate(ip)
     }
 
     fn offered(&mut self, ip: u32, tcp_port: u16, udp_port: u16, user_hash: [u8; 16], connect_options: u8) {

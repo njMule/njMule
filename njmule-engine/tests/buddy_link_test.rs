@@ -526,6 +526,7 @@ impl Lab {
                 BuddyAction::CallBack(callback) => self.callbacks.push(callback),
                 BuddyAction::AnswerReask(reask) => self.reasks.push(reask),
                 BuddyAction::Rendezvous { from, rendezvous } => self.rendezvous.push((from, rendezvous.requester)),
+                BuddyAction::BuddyConnected { .. } => {}
             }
         }
     }
