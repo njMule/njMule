@@ -419,6 +419,7 @@ struct Peer {
     ip: u32,
     port: u16,
     valid_key: bool,
+    receiver_key: u32,
     sender_key: u32,
 }
 
@@ -428,6 +429,18 @@ impl Peer {
             UdpKey { key: self.sender_key, ip: our_ip }
         } else {
             UdpKey::default()
+        }
+    }
+
+    fn receiver_key_state(&self) -> &'static str {
+        if self.valid_key {
+            "valid"
+        } else if self.receiver_key != 0 {
+            "wrong"
+        } else if self.sender_key != 0 {
+            "missing"
+        } else {
+            "unencrypted"
         }
     }
 }
@@ -1527,8 +1540,13 @@ impl KadNode {
             tracing::info!("Kad: network is back online");
             self.next_small_timer = now;
         }
-        let peer =
-            Peer { ip, port, valid_key: receiver_key != 0 && receiver_key == self.identity.verify_key(ip), sender_key };
+        let peer = Peer {
+            ip,
+            port,
+            valid_key: receiver_key != 0 && receiver_key == self.identity.verify_key(ip),
+            receiver_key,
+            sender_key,
+        };
         let handled = match opcode {
             kad::BOOTSTRAP_REQ => {
                 self.bootstrap_requested(peer);
@@ -1813,7 +1831,7 @@ impl KadNode {
                 now,
             };
             let told = if helpers { Vec::new() } else { usable };
-            lookup.answered(peer.ip, peer.port, &told, now, response_times, &mut sender);
+            lookup.answered_with_key(peer.ip, peer.port, &told, peer.key(*public_ip), now, response_times, &mut sender);
         }
         if helpers {
             self.ask_udp_helpers();
@@ -1893,6 +1911,7 @@ impl KadNode {
     // A node others cannot send to would store what nobody can ask for: it takes no publishes.
     fn keyword_published(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let publish = kad_messages::KeywordPublish::decode(packet)?;
+        log_receiver_key("PUBLISH_KEY_REQ", peer);
         if self.is_firewalled_udp() || !in_tolerance(self.identity.id(), publish.keyword) {
             return Ok(());
         }
@@ -1907,6 +1926,7 @@ impl KadNode {
 
     fn source_published(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let publish = kad_messages::SourcePublish::decode(packet)?;
+        log_receiver_key("PUBLISH_SOURCE_REQ", peer);
         if self.is_firewalled_udp() || !in_tolerance(self.identity.id(), publish.file) {
             return Ok(());
         }
@@ -1920,6 +1940,7 @@ impl KadNode {
 
     fn note_published(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let publish = kad_messages::NotesPublish::decode(packet)?;
+        log_receiver_key("PUBLISH_NOTES_REQ", peer);
         // Like keywords and sources: a node others cannot ask over UDP keeps nothing for them.
         if self.is_firewalled_udp() || !in_tolerance(self.identity.id(), publish.file) {
             return Ok(());
@@ -1949,9 +1970,20 @@ impl KadNode {
         Ok(())
     }
 
-    // We help only nodes on addresses that could be real: a loopback answer would mislead them.
+    // We help only nodes that proved their source IP via our UDP verify key and sit on a usable address: an unkeyed
+    // check could make us dial TCP to a forged victim, and a loopback answer would mislead the asker.
     fn firewall_check_requested(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let check = kad_messages::FirewallCheck::decode(packet)?;
+        log_receiver_key("FIREWALLED2_REQ", peer);
+        if !peer.valid_key {
+            tracing::debug!(
+                "Kad: FIREWALLED2_REQ from {}:{} dropped — no valid receiver key ({})",
+                Ipv4Addr::from(peer.ip),
+                peer.port,
+                peer.receiver_key_state()
+            );
+            return Ok(());
+        }
         if !self.is_good_address(peer.ip) || check.tcp_port == 0 {
             return Ok(());
         }
@@ -2018,6 +2050,7 @@ impl KadNode {
     // We serve one firewalled node, and only when both our ports are open: it must be able to reach us.
     fn buddy_requested(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let request = kad_messages::FindBuddy::decode(packet)?;
+        log_receiver_key("FINDBUDDY_REQ", peer);
         if self.is_firewalled()
             || self.is_firewalled_udp()
             || !self.udp_test.is_verified()
@@ -2084,6 +2117,26 @@ impl KadNode {
         {
             return;
         }
+        let contact = self.table.by_address(peer.ip).cloned();
+        // Echo the sender key this hello just brought (works even before we know our own public IP), falling back to a
+        // stored key bound to our current public IP. Skip unkeyed checks: peers drop them.
+        let receiver_key = if peer.sender_key != 0 {
+            peer.sender_key
+        } else {
+            contact
+                .as_ref()
+                .map(KadContact::udp_key)
+                .filter(|stored| self.public_ip != 0 && stored.ip == self.public_ip)
+                .map_or(0, |stored| stored.key)
+        };
+        if receiver_key == 0 {
+            tracing::debug!(
+                "Kad: FIREWALLED2_REQ to {}:{} skipped — no UDP key for peer",
+                Ipv4Addr::from(peer.ip),
+                peer.port
+            );
+            return;
+        }
         self.firewall_checks.insert(peer.ip, now);
         let request = kad_messages::FirewallCheck {
             tcp_port: self.settings.tcp_port,
@@ -2091,19 +2144,29 @@ impl KadNode {
             connect_options: self.settings.connect_options(),
         }
         .encode();
-        match self.table.by_address(peer.ip).cloned() {
-            Some(contact) => self.request(&contact, &request, kad::FIREWALLED2_REQ, now),
-            None => {
-                self.send(peer.ip, peer.port, &request, None, peer.sender_key);
-                track_request(
-                    &mut self.tracking,
-                    &mut self.network_watch,
-                    &mut self.outbound_guard,
-                    peer.ip,
-                    kad::FIREWALLED2_REQ,
-                    now,
-                );
-            }
+        if let Some(contact) = contact {
+            send_known(
+                &mut *self.transport,
+                &mut self.tracking,
+                &mut self.network_watch,
+                &mut self.outbound_guard,
+                &self.identity,
+                &contact,
+                receiver_key,
+                &request,
+                kad::FIREWALLED2_REQ,
+                now,
+            );
+        } else {
+            self.send(peer.ip, peer.port, &request, None, receiver_key);
+            track_request(
+                &mut self.tracking,
+                &mut self.network_watch,
+                &mut self.outbound_guard,
+                peer.ip,
+                kad::FIREWALLED2_REQ,
+                now,
+            );
         }
     }
 
@@ -2383,16 +2446,20 @@ struct LookupSender<'a> {
 }
 
 impl LookupSender<'_> {
-    fn request_to(&mut self, contact: &Contact, request: &Packet, kind: u8) {
+    fn request_to(&mut self, contact: &Contact, request: &Packet, kind: u8, lookup_key: UdpKey) {
+        let fallback_key = if lookup_key.ip == self.public_ip { lookup_key.key } else { 0 };
         if let Some(known) = self.table.get(&contact.id) {
-            request_known(
+            let stored = known.udp_key();
+            let table_key = if stored.ip == self.public_ip { stored.key } else { 0 };
+            let receiver_key = if table_key != 0 { table_key } else { fallback_key };
+            send_known(
                 &mut *self.transport,
                 self.tracking,
                 self.network_watch,
                 self.outbound_guard,
                 self.identity,
-                self.public_ip,
                 known,
+                receiver_key,
                 request,
                 kind,
                 self.now,
@@ -2401,7 +2468,7 @@ impl LookupSender<'_> {
         }
         let key = (contact.version >= OBFUSCATION_VERSION).then_some(contact.id);
         let sender_key = self.identity.verify_key(contact.ip);
-        self.transport.send(contact.ip, contact.udp_port, request, key, 0, sender_key);
+        self.transport.send(contact.ip, contact.udp_port, request, key, fallback_key, sender_key);
         track_request(self.tracking, self.network_watch, self.outbound_guard, contact.ip, kind, self.now);
     }
 }
@@ -2420,29 +2487,33 @@ impl Requests for LookupSender<'_> {
 
     fn ask(&mut self, target: UInt128, _: Kind, contact: &Contact, count: u8) {
         if let Ok(request) = (kad_messages::Request { count, target, receiver: contact.id }).encode() {
-            self.request_to(contact, &request, kad::REQ);
+            self.request_to(contact, &request, kad::REQ, UdpKey::default());
         }
     }
 
     fn request(&mut self, target: UInt128, kind: Kind, contact: &Contact) -> Requested {
+        self.request_with_key(target, kind, contact, UdpKey::default())
+    }
+
+    fn request_with_key(&mut self, target: UInt128, kind: Kind, contact: &Contact, responder_key: UdpKey) -> Requested {
         match (kind, self.data) {
             (Kind::Keyword, LookupData::Keyword { tree, .. }) => {
                 let search = kad_messages::KeywordSearch { target, start: 0, expression: tree.clone() }.encode();
-                self.request_to(contact, &search, kad::SEARCH_KEY_REQ);
+                self.request_to(contact, &search, kad::SEARCH_KEY_REQ, responder_key);
             }
             (Kind::Sources, LookupData::Sources { size, .. }) => {
                 let search = kad_messages::SourceSearch { target, start: 0, size: *size }.encode();
-                self.request_to(contact, &search, kad::SEARCH_SOURCE_REQ);
+                self.request_to(contact, &search, kad::SEARCH_SOURCE_REQ, responder_key);
             }
             (Kind::Notes, LookupData::Notes { size, .. }) => {
                 let search = kad_messages::NotesSearch { target, size: *size }.encode();
-                self.request_to(contact, &search, kad::SEARCH_NOTES_REQ);
+                self.request_to(contact, &search, kad::SEARCH_NOTES_REQ, responder_key);
             }
             (Kind::StoreKeyword, LookupData::StoreKeyword { files }) => {
                 for batch in files.chunks(kad_messages::MAX_PUBLISHED_FILES) {
                     let publish = kad_messages::KeywordPublish { keyword: target, files: batch.to_vec() };
                     if let Ok(publish) = publish.encode() {
-                        self.request_to(contact, &publish, kad::PUBLISH_KEY_REQ);
+                        self.request_to(contact, &publish, kad::PUBLISH_KEY_REQ, responder_key);
                     }
                 }
             }
@@ -2450,7 +2521,7 @@ impl Requests for LookupSender<'_> {
                 if let Some(tags) = source_tags(self.settings, self.reach, *size) {
                     let source = UInt128::from_big_endian(self.settings.user_hash);
                     if let Ok(publish) = (kad_messages::SourcePublish { file: target, source, tags }).encode() {
-                        self.request_to(contact, &publish, kad::PUBLISH_SOURCE_REQ);
+                        self.request_to(contact, &publish, kad::PUBLISH_SOURCE_REQ, responder_key);
                     }
                 }
             }
@@ -2464,7 +2535,7 @@ impl Requests for LookupSender<'_> {
                     connect_options: Some(self.settings.connect_options()),
                 }
                 .encode();
-                self.request_to(contact, &find, kad::FINDBUDDY_REQ);
+                self.request_to(contact, &find, kad::FINDBUDDY_REQ, responder_key);
                 return Requested::Counted(1);
             }
             (Kind::StoreNotes, LookupData::StoreNotes { file, name, size }) => {
@@ -2478,7 +2549,7 @@ impl Requests for LookupSender<'_> {
                     tags: note_tags(name, *size, &comment),
                 };
                 if let Ok(publish) = publish.encode() {
-                    self.request_to(contact, &publish, kad::PUBLISH_NOTES_REQ);
+                    self.request_to(contact, &publish, kad::PUBLISH_NOTES_REQ, responder_key);
                 }
             }
             // Node lookups only collect contacts.
@@ -2501,11 +2572,36 @@ fn request_known(
     kind: u8,
     now: Instant,
 ) {
-    let key = (contact.version() >= OBFUSCATION_VERSION).then_some(contact.id());
     let stored = contact.udp_key();
     let receiver_key = if stored.ip == public_ip { stored.key } else { 0 };
+    send_known(transport, tracking, network_watch, outbound_guard, identity, contact, receiver_key, request, kind, now);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn send_known(
+    transport: &mut dyn Transport,
+    tracking: &mut PacketTracking,
+    network_watch: &mut NetworkWatch,
+    outbound_guard: &mut OutboundGuard,
+    identity: &KadIdentity,
+    contact: &KadContact,
+    receiver_key: u32,
+    request: &Packet,
+    kind: u8,
+    now: Instant,
+) {
+    let key = (contact.version() >= OBFUSCATION_VERSION).then_some(contact.id());
     transport.send(contact.ip(), contact.udp_port(), request, key, receiver_key, identity.verify_key(contact.ip()));
     track_request(tracking, network_watch, outbound_guard, contact.ip(), kind, now);
+}
+
+fn log_receiver_key(request: &str, peer: Peer) {
+    tracing::debug!(
+        "Kad: {request} from {}:{} — receiver key {}",
+        Ipv4Addr::from(peer.ip),
+        peer.port,
+        peer.receiver_key_state()
+    );
 }
 
 fn track_request(

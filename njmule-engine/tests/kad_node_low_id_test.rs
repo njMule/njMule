@@ -549,7 +549,7 @@ impl LowId {
         };
         self.node.add_contacts(&nodes_dat::Contents { file_version: 2, bootstrap: false, contacts: vec![contact] });
         let hello = Hello { sender: Sender { id, tcp_port: TCP, version: 8 }, tags: Vec::new() };
-        self.node.received(ip, PORT, &hello.encode(false).unwrap(), 0, 0);
+        self.node.received(ip, PORT, &hello.encode(false).unwrap(), 0, 0x1234);
     }
 
     fn complement(&self) -> UInt128 {

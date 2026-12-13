@@ -13,6 +13,7 @@ use crate::kad::kad_contact;
 use crate::kad::response_times::{self, ResponseTimes};
 use crate::kad::routing_table::RoutingTable;
 use crate::kad::uint128::UInt128;
+use crate::persist::format::nodes_dat::UdpKey;
 use crate::protocol::kad::kad_messages::Contact;
 
 /// Ids within this distance of the target, in their top 32 bits, get the request.
@@ -119,6 +120,13 @@ pub trait Requests {
 
     /// Sends the search or publish to a node close to the target.
     fn request(&mut self, target: UInt128, kind: Kind, contact: &Contact) -> Requested;
+
+    /// Sends the search or publish to a node close to the target, carrying any UDP verify key learned from its
+    /// `KADEMLIA2_RES` answer on a lookup-owned contact.
+    fn request_with_key(&mut self, target: UInt128, kind: Kind, contact: &Contact, responder_key: UdpKey) -> Requested {
+        let _ = responder_key;
+        self.request(target, kind, contact)
+    }
 }
 
 pub struct Lookup {
@@ -138,6 +146,8 @@ pub struct Lookup {
     // By distance: the addresses of the nodes that told of each contact, and the contacts of our own table.
     referrers: HashMap<UInt128, HashSet<u32>>,
     from_table: HashSet<UInt128>,
+    // By distance: UDP verify keys learned from KADEMLIA2_RES answers for lookup-owned contacts only.
+    responder_keys: HashMap<UInt128, UdpKey>,
     // Contacts two nodes placed at different addresses: one of them lies, and neither is believed.
     disputed: HashSet<UInt128>,
     last_answer: Instant,
@@ -166,6 +176,7 @@ impl Lookup {
             requested_ips: HashSet::new(),
             referrers: HashMap::new(),
             from_table: HashSet::new(),
+            responder_keys: HashMap::new(),
             disputed: HashSet::new(),
             last_answer: now,
             answers: 0,
@@ -258,12 +269,32 @@ impl Lookup {
         }
     }
 
+    /// The UDP verify key learned from a `KADEMLIA2_RES` answer for a lookup-owned contact, or empty if none.
+    pub fn responder_key(&self, contact_id: UInt128) -> UdpKey {
+        self.responder_keys.get(&(contact_id ^ self.target)).copied().unwrap_or_default()
+    }
+
     /// Contacts sent by a node we asked.
     pub fn answered(
         &mut self,
         ip: u32,
         port: u16,
         contacts: &[Contact],
+        now: Instant,
+        times: &mut ResponseTimes,
+        requests: &mut impl Requests,
+    ) {
+        self.answered_with_key(ip, port, contacts, UdpKey::default(), now, times, requests);
+    }
+
+    /// Contacts sent by a node we asked, along with the responder's UDP verify key bound to our current public IP.
+    #[allow(clippy::too_many_arguments)]
+    pub fn answered_with_key(
+        &mut self,
+        ip: u32,
+        port: u16,
+        contacts: &[Contact],
+        responder_key: UdpKey,
         now: Instant,
         times: &mut ResponseTimes,
         requests: &mut impl Requests,
@@ -287,6 +318,7 @@ impl Lookup {
             return;
         }
         let responder_distance = responder.id ^ self.target;
+        self.keep_responder_key(responder_distance, responder_key);
         // The responder may not send itself, and its own /24 counts against the limit.
         let mut ips = HashSet::from([responder.ip]);
         let mut subnets: HashMap<u32, u32> = HashMap::from([(responder.ip & SUBNET, 1)]);
@@ -316,6 +348,19 @@ impl Lookup {
             if distance < responder_distance && self.is_among_best(distance) && requests.can_ask(self.kind, contact) {
                 self.ask(contact, self.kind.count(), now, requests);
             }
+        }
+    }
+
+    // Only lookup-owned contacts (never contacts borrowed from the routing table) keep the UDP verify key carried by
+    // KADEMLIA2_RES; the first valid key for our current public IP wins, while a stale key from an earlier IP is
+    // replaced.
+    fn keep_responder_key(&mut self, distance: UInt128, key: UdpKey) {
+        if key.key == 0 || key.ip == 0 || self.from_table.contains(&distance) {
+            return;
+        }
+        let has_valid = self.responder_keys.get(&distance).is_some_and(|stored| stored.ip == key.ip && stored.key != 0);
+        if !has_valid {
+            self.responder_keys.insert(distance, key);
         }
     }
 
@@ -450,7 +495,8 @@ impl Lookup {
     fn request(&mut self, contact: &Contact, now: Instant, requests: &mut impl Requests) {
         self.requested.insert(contact.id);
         self.requested_ips.insert(contact.ip);
-        match requests.request(self.target, self.kind, contact) {
+        let responder_key = self.responder_keys.get(&(contact.id ^ self.target)).copied().unwrap_or_default();
+        match requests.request_with_key(self.target, self.kind, contact, responder_key) {
             Requested::Sent => {}
             Requested::Counted(count) => self.value_received(count, now),
             Requested::Stop => self.stopped = true,

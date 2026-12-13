@@ -12,6 +12,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Kad lookup action packets (`PUBLISH_*_REQ`, `SEARCH_*_REQ`, `FINDBUDDY_REQ`) now echo the UDP
+  verify key carried by `KADEMLIA2_RES` on lookup-owned contacts without mutating routing-table
+  entries, and inbound `FIREWALLED2_REQ` requests without a valid receiver key are rejected
+  (unkeyed outbound `FIREWALLED2_REQ` probes are skipped too).
 - Kad outbound per-IP flood guard (`OutboundGuard`): mirrors remote Kad rate limits so heavy
   publishing and routing maintenance do not trigger 2-hour bans, while reserving lookup capacity
   for user searches and downloads.

@@ -176,6 +176,7 @@ mod kad_port_engine_test;
 mod kad_publisher_notes_test;
 mod kad_publisher_test;
 mod kad_publisher_turns_test;
+mod kad_res_udp_key_test;
 mod kad_settings_test;
 mod kad_simulation_test;
 mod kad_socket_test;

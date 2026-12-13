@@ -367,7 +367,7 @@ impl Node {
     fn hello(&mut self, ip: u32) {
         let sender = Sender { id: UInt128::random(&mut self.random), tcp_port: 4662, version: 8 };
         let hello = kad_messages::Hello { sender, tags: Vec::new() };
-        self.node.received(ip, PORT, &hello.encode(false).unwrap(), 0, 0);
+        self.node.received(ip, PORT, &hello.encode(false).unwrap(), 0, 0x1234);
     }
 
     fn answer(&mut self, lookup: UInt128, contacts: &[Contact]) {
