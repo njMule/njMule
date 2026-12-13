@@ -315,6 +315,9 @@ export const PAGES: Page[] = [
                     toggle('net.kad.enabled', 'nj.settings.kad'),
                     toggle('net.autoConnect', 'IDS_PW_AUTOCON'),
                     toggle('net.reconnect', 'IDS_PW_RECON'),
+                    toggle('net.reachabilityWatch', 'nj.settings.reachabilityWatch', {
+                        hint: 'nj.settings.reachabilityWatchHint',
+                    }),
                     one(
                         {
                             key: 'security.obfuscation',

@@ -42,6 +42,12 @@ pub const KEEP_ALIVE: Duration = Duration::from_secs(15 * 60);
 pub const ATTEMPTS_AT_ONCE: usize = 2;
 /// The wait before trying every server again, or after a reconnect that followed another too soon.
 pub const RETRY_AFTER: Duration = Duration::from_secs(30);
+/// Minimum interval between `RECHECKFIREWALL` probes on the live session (doubled on repeat LowID, up to 4x).
+pub const RECHECK_OPCODE_INTERVAL: Duration = Duration::from_secs(2 * 60);
+/// Minimum interval between full re-login HighID rechecks (doubled on repeat LowID, up to 4x).
+pub const RECHECK_RELOGIN_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// How long to wait for `IDCHANGE` after sending `RECHECKFIREWALL`.
+pub const RECHECK_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 const KEEP_ALIVE_CHECK: Duration = Duration::from_secs(60);
 const VERSION_LINE: &str = "server version";
@@ -58,6 +64,7 @@ pub enum Outcome {
     Retry,
     ReconnectPauseOver,
     KeepAliveCheck,
+    RecheckTimeout { attempt: u64 },
 }
 
 /// What the session tells the engine.
@@ -133,6 +140,9 @@ pub struct ServerSession {
     // A reconnect less than RETRY_AFTER ago: a server that takes us and drops us at once is not hammered.
     reconnected_lately: bool,
     keep_alive: Option<JoinHandle<()>>,
+    recheck_timeout: Option<JoinHandle<()>>,
+    last_recheck: Option<Instant>,
+    recheck_low_id_streak: u32,
     next_number: u64,
 }
 
@@ -154,6 +164,9 @@ impl ServerSession {
             retry: None,
             reconnected_lately: false,
             keep_alive: None,
+            recheck_timeout: None,
+            last_recheck: None,
+            recheck_low_id_streak: 0,
             next_number: 0,
         }
     }
@@ -181,6 +194,71 @@ impl ServerSession {
     /// The id of the current session.
     pub fn id(&self) -> Option<IdChange> {
         self.session.as_ref().and_then(|session| session.id)
+    }
+
+    pub fn is_low_id(&self) -> bool {
+        self.id().is_some_and(|id| id.is_low_id())
+    }
+
+    pub fn is_recheck_pending(&self) -> bool {
+        self.recheck_timeout.is_some()
+    }
+
+    /// Asks the connected server to re-test our TCP port for a HighID. Uses `RECHECKFIREWALL` (`0x27`) on the live
+    /// session when supported, otherwise reconnects to the same server, applying exponential backoff on repeated LowIDs.
+    pub fn request_high_id_recheck(&mut self, reason: &str, port_changed: bool, ctx: &mut Context<'_>) -> bool {
+        self.request_high_id_recheck_at(reason, port_changed, Instant::now(), ctx)
+    }
+
+    /// As [`Self::request_high_id_recheck`], with an explicit clock for tests.
+    pub fn request_high_id_recheck_at(
+        &mut self,
+        reason: &str,
+        port_changed: bool,
+        now: Instant,
+        ctx: &mut Context<'_>,
+    ) -> bool {
+        if self.looking || self.recheck_timeout.is_some() {
+            return false;
+        }
+        let Some(session) = &self.session else {
+            return false;
+        };
+        if !port_changed && !session.id.is_some_and(|id| id.is_low_id()) {
+            return false;
+        }
+        let via_opcode = session.id.is_some_and(|id| id.has(server_messages::TCP_FIREWALL_RECHECK));
+        let factor = 1_u32.checked_shl(self.recheck_low_id_streak.min(2)).unwrap_or(4);
+        let interval =
+            (if via_opcode { RECHECK_OPCODE_INTERVAL } else { RECHECK_RELOGIN_INTERVAL }).saturating_mul(factor);
+        if let Some(last) = self.last_recheck
+            && now.saturating_duration_since(last) < interval
+        {
+            tracing::debug!(
+                "HighID recheck ({reason}) skipped: last one {} s ago",
+                now.saturating_duration_since(last).as_secs()
+            );
+            return false;
+        }
+        let number = session.number;
+        let server = session.server.clone();
+        self.last_recheck = Some(now);
+        if via_opcode {
+            tracing::info!(
+                "HighID recheck ({reason}): asking {} to re-test TCP port {}",
+                server_list::address_of(&server),
+                ctx.listen_port
+            );
+            if !self.send(server_messages::recheck_firewall(ctx.listen_port)) {
+                return false;
+            }
+            self.recheck_timeout =
+                Some(self.after(RECHECK_ANSWER_TIMEOUT, Outcome::RecheckTimeout { attempt: number }));
+            return true;
+        }
+        tracing::info!("HighID recheck ({reason}): reconnecting to {}", server_list::address_of(&server));
+        self.connect(Some(server), ctx);
+        true
     }
 
     /// The server connected to, or the first being tried.
@@ -218,6 +296,12 @@ impl ServerSession {
             }
             Outcome::ReconnectPauseOver => self.reconnected_lately = false,
             Outcome::KeepAliveCheck => self.keep_alive_if_idle(Instant::now()),
+            Outcome::RecheckTimeout { attempt } => {
+                if self.session.as_ref().is_some_and(|session| session.number == attempt) {
+                    self.recheck_timeout = None;
+                    tracing::debug!("HighID recheck timed out without an IDCHANGE answer");
+                }
+            }
         }
     }
 
@@ -513,6 +597,19 @@ impl ServerSession {
         }
         self.last_client_id = change.client_id;
         if in_session {
+            let had_recheck = if let Some(timeout) = self.recheck_timeout.take() {
+                timeout.abort();
+                true
+            } else {
+                false
+            };
+            if change.is_low_id() {
+                if had_recheck {
+                    self.recheck_low_id_streak = self.recheck_low_id_streak.saturating_add(1).min(2);
+                }
+            } else {
+                self.recheck_low_id_streak = 0;
+            }
             if let Some(session) = &mut self.session {
                 let changed = session.id.as_ref().is_none_or(|id| id.client_id != change.client_id);
                 session.id = Some(change);
@@ -560,6 +657,16 @@ impl ServerSession {
         ctx.servers.update(&address, change);
         attempt.server = ctx.servers.get(&address).cloned().unwrap_or_else(|| change(&attempt.server));
         let (server, obfuscated) = (attempt.server.clone(), attempt.obfuscated_link);
+        if let Some(timeout) = self.recheck_timeout.take() {
+            timeout.abort();
+        }
+        if id.is_low_id() {
+            if self.last_recheck.is_some() {
+                self.recheck_low_id_streak = self.recheck_low_id_streak.saturating_add(1).min(2);
+            }
+        } else {
+            self.recheck_low_id_streak = 0;
+        }
         self.session = Some(attempt);
         ctx.notices.push(Notice::Connected { server, id, obfuscated });
     }
@@ -609,6 +716,9 @@ impl ServerSession {
         if let Some(keep_alive) = self.keep_alive.take() {
             keep_alive.abort();
         }
+        if let Some(timeout) = self.recheck_timeout.take() {
+            timeout.abort();
+        }
         if !self.looking && ctx.keep_connected {
             self.reconnect(ctx);
         }
@@ -648,6 +758,9 @@ impl ServerSession {
         }
         if let Some(keep_alive) = self.keep_alive.take() {
             keep_alive.abort();
+        }
+        if let Some(timeout) = self.recheck_timeout.take() {
+            timeout.abort();
         }
         self.looking = false;
         self.last = None;

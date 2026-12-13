@@ -53,6 +53,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
         bool_key("net.kad.enabled", |p| p.kad_enabled, |p, v| p.kad_enabled = v),
         bool_key("net.autoConnect", |p| p.auto_connect, |p, v| p.auto_connect = v),
         bool_key("net.reconnect", |p| p.reconnect, |p, v| p.reconnect = v),
+        bool_key("net.reachabilityWatch", |p| p.reachability_watch, |p, v| p.reachability_watch = v),
         int_key("net.maxConnections", |p| p.max_connections, |p, v| p.max_connections = v),
         int_key("limits.uploadKiBps", |p| p.max_upload_kibps, |p, v| p.max_upload_kibps = v),
         int_key("limits.downloadKiBps", |p| p.max_download_kibps, |p, v| p.max_download_kibps = v),

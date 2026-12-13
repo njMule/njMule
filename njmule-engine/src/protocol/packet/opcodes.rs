@@ -35,6 +35,7 @@ opcodes! {
         CALLBACKREQUEST = 0x1C,
         QUERY_MORE_RESULT = 0x21,
         GETSOURCES_OBFU = 0x23,
+        RECHECKFIREWALL = 0x27,
         SERVERLIST = 0x32,
         SEARCHRESULT = 0x33,
         SERVERSTATUS = 0x34,

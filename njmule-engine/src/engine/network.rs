@@ -57,6 +57,7 @@ use crate::engine::default_lists;
 use crate::engine::ip_filter_lists;
 use crate::engine::keep_awake::KeepAwake;
 use crate::engine::port_check::PortCheck;
+use crate::engine::reachability_watch::{self, ReachabilityWatch};
 use crate::engine::scheduler::{self, Change, Scheduler};
 use crate::engine::switches::Switches;
 use crate::engine::totals::{self, Totals};
@@ -72,7 +73,7 @@ use crate::kad::kad_node::KadNode;
 use crate::kad::kad_socket::Incoming;
 use crate::net::relay_keeper::{Level, RelayKeeper};
 use crate::net::tcp_connection::TcpConnection;
-use crate::net::{doh_resolver, public_ipv6, tcp_connector, traffic};
+use crate::net::{doh_resolver, public_ipv6, tcp_connector, traffic, web_lists};
 use crate::peer::client_history::ClientHistory;
 use crate::peer::identities::{self, Identities, Session, Trust};
 use crate::peer::identity_handshake::{Identity, Outcome as Identification};
@@ -480,6 +481,10 @@ pub struct Network {
     // Our public IPv6 address, which clients may reach us at; checked again with the interface.
     our_ipv6: Option<Ipv6Addr>,
     addresses: AddressWatch,
+    reachability: ReachabilityWatch,
+    since_reachability_tick: u64,
+    last_high_id_at: Option<Instant>,
+    last_kad_firewalled: bool,
     keep_awake: KeepAwake,
     since_keep_awake: u32,
     searches: SearchManager,
@@ -705,6 +710,10 @@ pub async fn start(
         started,
         our_ipv6,
         addresses: AddressWatch::default(),
+        reachability: ReachabilityWatch::new(preferences.reachability_watch),
+        since_reachability_tick: 0,
+        last_high_id_at: None,
+        last_kad_firewalled: false,
         keep_awake: KeepAwake::for_this_system(),
         since_keep_awake: 0,
         searches: SearchManager::default().without_udp(),
@@ -1319,6 +1328,9 @@ impl Network {
                     obfuscated,
                 });
                 self.port_check_logged_in(!id.is_low_id());
+                if !id.is_low_id() {
+                    self.last_high_id_at = Some(Instant::now());
+                }
                 self.save_servers();
                 self.start_pinging();
                 self.publisher.connected(Instant::now());
@@ -1331,6 +1343,9 @@ impl Network {
             }
             Notice::IdChanged { server, id } => {
                 self.set_context(ServerContext { client_id: id.client_id, ip: server.ip, port: server.port });
+                if !id.is_low_id() {
+                    self.last_high_id_at = Some(Instant::now());
+                }
                 self.user_log(LogLevel::Info, format!("The server gave us a new id: {}", id_text(&id)));
             }
             Notice::Disconnected { server, reason } => {
@@ -1432,6 +1447,11 @@ impl Network {
             self.refresh_schedule().await;
         }
         self.tick_port_check();
+        self.since_reachability_tick = self.since_reachability_tick.saturating_add(1);
+        if self.since_reachability_tick >= reachability_watch::TICK_INTERVAL_SECONDS {
+            self.since_reachability_tick = 0;
+            self.tick_reachability();
+        }
         self.check_ip_filter_lists();
         self.shares_second();
     }
@@ -1659,6 +1679,9 @@ impl Network {
         if was.hashing_disk_load != self.applied.hashing_disk_load {
             self.shares.set_hashing_disk_load(self.applied.hashing_disk_load);
         }
+        if was.reachability_watch != self.applied.reachability_watch {
+            self.reachability.set_enabled(self.applied.reachability_watch);
+        }
     }
 
     // Moves the TCP listener to the new port, then reconnects the server so it sees the new port.
@@ -1812,6 +1835,7 @@ impl Network {
                     ),
                 );
                 self.kad_recheck_firewall();
+                self.reachability.reset();
             }
             Reaction::ReconnectServer => {
                 self.user_log(
@@ -1822,6 +1846,7 @@ impl Network {
                         Ipv4Addr::from(kad_ip)
                     ),
                 );
+                self.reachability.reset();
                 if let Some(server) = self.session.server().cloned() {
                     self.with_session(|session, ctx| session.connect(Some(server), ctx));
                 }
@@ -1844,6 +1869,7 @@ impl Network {
     // Connections already made finish as they are: those through a dropped interface end with it.
     async fn rebind(&mut self, now: Binding) {
         self.binding = now.clone();
+        self.reachability.reset();
         self.with_session(|session, ctx| session.disconnect(ctx));
         let (accepting, udp) = self.close_sockets();
         let kad_socket = self.take_kad_socket().await;
@@ -1896,6 +1922,75 @@ impl Network {
     // Our address as the server we are on sees it, which server UDP keys are bound to; 0 while unknown.
     fn address_seen_by_server(&self) -> u32 {
         self.session.id().map_or(0, |id| id.public_ip())
+    }
+
+    fn reachability_state(&self, now: Instant) -> reachability_watch::State {
+        let kad = self.kad_info();
+        let kad_running = kad.is_some();
+        let kad_tcp_firewalled = kad.as_ref().is_some_and(|info| info.firewalled);
+        let kad_udp_open = kad.as_ref().is_some_and(|info| info.udp_verified && !info.udp_firewalled);
+        let port_mapped = matches!(
+            self.upnp.answer,
+            crate::api::port_test::Forwarding::Forwarded | crate::api::port_test::Forwarding::Partly
+        );
+        let had_recent_high_id = self
+            .last_high_id_at
+            .is_some_and(|at| now.saturating_duration_since(at) < reachability_watch::RECENT_HIGH_ID_WINDOW);
+        reachability_watch::State {
+            ed2k_low_id: self.session.is_low_id(),
+            kad_running,
+            kad_tcp_firewalled,
+            kad_udp_open,
+            lan_mode: false,
+            port_mapped,
+            had_recent_high_id,
+        }
+    }
+
+    fn tick_reachability(&mut self) {
+        let now = Instant::now();
+        let state = self.reachability_state(now);
+        let kad_opened = self.last_kad_firewalled && state.kad_running && !state.kad_tcp_firewalled;
+        self.last_kad_firewalled = state.kad_running && state.kad_tcp_firewalled;
+        if kad_opened {
+            let actions = self.reachability.on_reachable(&state, "Kad TCP open", now);
+            self.apply_reachability_actions(actions);
+        }
+        let actions = self.reachability.tick(&state, now);
+        self.apply_reachability_actions(actions);
+    }
+
+    pub(super) fn note_port_reachable(&mut self, reason: &'static str) {
+        if !self.reachability.is_enabled() {
+            return;
+        }
+        let now = Instant::now();
+        let state = self.reachability_state(now);
+        let actions = self.reachability.on_reachable(&state, reason, now);
+        self.apply_reachability_actions(actions);
+    }
+
+    fn apply_reachability_actions(&mut self, actions: reachability_watch::Actions) {
+        if actions.is_empty() {
+            return;
+        }
+        let mut server_asked = false;
+        if let Some(trigger) = actions.request_high_id {
+            self.with_session(|session, ctx| {
+                server_asked = session.request_high_id_recheck(trigger.reason, trigger.port_changed, ctx);
+            });
+        }
+        let kad_asked = actions.recheck_kad && self.recheck_kad();
+        if server_asked || kad_asked {
+            let target = match (server_asked, kad_asked) {
+                (true, true) => "server HighID and Kad firewall",
+                (true, false) => "server HighID",
+                (false, true) => "Kad firewall",
+                (false, false) => return,
+            };
+            let why = actions.request_high_id.map_or("scheduled check", |trigger| trigger.reason);
+            self.user_log(LogLevel::Info, format!("Reachability watch ({why}): rechecking {target}"));
+        }
     }
 
     fn search_effects(&mut self, effects: Vec<SearchEffect>) {
@@ -2139,7 +2234,11 @@ impl Network {
         let ours = self.shared.our_hello();
         match event {
             PeerEvent::Accepted(connection, permit) => {
+                let remote_ip = connection.remote.ip();
                 self.new_link(*connection, Some(permit));
+                if remote_ip.is_ipv4() && web_lists::is_public(remote_ip) {
+                    self.note_port_reachable("inbound IPv4 peer");
+                }
             }
             PeerEvent::Routed(connection, hello_first) => self.through_routers(*connection, hello_first),
             PeerEvent::Connected(address, result) => match *result {

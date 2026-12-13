@@ -97,6 +97,9 @@ impl Network {
         };
         if state.done {
             self.port_test_done(&state);
+            if state.tcp == crate::api::port_test::Reach::Open {
+                self.note_port_reachable("port test");
+            }
         }
     }
 

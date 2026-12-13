@@ -35,6 +35,8 @@ pub const TCP_RELATED_SEARCH: u32 = 0x0040;
 pub const TCP_TYPE_TAG_INTEGER: u32 = 0x0080;
 pub const TCP_LARGEFILES: u32 = 0x0100;
 pub const TCP_OBFUSCATION: u32 = 0x0400;
+/// Server supports `RECHECKFIREWALL` (`0x27`) to re-test our TCP port on the live session.
+pub const TCP_FIREWALL_RECHECK: u32 = 0x0080_0000;
 
 /// Search results accepted per packet.
 pub const MAX_RESULTS: usize = 1_000;
@@ -386,6 +388,13 @@ pub fn query_more_results() -> Packet {
 
 pub fn get_server_list() -> Packet {
     Packet::empty(protocol::EDONKEY, server::GETSERVERLIST)
+}
+
+/// Asks the server to re-test our TCP port on the live session (`RECHECKFIREWALL`, `0x27`).
+pub fn recheck_firewall(tcp_port: u16) -> Packet {
+    let mut out = PacketWriter::new();
+    out.u16(tcp_port);
+    Packet::written(protocol::EDONKEY, server::RECHECKFIREWALL, out)
 }
 
 /// Asks the server to have a LowID client connect to us.
