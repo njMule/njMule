@@ -25,9 +25,10 @@ use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::api::file_comment::FileComment;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::engine::Engine;
+use njmule_engine::files::file_comments::{self, FileComments};
 use njmule_engine::files::shared_files::{self, SharedFile, SharedFiles};
 use njmule_engine::kad::kad_node::{self, KadNode};
-use njmule_engine::kad::kad_publisher::{self, KadPublisher, Node, Shared};
+use njmule_engine::kad::kad_publisher::{self, KadPublisher, Node, Shared, SharedCache};
 use njmule_engine::kad::uint128::UInt128;
 use njmule_engine::net::tcp_connection::{FrameReader, FrameWriter, TcpConnection};
 use njmule_engine::peer::peer_link;
@@ -137,6 +138,50 @@ fn should_report_file_publisher_due_only_when_connected_and_needed() {
     test.when_checked_with_and_without_a_session();
 
     test.then_it_is_due_only_with_a_session();
+}
+
+#[test]
+fn should_snapshot_file_comments_and_report_emptiness() {
+    let mut test = CommentsSnapshot::new();
+    test.given_an_empty_comments_store();
+
+    test.when_a_comment_is_added();
+
+    test.then_the_snapshot_contains_that_comment();
+}
+
+#[test]
+fn should_reuse_kad_shared_cache_until_invalidated_or_partials_change() {
+    let mut test = KadSharedCaching::new();
+    test.given_a_shared_cache();
+
+    test.when_queried_repeatedly_with_unchanged_inputs();
+
+    test.then_the_same_snapshot_allocation_is_reused();
+
+    test.when_invalidated_or_partials_change();
+
+    test.then_a_fresh_snapshot_is_built();
+}
+
+#[test]
+fn should_cover_kad_publisher_notes_buddy_change_and_unready_node() {
+    let mut test = KadSnapshotEdgeCases::new();
+    test.given_a_node_and_publisher();
+
+    test.when_unready_buddy_changes_and_notes_toggle();
+
+    test.then_notes_and_buddy_republishes_behave_as_expected();
+}
+
+#[test]
+fn should_visit_shared_files_views_and_respect_denial_and_early_stop() {
+    let mut test = SharedViews::new();
+    test.given_a_shared_files_store_with_two_files();
+
+    test.when_views_are_exercised();
+
+    test.then_denied_views_are_disallowed_and_allowed_views_stop_on_break();
 }
 
 #[tokio::test]
@@ -338,10 +383,14 @@ impl DeferredCredits {
 
     fn then_taking_and_writing_the_snapshot_persists_clients_met(&mut self) {
         let snapshot = self.manager.take_credits_save().expect("a deferred credits snapshot");
+        assert_eq!(snapshot.file(), self.dir.path().join(njmule_engine::upload::credits::FILE_NAME));
         snapshot.write().unwrap();
         assert!(self.dir.path().join(njmule_engine::upload::credits::FILE_NAME).exists());
         let reloaded = Credits::load(self.dir.path(), Box::new(|| 1_700_000_000));
         assert_eq!(reloaded.get(&[9; 16]).map(|c| c.uploaded), Some(1024));
+        // Restoring dirty re-enables a subsequent save after a simulated write error.
+        self.manager.restore_credits_dirty();
+        assert!(self.manager.credits_mut().take_save().is_some());
     }
 }
 
@@ -760,5 +809,291 @@ impl Drop for HeavyHashing {
         if let Some(engine) = self.engine.take() {
             tokio::spawn(async move { engine.stop().await });
         }
+    }
+}
+
+struct CommentsSnapshot {
+    _dir: tempfile::TempDir,
+    comments: FileComments,
+    was_empty: bool,
+}
+
+impl CommentsSnapshot {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let comments = FileComments::empty(&dir.path().join(file_comments::FILE_NAME));
+        Self { _dir: dir, comments, was_empty: false }
+    }
+
+    fn given_an_empty_comments_store(&mut self) {
+        self.was_empty = self.comments.is_empty();
+    }
+
+    fn when_a_comment_is_added(&mut self) {
+        self.comments.set(&[7; 16], FileComment::of("great", 5)).unwrap();
+    }
+
+    fn then_the_snapshot_contains_that_comment(&self) {
+        assert!(self.was_empty);
+        assert!(!self.comments.is_empty());
+        let snapshot = self.comments.snapshot();
+        assert_eq!(snapshot.get(&[7; 16]), Some(&FileComment::of("great", 5)));
+    }
+}
+
+struct KadSharedCaching {
+    cache: SharedCache,
+    builds: usize,
+    first: Option<Arc<[Shared]>>,
+    second: Option<Arc<[Shared]>>,
+    after_invalidate: Option<Arc<[Shared]>>,
+    after_partial: Option<Arc<[Shared]>>,
+}
+
+impl KadSharedCaching {
+    fn new() -> Self {
+        Self {
+            cache: SharedCache::new(),
+            builds: 0,
+            first: None,
+            second: None,
+            after_invalidate: None,
+            after_partial: None,
+        }
+    }
+
+    fn given_a_shared_cache(&mut self) {
+        self.cache = SharedCache::new();
+    }
+
+    fn complete_list(&mut self) -> Vec<Shared> {
+        self.builds += 1;
+        vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true }]
+    }
+
+    fn when_queried_repeatedly_with_unchanged_inputs(&mut self) {
+        let first = {
+            let mut builds = 0usize;
+            let s = self.cache.snapshot(
+                || {
+                    builds += 1;
+                    vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true }]
+                },
+                Vec::new(),
+            );
+            self.builds += builds;
+            s
+        };
+        let second = {
+            let mut builds = 0usize;
+            let s = self.cache.snapshot(
+                || {
+                    builds += 1;
+                    vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true }]
+                },
+                Vec::new(),
+            );
+            self.builds += builds;
+            s
+        };
+        self.first = Some(first);
+        self.second = Some(second);
+    }
+
+    fn then_the_same_snapshot_allocation_is_reused(&self) {
+        assert_eq!(self.builds, 1);
+        assert!(Arc::ptr_eq(self.first.as_ref().unwrap(), self.second.as_ref().unwrap()));
+    }
+
+    fn when_invalidated_or_partials_change(&mut self) {
+        self.cache.invalidate();
+        let rebuilt = self.complete_list();
+        self.after_invalidate = Some(self.cache.snapshot(|| rebuilt, Vec::new()));
+        let with_partial = self.complete_list();
+        self.after_partial = Some(self.cache.snapshot(
+            || with_partial,
+            vec![Shared { hash: [2; 16], name: "part.bin".to_owned(), size: 200, complete: false }],
+        ));
+    }
+
+    fn then_a_fresh_snapshot_is_built(&self) {
+        assert!(!Arc::ptr_eq(self.first.as_ref().unwrap(), self.after_invalidate.as_ref().unwrap()));
+        assert!(!Arc::ptr_eq(self.after_invalidate.as_ref().unwrap(), self.after_partial.as_ref().unwrap()));
+        assert_eq!(self.after_partial.as_ref().unwrap().len(), 2);
+    }
+}
+
+struct FlexibleKadNode {
+    ready: bool,
+    buddy: u32,
+    sources: Vec<[u8; 16]>,
+    notes: Vec<[u8; 16]>,
+}
+
+impl Node for FlexibleKadNode {
+    fn is_ready(&self) -> bool {
+        self.ready
+    }
+
+    fn is_connected(&self) -> bool {
+        true
+    }
+
+    fn is_firewalled(&self) -> bool {
+        false
+    }
+
+    fn buddy_ip(&self) -> u32 {
+        self.buddy
+    }
+
+    fn running_keyword_publishes(&self) -> usize {
+        0
+    }
+
+    fn running_source_publishes(&self) -> usize {
+        0
+    }
+
+    fn running_note_publishes(&self) -> usize {
+        0
+    }
+
+    fn publish_keyword(&mut self, _: &str, _: Vec<Entry>) -> bool {
+        true
+    }
+
+    fn publish_source(&mut self, hash: [u8; 16], _: u64) -> bool {
+        self.sources.push(hash);
+        true
+    }
+
+    fn publish_note(&mut self, hash: [u8; 16], _: &str, _: u64) -> bool {
+        self.notes.push(hash);
+        true
+    }
+}
+
+struct KadSnapshotEdgeCases {
+    node: FlexibleKadNode,
+    publisher: KadPublisher,
+    now: Instant,
+    due_when_unready: bool,
+    due_on_buddy_change: bool,
+}
+
+impl KadSnapshotEdgeCases {
+    fn new() -> Self {
+        Self {
+            node: FlexibleKadNode { ready: false, buddy: 0, sources: Vec::new(), notes: Vec::new() },
+            publisher: KadPublisher::new(),
+            now: Instant::now(),
+            due_when_unready: true,
+            due_on_buddy_change: false,
+        }
+    }
+
+    fn given_a_node_and_publisher(&mut self) {
+        self.node.ready = false;
+    }
+
+    fn when_unready_buddy_changes_and_notes_toggle(&mut self) {
+        let snapshot: Arc<[Shared]> =
+            Arc::from(vec![Shared { hash: [5; 16], name: "alpha beta.bin".to_owned(), size: 1000, complete: true }]);
+        self.due_when_unready = self.publisher.is_due(&self.node, self.now);
+        self.publisher.tick_snapshot(&mut self.node, &snapshot, None, self.now);
+        self.node.ready = true;
+        let with_comment = |hash: &[u8; 16]| (*hash == [5; 16]).then(|| FileComment::of("note", 4));
+        self.publisher.tick_snapshot(&mut self.node, &snapshot, Some(&with_comment), self.now);
+        self.now += Duration::from_secs(2);
+        // Removing all comments clears note_done via the None fast path.
+        self.publisher.tick_snapshot(&mut self.node, &snapshot, None, self.now);
+        // Changing buddy immediately makes the publisher due and republishes sources.
+        self.node.buddy = 0x0102_0304;
+        self.due_on_buddy_change = self.publisher.is_due(&self.node, self.now);
+        self.now += Duration::from_secs(2);
+        self.publisher.tick_snapshot(&mut self.node, &snapshot, Some(&with_comment), self.now);
+    }
+
+    fn then_notes_and_buddy_republishes_behave_as_expected(&self) {
+        assert!(!self.due_when_unready);
+        assert!(self.due_on_buddy_change);
+        assert_eq!(self.node.sources, vec![[5; 16], [5; 16]]);
+        assert_eq!(self.node.notes, vec![[5; 16], [5; 16]]);
+    }
+}
+
+struct SharedViews {
+    _root: tempfile::TempDir,
+    shares: SharedFiles,
+    denied_allowed: bool,
+    shared_ref_seen: usize,
+    slice_seen: usize,
+    vec_seen: usize,
+}
+
+impl SharedViews {
+    fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let config = root.path().join("config");
+        let incoming = root.path().join("incoming");
+        fs::create_dir_all(&config).unwrap();
+        fs::create_dir_all(&incoming).unwrap();
+        fs::write(incoming.join("one.bin"), b"one").unwrap();
+        fs::write(incoming.join("two.bin"), b"two").unwrap();
+        let mut shares = SharedFiles::load(&config);
+        shares.set_folders(vec![incoming], Vec::new());
+        Self { _root: root, shares, denied_allowed: true, shared_ref_seen: 0, slice_seen: 0, vec_seen: 0 }
+    }
+
+    fn given_a_shared_files_store_with_two_files(&mut self) {
+        let listing = shared_files::list(&self.shares.places());
+        let changes = self.shares.scanned(listing);
+        for found in changes.to_hash {
+            let (hashes, after) = shared_files::hash_checked(&found);
+            self.shares.hashed_with(found, hashes, after);
+        }
+        assert_eq!(self.shares.files().count(), 2);
+    }
+
+    fn when_views_are_exercised(&mut self) {
+        let denied: Option<&SharedFiles> = None;
+        self.denied_allowed = denied.allowed();
+        denied.visit(&mut |_| ControlFlow::Continue(()));
+
+        let allowed: Option<&SharedFiles> = Some(&self.shares);
+        assert!(allowed.allowed());
+        let mut seen = 0usize;
+        allowed.visit(&mut |_| {
+            seen += 1;
+            ControlFlow::Break(())
+        });
+        self.shared_ref_seen = seen;
+
+        let list: Vec<SharedFile> = self.shares.files().cloned().collect();
+        let slice_view: Option<&[SharedFile]> = Some(list.as_slice());
+        assert!(slice_view.allowed());
+        let mut slice_seen = 0usize;
+        slice_view.visit(&mut |_| {
+            slice_seen += 1;
+            ControlFlow::Break(())
+        });
+        self.slice_seen = slice_seen;
+
+        let vec_view: Option<Vec<SharedFile>> = Some(list);
+        assert!(vec_view.allowed());
+        let mut vec_seen = 0usize;
+        vec_view.visit(&mut |_| {
+            vec_seen += 1;
+            ControlFlow::Continue(())
+        });
+        self.vec_seen = vec_seen;
+    }
+
+    fn then_denied_views_are_disallowed_and_allowed_views_stop_on_break(&self) {
+        assert!(!self.denied_allowed);
+        assert_eq!(self.shared_ref_seen, 1);
+        assert_eq!(self.slice_seen, 1);
+        assert_eq!(self.vec_seen, 2);
     }
 }

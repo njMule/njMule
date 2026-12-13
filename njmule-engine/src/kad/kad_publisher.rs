@@ -76,6 +76,42 @@ pub trait Node {
     fn publish_note(&mut self, hash: [u8; 16], name: &str, size: u64) -> bool;
 }
 
+/// Caches the shared-files snapshot passed to [`KadPublisher::tick_snapshot`], rebuilding it only when complete shared
+/// files were invalidated or the set of verifiable partial downloads changed.
+#[derive(Debug, Default)]
+pub struct SharedCache {
+    snapshot: Option<Arc<[Shared]>>,
+    partials: Vec<[u8; 16]>,
+    dirty: bool,
+}
+
+impl SharedCache {
+    pub fn new() -> Self {
+        Self { snapshot: None, partials: Vec::new(), dirty: true }
+    }
+
+    pub fn invalidate(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn snapshot(&mut self, complete: impl FnOnce() -> Vec<Shared>, partials: Vec<Shared>) -> Arc<[Shared]> {
+        let partial_hashes: Vec<[u8; 16]> = partials.iter().map(|file| file.hash).collect();
+        if !self.dirty
+            && partial_hashes == self.partials
+            && let Some(snapshot) = &self.snapshot
+        {
+            return Arc::clone(snapshot);
+        }
+        let mut shared = complete();
+        shared.extend(partials);
+        let snapshot: Arc<[Shared]> = Arc::from(shared);
+        self.snapshot = Some(Arc::clone(&snapshot));
+        self.partials = partial_hashes;
+        self.dirty = false;
+        snapshot
+    }
+}
+
 #[derive(Debug)]
 struct KeywordCache {
     snapshot: Arc<[Shared]>,

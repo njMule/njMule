@@ -120,11 +120,8 @@ pub(super) struct KadSide {
     direct_callers: HashMap<u32, Instant>,
     // Background write of `nodes.dat` and the Kad index files in flight, serialized so only one runs at a time.
     saving: Option<JoinHandle<()>>,
-    // Cached snapshot of shared + partial files for `KadPublisher`, rebuilt only when shares or verifiable downloads
-    // change.
-    shared_snapshot: Option<Arc<[kad_publisher::Shared]>>,
-    shared_partials: Vec<[u8; 16]>,
-    shares_dirty: bool,
+    // Cached snapshot of shared + partial files for `KadPublisher`.
+    shared_cache: kad_publisher::SharedCache,
 }
 
 impl KadSide {
@@ -148,9 +145,7 @@ impl KadSide {
             notes: KadNotes::new(Instant::now()),
             direct_callers: HashMap::new(),
             saving: None,
-            shared_snapshot: None,
-            shared_partials: Vec::new(),
-            shares_dirty: true,
+            shared_cache: kad_publisher::SharedCache::new(),
         }
     }
 
@@ -518,7 +513,7 @@ impl Network {
 
     /// Marks the cached shared-file snapshot dirty after shared files were added, renamed or removed.
     pub(super) fn kad_shares_changed(&mut self) {
-        self.kad.shares_dirty = true;
+        self.kad.shared_cache.invalidate();
     }
 
     pub(super) fn kad_saved(&mut self) {
@@ -1150,44 +1145,29 @@ impl Network {
         }
     }
 
-    // Reuses the previous Arc<[Shared]> while neither the complete shared files nor the set of partially verifiable
-    // downloads changed, so `KadPublisher` keeps its keyword index cached across ticks.
     fn kad_shared_snapshot(&mut self) -> Arc<[kad_publisher::Shared]> {
-        let mut partials = Vec::new();
-        let mut partial_entries = Vec::new();
-        for download in self.downloads.downloads() {
-            if self.downloads.find(&download.hash).is_some_and(|d| d.verified_parts().iter().any(|&v| v)) {
-                partials.push(download.hash);
-                partial_entries.push(kad_publisher::Shared {
-                    hash: download.hash,
-                    name: download.name,
-                    size: download.size,
-                    complete: false,
-                });
-            }
-        }
-        if !self.kad.shares_dirty
-            && partials == self.kad.shared_partials
-            && let Some(snapshot) = &self.kad.shared_snapshot
-        {
-            return Arc::clone(snapshot);
-        }
-        let mut shared: Vec<kad_publisher::Shared> = self
-            .shared_files
-            .files()
-            .map(|file| kad_publisher::Shared {
-                hash: file.hash,
-                name: file.name.clone(),
-                size: file.size,
-                complete: true,
-            })
+        let partials: Vec<kad_publisher::Shared> = self
+            .downloads
+            .downloads()
+            .into_iter()
+            .filter(|d| self.downloads.find(&d.hash).is_some_and(|dl| dl.verified_parts().iter().any(|&v| v)))
+            .map(|d| kad_publisher::Shared { hash: d.hash, name: d.name, size: d.size, complete: false })
             .collect();
-        shared.extend(partial_entries);
-        let snapshot: Arc<[kad_publisher::Shared]> = Arc::from(shared);
-        self.kad.shared_snapshot = Some(Arc::clone(&snapshot));
-        self.kad.shared_partials = partials;
-        self.kad.shares_dirty = false;
-        snapshot
+        let files = &self.shared_files;
+        self.kad.shared_cache.snapshot(
+            || {
+                files
+                    .files()
+                    .map(|file| kad_publisher::Shared {
+                        hash: file.hash,
+                        name: file.name.clone(),
+                        size: file.size,
+                        complete: true,
+                    })
+                    .collect()
+            },
+            partials,
+        )
     }
 
     /// Updates Kad's SOCKS5 UDP relay when the proxy preference changes.
