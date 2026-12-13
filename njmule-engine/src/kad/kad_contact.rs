@@ -34,6 +34,8 @@ pub struct KadContact {
     created: Instant,
     expires: Option<Instant>,
     type_set: Option<Instant>,
+    check_start: Option<Instant>,
+    type_before_check: u8,
     in_use: u32,
     hello_received: bool,
     heard: bool,
@@ -53,6 +55,8 @@ impl KadContact {
             created: now,
             expires: None,
             type_set: None,
+            check_start: None,
+            type_before_check: NEW,
             in_use: 0,
             hello_received: false,
             heard: false,
@@ -164,6 +168,7 @@ impl KadContact {
         self.contact_type = contact_type;
         self.expires = now.checked_add(lasts);
         self.type_set = Some(now);
+        self.check_start = None;
         self.heard = true;
     }
 
@@ -173,9 +178,22 @@ impl KadContact {
         if recent || self.contact_type == DEAD {
             return;
         }
+        if self.check_start.is_none() {
+            self.check_start = Some(now);
+            self.type_before_check = self.contact_type;
+        }
         self.type_set = Some(now);
         self.contact_type = self.contact_type.saturating_add(1);
         self.expires = now.checked_add(MINUTE.saturating_mul(2));
+    }
+
+    /// Undoes unanswered checks that began at or after `since`, when silence is blamed on our own network.
+    pub fn void_checks_since(&mut self, since: Instant, now: Instant) {
+        if self.check_start.is_some_and(|start| start >= since) {
+            self.contact_type = self.type_before_check;
+            self.check_start = None;
+            self.expires = Some(now);
+        }
     }
 
     pub fn is_expired(&self, now: Instant) -> bool {
