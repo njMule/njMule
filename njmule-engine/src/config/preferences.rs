@@ -18,6 +18,7 @@ use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_channel::UpdateChannel;
 use crate::config::update_install_time::UpdateInstallTime;
 use crate::config::update_mode::UpdateMode;
+use crate::files::share_exclude::ShareExcludeFilter;
 use crate::security::ip_whitelist;
 use crate::util::white_space::strip;
 
@@ -52,6 +53,8 @@ const MAX_LIST_ADDRESS: usize = 2_048;
 /// Chat messages holding one of these words, apart by `|`, do not show.
 pub const DEFAULT_MESSAGE_FILTER: &str = "fastest download speed|fastest eMule";
 pub const MAX_MESSAGE_FILTER: usize = 4096;
+/// Maximum length of the shared-files exclusion pattern list.
+pub const MAX_SHARE_EXCLUDE: usize = 4096;
 /// Longest name of a network interface to bind to.
 pub const MAX_BIND_INTERFACE: usize = 256;
 /// File comments holding one of these words, apart by `|`, are left out.
@@ -127,6 +130,8 @@ pub struct Preferences {
     /// Target and per-slot upload speed cap in KiB/s; 0 chooses automatically.
     pub upload_slot_speed_kibps: u32,
     pub shared_files_visibility: SharedFilesVisibility,
+    /// File name patterns excluded from sharing, one per line (see [`invalid_share_exclude_entry`]).
+    pub share_exclude: String,
     pub preview_first: bool,
     pub video_player: String,
     pub video_player_args: String,
@@ -216,6 +221,7 @@ impl Default for Preferences {
             max_upload_slots: 0,
             upload_slot_speed_kibps: 0,
             shared_files_visibility: SharedFilesVisibility::Nobody,
+            share_exclude: String::new(),
             preview_first: false,
             video_player: String::new(),
             video_player_args: String::new(),
@@ -294,6 +300,13 @@ impl Preferences {
         if let Some(invalid) = invalid_whitelist_entry(&self.ip_filter_whitelist) {
             return Err(format!("ipFilterWhitelist: not an address, CIDR block or range: {invalid}"));
         }
+        self.share_exclude = strip(&self.share_exclude).to_owned();
+        if too_long(&self.share_exclude, MAX_SHARE_EXCLUDE) {
+            return Err(format!("shareExclude must be at most {MAX_SHARE_EXCLUDE} characters"));
+        }
+        if let Err(reason) = ShareExcludeFilter::parse(&self.share_exclude) {
+            return Err(format!("shareExclude: {reason}"));
+        }
         absolute("notificationSoundFile", self.notification_sound_file.as_deref())?;
         self.ip_filter_lists = strip(&self.ip_filter_lists).to_owned();
         if let Some(invalid) = invalid_list_entry(&self.ip_filter_lists) {
@@ -348,6 +361,11 @@ pub fn fits_list_count(text: &str) -> bool {
 /// ipfilter.dat range (`1.2.3.0 - 1.2.3.255`), if any.
 pub fn invalid_whitelist_entry(text: &str) -> Option<String> {
     ip_whitelist::first_invalid_entry(text)
+}
+
+/// The first line of a shared-files exclusion list that is not a valid file name pattern, if any.
+pub fn invalid_share_exclude_entry(text: &str) -> Option<String> {
+    ShareExcludeFilter::first_invalid_entry(text)
 }
 
 /// Whether `nick`, already stripped, can be ours: 1 to 50 characters, none of them a control.

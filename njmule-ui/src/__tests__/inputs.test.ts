@@ -7,10 +7,12 @@ import {
     digit,
     fitsListCount,
     invalidListEntry,
+    invalidShareExcludeEntry,
     invalidWhitelistEntry,
     isCommandLine,
     isFullPath,
     isNightHours,
+    isShareExcludeEntry,
     isSoundFile,
     isValidHost,
     isWebhookUrl,
@@ -106,6 +108,27 @@ describe('inputs', () => {
     it('should name the first wrong entry of a whitelist, comments left aside', () => {
         whenTheWhitelistIsChecked('# mine\n// also mine\n1.2.3.4\nnot one\n5.6.7.8');
         thenTheEntryFoundIs('not one');
+    });
+
+    it.each(['*.srt', '.nfo', '.tar.gz', 'sample*', 'track?.mp3', '[Release]*', 'Thumbs.db'])(
+        'should take %s as a share exclusion pattern',
+        (entry) => {
+            whenTheShareExcludeEntryIsChecked(entry);
+            thenItIsValid(true);
+        },
+    );
+
+    it.each(['', '.', '..', 'sub/*.srt', 'dir\\*.nfo', 'bad\u0007.srt'])(
+        'should not take %s as a share exclusion pattern',
+        (entry) => {
+            whenTheShareExcludeEntryIsChecked(entry);
+            thenItIsValid(false);
+        },
+    );
+
+    it('should name the first wrong share exclusion pattern, comments left aside', () => {
+        whenTheShareExcludeListIsChecked('# subtitles\n*.srt\nsub/*.nfo\n.txt');
+        thenTheEntryFoundIs('sub/*.nfo');
     });
 
     it.each([
@@ -250,6 +273,14 @@ describe('inputs', () => {
 
     function whenTheWhitelistIsChecked(whitelist: string): void {
         found = invalidWhitelistEntry(whitelist);
+    }
+
+    function whenTheShareExcludeEntryIsChecked(entry: string): void {
+        valid = isShareExcludeEntry(entry);
+    }
+
+    function whenTheShareExcludeListIsChecked(list: string): void {
+        found = invalidShareExcludeEntry(list);
     }
 
     function whenTheNightHoursAreChecked(hours: string): void {

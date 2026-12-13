@@ -268,6 +268,19 @@ export function invalidWhitelistEntry(text: string): string | undefined {
         .find((e) => !isWhitelistEntry(e));
 }
 
+/** Whether {@code entry} is a valid file name exclusion pattern (no path separators, controls or dots only). */
+export function isShareExcludeEntry(entry: string): boolean {
+    return entry !== '' && !/[/\\]/.test(entry) && ![...entry].some((c) => !printable(c)) && !/^\.+$/.test(entry);
+}
+
+/** The first entry of a shared-files exclusion list that is not a valid file name pattern, if any. */
+export function invalidShareExcludeEntry(text: string): string | undefined {
+    return lines(text)
+        .map((l) => l.trim())
+        .filter((l) => l !== '' && !l.startsWith('#'))
+        .find((e) => !isShareExcludeEntry(e));
+}
+
 // ------------------------------------------------------------------ times and command lines
 
 const HOURS = /^([01]\d|2[0-3]):[0-5]\d$/;
@@ -520,6 +533,19 @@ export function checkRules(
                 tip: (text) => {
                     const entry = invalidListEntry(text);
                     return entry === undefined ? hint : `${hint}\n${t('nj.settings.ipFilterListInvalid', entry)}`;
+                },
+            };
+        }
+        case 'shareExclude': {
+            const hint = t('nj.settings.shareExcludeHint');
+            return {
+                allowed: lineChar,
+                max: MAX_TEXT,
+                hint,
+                valid: (text) => invalidShareExcludeEntry(text) === undefined,
+                tip: (text) => {
+                    const entry = invalidShareExcludeEntry(text);
+                    return entry === undefined ? hint : `${hint}\n${t('nj.settings.shareExcludeInvalid', entry)}`;
                 },
             };
         }

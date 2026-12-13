@@ -21,6 +21,7 @@ use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
 use crate::api::upload_priority::UploadPriority;
 use crate::files::hash::file_hasher::FileHashes;
+use crate::files::share_exclude::ShareExcludeFilter;
 use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, Sharing};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
@@ -425,6 +426,13 @@ impl Network {
         self.shares.user_scan_requested = true;
         self.scan_shares();
         Ok(())
+    }
+
+    /// Applies a new exclusion filter and scans the shared folders again so excluded files stop being shared at once.
+    pub(super) fn share_exclude_changed(&mut self, patterns: &str) {
+        self.shared_files.set_exclude(ShareExcludeFilter::parse(patterns).unwrap_or_default());
+        self.shares.user_scan_requested = true;
+        self.scan_shares();
     }
 
     /// The files shared, with their priority and what they were asked for and sent.
