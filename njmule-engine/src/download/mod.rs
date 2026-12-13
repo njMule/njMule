@@ -10,4 +10,5 @@ pub mod download_queue;
 pub mod download_session;
 pub mod endgame_trim;
 pub mod finished_downloads;
+pub mod fruitless_ledger;
 pub mod known_sources;

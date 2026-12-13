@@ -110,6 +110,12 @@ pub enum Note {
     },
     /// The source told the sources it knows of a file the session asked it about.
     SourcesFound(exchange::Answer),
+    /// A download slot ended after delivering `payload` bytes; `by_peer` is true when the peer ended or timed out the
+    /// slot rather than us closing it.
+    SlotEnded {
+        payload: u64,
+        by_peer: bool,
+    },
 }
 
 /// Download rate budget shared by every session, replenished ten times a second.
@@ -236,6 +242,8 @@ pub struct DownloadSession {
     aich_asked: Option<usize>,
     // When the slot last made progress: blocks asked for, or data of them received.
     progress_at: Instant,
+    // Payload bytes received during the current downloading slot.
+    slot_payload: u64,
     unexpected: u32,
     unexpected_at: Option<Instant>,
     corrupt_streams: u32,
@@ -265,6 +273,7 @@ impl DownloadSession {
             pending: IndexMap::new(),
             aich_asked: None,
             progress_at: now,
+            slot_payload: 0,
             unexpected: 0,
             unexpected_at: None,
             corrupt_streams: 0,
@@ -447,9 +456,19 @@ impl DownloadSession {
     /// Ends the session; a source that gave us a slot is told we leave it.
     pub fn close<R: Rng>(&mut self, reason: &str, ctx: &mut Context<'_, R>) {
         if self.state == State::Downloading {
+            self.notes.push(Note::SlotEnded { payload: self.slot_payload, by_peer: false });
+            self.slot_payload = 0;
             self.send(Packet::empty(protocol::EDONKEY, client::CANCELTRANSFER));
         }
         self.end(Outcome::Later, reason, ctx);
+    }
+
+    /// Declines an upload slot offer while the peer is held back after fruitless sessions, keeping the source queued.
+    pub fn decline_accept(&mut self) {
+        if self.state == State::Queued {
+            self.accepted = false;
+            self.send(Packet::empty(protocol::EDONKEY, client::CANCELTRANSFER));
+        }
     }
 
     /// Leaves a slot whose blocks brought no data for [`DATA_TIMEOUT`], and an idle slot whose time is over.
@@ -458,7 +477,10 @@ impl DownloadSession {
             return;
         }
         if !self.pending.is_empty() && ctx.now.saturating_duration_since(self.progress_at) >= DATA_TIMEOUT {
-            self.close(&format!("no data for {} s", DATA_TIMEOUT.as_secs()), ctx);
+            self.notes.push(Note::SlotEnded { payload: self.slot_payload, by_peer: true });
+            self.slot_payload = 0;
+            self.send(Packet::empty(protocol::EDONKEY, client::CANCELTRANSFER));
+            self.end(Outcome::Later, &format!("no data for {} s", DATA_TIMEOUT.as_secs()), ctx);
             return;
         }
         if let Some(since) = self.idle_since
@@ -504,7 +526,11 @@ impl DownloadSession {
         }
         let outcome = match self.state {
             State::Queued => Outcome::Queued,
-            State::Downloading => Outcome::Later,
+            State::Downloading => {
+                self.notes.push(Note::SlotEnded { payload: self.slot_payload, by_peer: true });
+                self.slot_payload = 0;
+                Outcome::Later
+            }
             _ => Outcome::Unreachable,
         };
         self.link = None;
@@ -711,6 +737,7 @@ impl DownloadSession {
         }
         self.state = State::Downloading;
         self.downloading_since = Some(ctx.now);
+        self.slot_payload = 0;
         self.queue_rank = 0;
         self.set_timeout(DATA_TIMEOUT);
         tracing::debug!("Downloading from {}", self.address);
@@ -877,6 +904,7 @@ impl DownloadSession {
             return;
         };
         self.progress_at = ctx.now;
+        self.slot_payload = self.slot_payload.saturating_add(bytes);
         ctx.queue.received(&self.download, start, data, Some(self.address.ip()));
         self.notes.push(Note::Received { bytes, transferred });
         let Some((&key, pending)) = self.pending.get_index_mut(target) else {
@@ -911,6 +939,8 @@ impl DownloadSession {
         }
         tracing::debug!("{}: {reason}", self.address);
         let had_blocks = !self.pending.is_empty();
+        self.notes.push(Note::SlotEnded { payload: self.slot_payload, by_peer: true });
+        self.slot_payload = 0;
         self.release_blocks(ctx);
         self.idle_since = None;
         self.accepted = false;

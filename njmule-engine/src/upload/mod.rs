@@ -5,6 +5,7 @@
 
 pub mod blocks;
 pub mod credits;
+pub mod repeat_chunk_guard;
 pub mod request_tracker;
 pub mod upload_manager;
 pub mod upload_session;

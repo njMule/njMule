@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Behavioral transfer guards: per-user-hash `FruitlessSessionLedger` pauses (3 min) and then
+  quarantines (4 h) peers whose download slots end with less than a block delivered without
+  affecting other peers behind the same NAT, and `RepeatChunkGuard` tracks full part deliveries
+  per `(user_hash, file_hash)` pair (bounded LRU, 12 h window) to block peers re-requesting a part
+  already delivered twice in full.
 - Endgame source trimming (`endgame_trim`): once a download enters its final stretch (at most
   3 blocks left, 99.9% complete, or under 30 s remaining), incomplete sources, sources at least
   5x slower than the fastest complete source (after a 10 s settling grace period), and excess

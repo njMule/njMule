@@ -30,6 +30,7 @@ use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
 use crate::upload::credits::{self, Credits, CreditsSnapshot};
+use crate::upload::repeat_chunk_guard::{self, RepeatChunkGuard};
 use crate::upload::request_tracker::{Key, RequestTracker};
 use crate::upload::upload_session::{Block, RecoveryAsked, Request, UploadSession, Visible};
 use crate::upload::uploadable::Uploadable;
@@ -215,10 +216,20 @@ impl Client {
     }
 }
 
+// Payload range of a requested block, credited to RepeatChunkGuard once its final packet leaves the socket.
+#[derive(Clone, Copy)]
+struct SentBlock {
+    file: [u8; 16],
+    file_size: u64,
+    start: u64,
+    end: u64,
+}
+
 // A packet to send and the file bytes it completes.
 struct Item {
     packet: Packet,
     payload: u64,
+    completed_block: Option<SentBlock>,
 }
 
 struct Slot {
@@ -230,6 +241,7 @@ struct Slot {
     // Signed per-slot tick budget when a per-slot upload speed is configured; none otherwise.
     budget: Option<i64>,
     reading: bool,
+    reading_size: u64,
     // Whether the client asked for a block we have, and since when it has nothing to send.
     requested: bool,
     idle_since: Instant,
@@ -269,6 +281,7 @@ pub struct UploadManager {
     // Banned addresses, IPv6 ones by /64, until when.
     bans: HashMap<IpAddr, Instant>,
     requests: RequestTracker,
+    repeat_chunks: RepeatChunkGuard,
     next_purge: Option<Instant>,
     // The clients to call, for the network.
     calls: Vec<Call>,
@@ -306,6 +319,7 @@ impl UploadManager {
             sending: RateMeter::new(RATE_SECONDS),
             bans: HashMap::new(),
             requests: RequestTracker::new(MIN_REQUEST_TIME, IDLE_SLOTS_WINDOW),
+            repeat_chunks: RepeatChunkGuard::new(),
             next_purge: None,
             calls: Vec::new(),
             recoveries: Vec::new(),
@@ -819,7 +833,7 @@ impl UploadManager {
         for at in 0..self.slots.len() {
             let limit_reached = self.slots.get(at).is_some_and(|slot| self.session_limit_reached(slot));
             if !limit_reached {
-                self.read(at, find);
+                self.read(at, find, now);
             }
             let Some(slot) = self.slots.get_mut(at) else {
                 continue;
@@ -859,6 +873,7 @@ impl UploadManager {
         if now >= purge_at {
             self.next_purge = now.checked_add(REQUESTS_PURGE);
             self.requests.purge(now);
+            self.repeat_chunks.prune(now);
             // An answer older than the longest wait no longer holds anyone back.
             self.sources_answered.retain(|_, at| now.saturating_duration_since(*at) < SX_INTERVAL);
         }
@@ -903,8 +918,14 @@ impl UploadManager {
             return;
         };
         slot.reading = false;
+        let completed = SentBlock {
+            file: read.block.file,
+            file_size: slot.reading_size,
+            start: read.block.start,
+            end: read.block.end,
+        };
         let length = read.block.end.saturating_sub(read.block.start);
-        slot.out.extend(split_payload(packets, length));
+        slot.out.extend(split_payload(packets, length, completed));
         // At once: waiting for the next tick would cap each slot at a block a tick, whatever the line.
         self.send(now);
     }
@@ -1134,7 +1155,7 @@ impl UploadManager {
             slot.requested = true;
             slot.idle_since = now;
         }
-        self.read(at, find);
+        self.read(at, find, now);
     }
 
     // The slot of the link ends: the client stopped, or left.
@@ -1153,7 +1174,7 @@ impl UploadManager {
     }
 
     // The next block of a slot is read, and compressed, off the engine's task.
-    fn read(&mut self, at: usize, find: Find<'_>) {
+    fn read(&mut self, at: usize, find: Find<'_>, now: Instant) {
         if self.slots.get(at).is_none_or(|slot| self.session_limit_reached(slot)) {
             return;
         }
@@ -1169,9 +1190,20 @@ impl UploadManager {
         let Some(block) = session.next_block() else {
             return;
         };
+        let (link, user_hash, ip, trusted) = (slot.link, slot.client.user_hash, slot.client.ip, session.is_trusted());
+        if !self.has_friend_slot(&user_hash, trusted)
+            && self.repeat_chunks.has_exceeded(&user_hash, &block.file, block.start, block.end, now)
+        {
+            tracing::debug!(
+                "Repeat chunk guard: banning {ip} after re-requesting a part delivered {} times",
+                repeat_chunk_guard::MAX_DELIVERIES
+            );
+            self.ban(ip, now, "re-requested a part already delivered twice");
+            self.end_slot(link);
+            return;
+        }
         let Some(file) = find(&block.file).filter(Uploadable::is_shareable) else {
             // Its file is no longer shared: the slot ends.
-            let link = slot.link;
             tracing::debug!("The file of an upload slot is gone");
             self.end_slot(link);
             return;
@@ -1189,6 +1221,7 @@ impl UploadManager {
         };
         slot.client.file = file.hash;
         slot.reading = true;
+        slot.reading_size = file.size;
         let length = block.end.saturating_sub(block.start);
         // A client tells in its hello which version of compression it takes.
         let compress =
@@ -1265,6 +1298,16 @@ impl UploadManager {
                 }
                 if session.link().send_data(item.packet) {
                     slot.sent = slot.sent.saturating_add(item.payload);
+                    if let Some(sent) = item.completed_block {
+                        self.repeat_chunks.note_sent(
+                            slot.client.user_hash,
+                            sent.file,
+                            sent.file_size,
+                            sent.start,
+                            sent.end,
+                            now,
+                        );
+                    }
                     if let Some(meter) = &mut self.sending {
                         meter.add(item.payload, clock);
                     }
@@ -1384,6 +1427,7 @@ impl UploadManager {
             rate: RateMeter::new(RATE_SECONDS),
             budget: (self.settings.slot_speed_kibps > 0).then_some(0),
             reading: false,
+            reading_size: 0,
             requested: false,
             idle_since: now,
         });
@@ -1584,7 +1628,7 @@ fn refill_budget(current: Option<i64>, limit_kibps: u32) -> Option<i64> {
     Some(carried.saturating_add(per_tick).min(per_second))
 }
 
-fn split_payload(packets: Vec<Packet>, length: u64) -> Vec<Item> {
+fn split_payload(packets: Vec<Packet>, length: u64, completed: SentBlock) -> Vec<Item> {
     let total: u64 =
         packets.iter().fold(0u64, |sum, packet| sum.saturating_add(u64::try_from(packet.length()).unwrap_or(0)));
     let last = packets.len().saturating_sub(1);
@@ -1605,7 +1649,7 @@ fn split_payload(packets: Vec<Packet>, length: u64) -> Vec<Item> {
                 remaining = remaining.saturating_sub(share);
                 share
             };
-            Item { packet, payload }
+            Item { packet, payload, completed_block: (at == last).then_some(completed) }
         })
         .collect()
 }
