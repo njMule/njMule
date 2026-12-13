@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Option **Auto clear completed downloads** (`download.autoClearCompleted`, imported from eMule's
+  `AutoClearCompleted`) under **Options → Directories → Downloads** to remove downloads from the
+  list automatically once they finish while keeping the files in the incoming folder (#384).
 - Kad local outage detection (`NetworkWatch`): distinguishes a local uplink drop or system sleep
   from contacts disappearing, keeping routing-table contacts alive and undoing unanswered checks
   started during the silence until network traffic returns.

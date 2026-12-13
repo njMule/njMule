@@ -275,6 +275,7 @@ pub fn map_preferences(ini: &IniFile, current: &Preferences) -> Result<Preferenc
     if let Some(v) = ini.get_long(SECTION, "StartNextFile") {
         p.next_download = next_download(v);
     }
+    flag("AutoClearCompleted", &mut p.auto_clear_completed);
     flag("FilterBadIPs", &mut p.filter_lan_addresses);
     flag("MessagesFromFriendsOnly", &mut p.messages_from_friends_only);
     flag("EnableSearchResultSpamFilter", &mut p.search_spam_filter);

@@ -73,6 +73,7 @@ fn should_round_trip_through_the_file() {
         name_cleanups: "dvdrip|sponsored".to_owned(),
         search_spam_filter: false,
         clean_up_new_names: true,
+        auto_clear_completed: true,
         update_mode: UpdateMode::Download,
         update_install_time: UpdateInstallTime::ExitOrNight,
         night_hours: NightHours::parse("01:00-04:30").unwrap(),
@@ -93,6 +94,7 @@ fn should_round_trip_through_the_file() {
     let text = fs::read_to_string(&file).unwrap();
     for part in [
         "net.tcpPort=12345",
+        "download.autoClearCompleted=true",
         "upload.maxSlots=6",
         "upload.slotSpeedKiBps=40",
         "update.mode=DOWNLOAD",

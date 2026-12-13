@@ -2065,7 +2065,9 @@ impl Network {
                     );
                     self.shares_changed(changes);
                     self.publisher.changed(Some(file.hash()));
-                    self.finished.add(&info);
+                    if !self.preferences().auto_clear_completed {
+                        self.finished.add(&info);
+                    }
                     let category = info.category;
                     self.publish(EngineEvent::DownloadCompleted { download: info, file: path });
                     self.start_next(category);
