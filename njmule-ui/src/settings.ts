@@ -54,7 +54,8 @@ export type Check =
     | 'folder'
     | 'commandLine'
     | 'whitelist'
-    | 'lists';
+    | 'lists'
+    | 'shareExclude';
 
 /** One control of a row, bound to one key. */
 export interface Field {
@@ -552,6 +553,18 @@ export const PAGES: Page[] = [
                             ],
                         },
                         { label: 'IDS_PW_SHARE' },
+                    ),
+                    one(
+                        {
+                            key: 'share.exclude',
+                            kind: 'lines',
+                            check: 'shareExclude',
+                            ltr: true,
+                            lines: 3,
+                            columns: 32,
+                            placeholder: '*.srt\n.nfo\nsample*',
+                        },
+                        { label: 'nj.settings.shareExclude', hint: 'nj.settings.shareExcludeHint', wide: true },
                     ),
                 ],
             },

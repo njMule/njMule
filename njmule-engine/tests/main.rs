@@ -289,6 +289,7 @@ mod server_source_requests_test;
 mod server_udp_test;
 mod servers_engine_test;
 mod settings_file_test;
+mod share_exclude_test;
 mod shared_directory_test;
 mod shared_files_browser_results_test;
 mod shared_files_browser_test;

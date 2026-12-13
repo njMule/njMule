@@ -66,6 +66,7 @@ use crate::files::file_comments::{self, FileComments};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::part_file::PartFile;
 use crate::files::part_file_storage::DiskDone;
+use crate::files::share_exclude::ShareExcludeFilter;
 use crate::files::shared_files::{AfterHash, Finished, Found, Listing, SharedFiles};
 use crate::kad::kad_node::KadNode;
 use crate::kad::kad_socket::Incoming;
@@ -550,7 +551,8 @@ pub async fn start(
     });
     let binding = shared.routes.binding();
     // A scan at the start shares the files known from before at once, the others once hashed.
-    let shared_files = SharedFiles::load(&dirs.config);
+    let mut shared_files = SharedFiles::load(&dirs.config);
+    shared_files.set_exclude(ShareExcludeFilter::parse(&applied.share_exclude).unwrap_or_default());
     let shares = SharesSide::new(ticks_in.clone());
     let (links_in, links) = mpsc::unbounded_channel();
     let (peers_in, peers) = mpsc::unbounded_channel();
@@ -1630,6 +1632,10 @@ impl Network {
         }
         if was.prevent_sleep != self.applied.prevent_sleep {
             self.keep_computer_awake();
+        }
+        if was.share_exclude != self.applied.share_exclude {
+            let patterns = self.applied.share_exclude.clone();
+            self.share_exclude_changed(&patterns);
         }
     }
 

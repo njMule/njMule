@@ -24,6 +24,7 @@ use crate::files::hash::aich_tree::AichTree;
 use crate::files::hash::file_hasher::{self, FileHashes};
 use crate::files::hash::{aich_recovery, ed2k};
 use crate::files::part_file;
+use crate::files::share_exclude::ShareExcludeFilter;
 use crate::persist::atomic_files;
 use crate::persist::format::known_met::{self, KnownFile};
 use crate::persist::format::known2_met;
@@ -182,6 +183,7 @@ pub struct Places {
     folders: Vec<PathBuf>,
     trees: Vec<PathBuf>,
     private: Private,
+    exclude: ShareExcludeFilter,
 }
 
 /// What a scan read.
@@ -253,6 +255,7 @@ pub struct SharedFiles {
     // The folders whose files are shared besides those of the lists, and those never shared besides the configuration.
     incoming: Vec<PathBuf>,
     private: Vec<PathBuf>,
+    exclude: ShareExcludeFilter,
     // By hash, the copy shared; by path, every copy.
     files: IndexMap<[u8; 16], SharedFile>,
     by_path: IndexMap<PathBuf, SharedFile>,
@@ -450,6 +453,11 @@ impl SharedFiles {
         self.private = private;
     }
 
+    /// Sets the file name exclusion filter applied to every shared folder; a scan applies the change.
+    pub fn set_exclude(&mut self, exclude: ShareExcludeFilter) {
+        self.exclude = exclude;
+    }
+
     /// Takes a snapshot of `known.met` and (when changed) `known2_64.met` to write off the engine's task, clearing
     /// the dirty flags. Call [`Self::restore_unsaved`] if the background write fails.
     pub fn take_save(&mut self) -> KnownSnapshot {
@@ -621,11 +629,12 @@ impl SharedFiles {
         Ok(changed)
     }
 
-    /// Where a scan looks: the incoming folders, the shared ones and the trees, with the private folders to leave out.
+    /// Where a scan looks: the incoming folders, the shared ones and the trees, with the private folders and excluded
+    /// file patterns to leave out.
     pub fn places(&self) -> Places {
         let mut folders = self.incoming.clone();
         folders.extend(self.directories());
-        Places { folders, trees: self.trees(), private: self.private_folders() }
+        Places { folders, trees: self.trees(), private: self.private_folders(), exclude: self.exclude.clone() }
     }
 
     /// Takes what a scan read: a new or changed file is shared at once when known, else to be hashed, and a file no
@@ -741,6 +750,10 @@ impl SharedFiles {
             tracing::warn!("Cannot share {}", path.display());
             return changes;
         };
+        if self.exclude.is_excluded(name) {
+            tracing::debug!("Not sharing excluded finished download {}", path.display());
+            return changes;
+        }
         let file = SharedFile {
             hash: download.hash,
             name: name.to_owned(),
@@ -869,6 +882,10 @@ impl SharedFiles {
                 return;
             }
         }
+        if self.exclude.is_excluded(&found.name) {
+            tracing::debug!("Skipping excluded file {} after hashing", found.path.display());
+            return;
+        }
         let file = SharedFile {
             hash: hashes.ed2k.file_hash(),
             name: found.name,
@@ -950,7 +967,7 @@ impl SharedFiles {
         if new_name.trim().is_empty() || name == file.name {
             return Ok(Some((file, Changes::default())));
         }
-        if name.starts_with('.') || is_skipped(&name) {
+        if name.starts_with('.') || is_skipped(&name) || self.exclude.is_excluded(&name) {
             return Err(RenameError::NeverShared(name));
         }
         let target = file.path.with_file_name(&name);
@@ -1176,7 +1193,7 @@ pub fn list(places: &Places) -> Listing {
             warnings.push(line);
             continue;
         }
-        match files_in(&folder) {
+        match files_in_filtered(&folder, &places.exclude) {
             Ok(looked) => {
                 for item in looked {
                     if let Looked::Oversized(path) = &item {
@@ -1201,9 +1218,14 @@ pub fn list(places: &Places) -> Listing {
 /// The files of `folder` that may be shared, looked at one by one, without going into its folders: a file gone
 /// meanwhile is left out and the others are looked at still.
 pub fn files_in(folder: &Path) -> io::Result<impl Iterator<Item = Looked> + use<>> {
-    Ok(fs::read_dir(folder)?.filter_map(Result::ok).filter_map(|entry| {
+    files_in_filtered(folder, &ShareExcludeFilter::default())
+}
+
+fn files_in_filtered(folder: &Path, exclude: &ShareExcludeFilter) -> io::Result<impl Iterator<Item = Looked> + use<>> {
+    let exclude = exclude.clone();
+    Ok(fs::read_dir(folder)?.filter_map(Result::ok).filter_map(move |entry| {
         let path = entry.path();
-        match look(&path) {
+        match look(&path, &exclude) {
             Ok(looked) => looked,
             Err(e) if e.kind() == io::ErrorKind::NotFound => None,
             Err(e) => {
@@ -1214,14 +1236,17 @@ pub fn files_in(folder: &Path) -> io::Result<impl Iterator<Item = Looked> + use<
     }))
 }
 
-// A file that may be shared: a complete file of our own, neither empty, hidden nor one other programs keep.
-fn look(path: &Path) -> io::Result<Option<Looked>> {
-    // Looked at again, not as the folder was listed: a file gone meanwhile is seen gone.
-    let metadata = fs::symlink_metadata(path)?;
+// A file that may be shared: a complete file of our own, neither empty, hidden, excluded nor one other programs keep.
+fn look(path: &Path, exclude: &ShareExcludeFilter) -> io::Result<Option<Looked>> {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return Ok(None);
     };
-    if !metadata.is_file() || metadata.len() == 0 || is_hidden(name, &metadata) || is_skipped(name) {
+    if is_skipped(name) || exclude.is_excluded(name) {
+        return Ok(None);
+    }
+    // Looked at again, not as the folder was listed: a file gone meanwhile is seen gone.
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.len() == 0 || is_hidden(name, &metadata) {
         return Ok(None);
     }
     if metadata.len() > ed2k::MAX_FILE_SIZE {

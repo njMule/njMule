@@ -159,6 +159,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             |p| p.shared_files_visibility.name(),
             |p, v: SharedFilesVisibility| p.shared_files_visibility = v,
         ),
+        text_key("share.exclude", |p| p.share_exclude.clone(), |p, v| p.share_exclude = v),
         bool_key("files.rememberDownloaded", |p| p.remember_downloaded_files, |p, v| p.remember_downloaded_files = v),
         bool_key("files.rememberCancelled", |p| p.remember_cancelled_files, |p, v| p.remember_cancelled_files = v),
         bool_key("search.store", |p| p.store_searches, |p, v| p.store_searches = v),
