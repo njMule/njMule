@@ -383,14 +383,27 @@ impl SharedFiles {
     /// The files hashed before, from `known.met` in `config`; a scan says which are shared.
     pub fn load(config: &Path) -> Self {
         let mut shared = Self { config: config.to_path_buf(), ..Self::default() };
-        let (trees, damaged) = load(&config.join(KNOWN2_FILE_NAME), known2_met::read, known2_met::salvage);
+        let (trees, damaged_trees) = load(&config.join(KNOWN2_FILE_NAME), known2_met::read, known2_met::salvage);
         shared.aich = trees.into_iter().map(|entry| (entry.master_hash, Arc::new(entry))).collect();
-        shared.trees_changed = damaged;
-        let (records, _) = load(&config.join(KNOWN_FILE_NAME), known_met::read, known_met::salvage);
+        shared.trees_changed = damaged_trees;
+        let (records, damaged_known) = load(&config.join(KNOWN_FILE_NAME), known_met::read, known_met::salvage);
+        let mut skipped = 0usize;
         for known in records {
             if let Some(key) = usable_key(&known) {
                 shared.known.insert(key, known);
+            } else {
+                skipped = skipped.saturating_add(1);
             }
+        }
+        shared.unsaved = damaged_known || damaged_trees;
+        if skipped > 0 {
+            tracing::debug!(
+                "Loaded {} known files ({skipped} unusable skipped) and {} AICH trees",
+                shared.known.len(),
+                shared.aich.len(),
+            );
+        } else if !shared.known.is_empty() || !shared.aich.is_empty() {
+            tracing::debug!("Loaded {} known files and {} AICH trees", shared.known.len(), shared.aich.len());
         }
         shared
     }
@@ -649,6 +662,7 @@ impl SharedFiles {
         {
             return;
         }
+        let mut missing_tree = false;
         if let Some(record) = self.known_record(&found.name, found.size, found.mtime) {
             let file = SharedFile {
                 hash: record.file_hash,
@@ -665,9 +679,57 @@ impl SharedFiles {
             if has_tree {
                 return;
             }
+            missing_tree = true;
         }
         if self.hashing.insert(found.path.clone()) {
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                self.log_hash_reason(&found, missing_tree);
+            }
             changes.to_hash.push(found);
+        }
+    }
+
+    fn log_hash_reason(&self, found: &Found, missing_tree: bool) {
+        if missing_tree {
+            tracing::debug!("Queuing {} for hashing: missing AICH tree", found.path.display());
+            return;
+        }
+        let mut closest_mtime: Option<(u32, i64)> = None;
+        let mut different_size: Option<u64> = None;
+        for (name, size, known_mtime) in self.known.keys() {
+            if *name != found.name {
+                continue;
+            }
+            if *size == found.size {
+                let delta = i64::from(found.mtime).saturating_sub(i64::from(*known_mtime));
+                if closest_mtime.is_none_or(|(_, best)| delta.unsigned_abs() < best.unsigned_abs()) {
+                    closest_mtime = Some((*known_mtime, delta));
+                }
+            } else if different_size.is_none() {
+                different_size = Some(*size);
+            }
+        }
+        if let Some((known_mtime, delta)) = closest_mtime {
+            tracing::debug!(
+                "Queuing {} for hashing: mtime changed by {delta:+} s (disk {}, known {known_mtime}, size {})",
+                found.path.display(),
+                found.mtime,
+                found.size,
+            );
+        } else if let Some(known_size) = different_size {
+            tracing::debug!(
+                "Queuing {} for hashing: size changed (disk {}, known {known_size}, mtime {})",
+                found.path.display(),
+                found.size,
+                found.mtime,
+            );
+        } else {
+            tracing::debug!(
+                "Queuing {} for hashing: not in known.met (size {}, mtime {})",
+                found.path.display(),
+                found.size,
+                found.mtime,
+            );
         }
     }
 
@@ -787,7 +849,8 @@ impl SharedFiles {
             block_hashes: tree.block_hashes().to_vec(),
         });
         match after {
-            AfterHash::Present { size, mtime } if size == hashes.ed2k.size() && mtime == found.mtime => {}
+            AfterHash::Present { size, mtime }
+                if size == found.size && size == hashes.ed2k.size() && mtime == found.mtime => {}
             AfterHash::Present { .. } => {
                 // Written to while it was read: the hashes may be of neither content. A scan hashes it again once it
                 // rests.

@@ -7,13 +7,15 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
+use std::io::{self, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use njmule_engine::api::upload_priority::UploadPriority;
 use njmule_engine::files::hash::file_hasher::{self, FileHashes};
-use njmule_engine::files::shared_files::{self, Changes, Finished, Found, SharedFiles};
+use njmule_engine::files::shared_files::{self, AfterHash, Changes, Finished, Found, SharedFiles};
 use njmule_engine::persist::atomic_files;
 use njmule_engine::persist::format::known_met::{self, KnownFile};
 use njmule_engine::persist::format::known2_met::{self, Entry};
@@ -128,6 +130,46 @@ fn should_not_record_a_finished_download_with_the_aich_hash_of_its_link_before_i
     lab.then_known_met_records_without_an_aich_hash("done.bin");
 }
 
+#[test]
+fn should_mark_a_damaged_known_met_unsaved_on_load() {
+    let mut lab = Lab::new();
+    lab.given_the_incoming_directory_holds(&["a.bin", "b.bin"]);
+    lab.given_known_met_cut_short_records(&["a.bin", "b.bin"]);
+
+    lab.when_the_shares_are_loaded();
+
+    lab.then_the_known_files_are_unsaved();
+}
+
+#[test]
+fn should_rescan_a_file_whose_size_changed_with_the_same_date_while_hashing() {
+    let mut lab = Lab::new();
+    lab.given_the_incoming_directory_holds(&["growing.bin"]);
+    lab.given_the_shares_are_loaded();
+
+    lab.when_the_file_grows_without_changing_its_date_before_hashing_finishes("growing.bin");
+
+    lab.then_a_rescan_is_requested_and_nothing_is_shared();
+}
+
+#[test]
+fn should_log_loaded_counts_and_why_files_are_queued_for_hashing() {
+    let mut lab = Lab::new();
+    lab.given_the_incoming_directory_holds(&["fresh.bin", "moved.bin", "resized.bin", "notree.bin"]);
+    lab.given_known_met_records(&["moved.bin", "resized.bin", "notree.bin"]);
+    lab.given_an_unusable_record_is_appended_to_known_met();
+    lab.given_the_file_is_dated_two_hours_later("moved.bin");
+    lab.given_the_file_grows_on_disk("resized.bin");
+
+    lab.when_the_shares_load_and_scan_capturing_debug_logs();
+
+    lab.then_the_debug_log_contains("Loaded 3 known files (1 unusable skipped) and 0 AICH trees");
+    lab.then_the_debug_log_contains("not in known.met");
+    lab.then_the_debug_log_contains("mtime changed by +7200 s");
+    lab.then_the_debug_log_contains("size changed");
+    lab.then_the_debug_log_contains("missing AICH tree");
+}
+
 struct Lab {
     dir: tempfile::TempDir,
     config: PathBuf,
@@ -139,6 +181,8 @@ struct Lab {
     waiting: VecDeque<Found>,
     trees_date: Option<SystemTime>,
     finished: Option<Finished>,
+    last_changes: Changes,
+    debug_log: String,
 }
 
 impl Lab {
@@ -159,6 +203,8 @@ impl Lab {
             waiting: VecDeque::new(),
             trees_date: None,
             finished: None,
+            last_changes: Changes::default(),
+            debug_log: String::new(),
         }
     }
 
@@ -270,6 +316,62 @@ impl Lab {
             Some(fs::metadata(self.config.join(shared_files::KNOWN2_FILE_NAME)).unwrap().modified().unwrap());
     }
 
+    fn given_the_shares_are_loaded(&mut self) {
+        self.load();
+    }
+
+    fn given_an_unusable_record_is_appended_to_known_met(&mut self) {
+        self.records.push(KnownFile {
+            mtime: 1_700_000_000,
+            file_hash: [0xAB; 16],
+            part_hashes: Vec::new(),
+            tags: vec![Tag::Int { name: TagName::id(file_tag::FILESIZE), value: 123 }],
+        });
+        fs::write(self.config.join(shared_files::KNOWN_FILE_NAME), known_met::write(&self.records).unwrap()).unwrap();
+    }
+
+    fn given_the_file_is_dated_two_hours_later(&self, name: &str) {
+        let file = self.incoming.join(name);
+        let current = fs::metadata(&file).unwrap().modified().unwrap();
+        set_modified(&file, current + Duration::from_secs(7_200));
+    }
+
+    fn given_the_file_grows_on_disk(&self, name: &str) {
+        let file = self.incoming.join(name);
+        fs::write(&file, bytes(450_000, 99)).unwrap();
+    }
+
+    fn when_the_shares_are_loaded(&mut self) {
+        self.load();
+    }
+
+    fn when_the_file_grows_without_changing_its_date_before_hashing_finishes(&mut self, name: &str) {
+        let path = self.incoming.join(name);
+        let date = mtime_secs(&path);
+        let found = Found { path, name: name.to_owned(), size: 300_000, mtime: date };
+        let hashed = self.hashes[name].clone();
+        let after = AfterHash::Present { size: hashed.ed2k.size(), mtime: date };
+        self.last_changes = self.shares.as_mut().unwrap().hashed_with(found, Ok(hashed), after);
+    }
+
+    fn when_the_shares_load_and_scan_capturing_debug_logs(&mut self) {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let _ = tracing::subscriber::set_global_default(AlwaysCheck);
+        tracing::callsite::rebuild_interest_cache();
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::DEBUG)
+            .with_writer(move || writer.clone())
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            self.load();
+            let listing = shared_files::list(&self.shares.as_ref().unwrap().places());
+            self.last_changes = self.shares.as_mut().unwrap().scanned(listing);
+        });
+        self.debug_log = buffer.text();
+    }
+
     fn when_the_shares_open_and_close_at_once(&mut self) {
         self.load();
         self.close();
@@ -355,6 +457,20 @@ impl Lab {
         assert!(records[0].upload_priority().is_some());
     }
 
+    fn then_the_known_files_are_unsaved(&self) {
+        assert!(self.shares.as_ref().unwrap().is_unsaved());
+    }
+
+    fn then_a_rescan_is_requested_and_nothing_is_shared(&self) {
+        assert!(self.last_changes.rescan);
+        assert!(self.last_changes.sharing.is_empty());
+        assert_eq!(self.shares.as_ref().unwrap().files().count(), 0);
+    }
+
+    fn then_the_debug_log_contains(&self, snippet: &str) {
+        assert!(self.debug_log.contains(snippet), "missing {snippet:?} in:\n{}", self.debug_log);
+    }
+
     fn load(&mut self) {
         let mut shares = SharedFiles::load(&self.config);
         shares.set_folders(vec![self.incoming.clone()], vec![self.dir.path().join("temp")]);
@@ -433,4 +549,51 @@ fn mtime_secs(file: &Path) -> u32 {
 
 fn set_modified(file: &Path, time: SystemTime) {
     fs::File::options().write(true).open(file).unwrap().set_modified(time).unwrap();
+}
+
+// Keeps callsite interest at `sometimes` so parallel tests never cache `Interest::never()`.
+struct AlwaysCheck;
+
+impl tracing::Subscriber for AlwaysCheck {
+    fn register_callsite(&self, _metadata: &'static tracing::Metadata<'static>) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, _event: &tracing::Event<'_>) {}
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[derive(Clone, Default)]
+struct LogBuffer(Arc<Mutex<Vec<u8>>>);
+
+impl LogBuffer {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+impl Write for LogBuffer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
