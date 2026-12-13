@@ -465,7 +465,13 @@ impl Messages {
     }
 
     fn when_a_firewall_check_comes_from(&mut self, ip: u32, port: u16) {
-        self.receive(ip, &FirewallCheck { tcp_port: port, user_hash: self.asker, connect_options: 1 }.encode());
+        let key = self.identity.verify_key(ip);
+        self.receive_with(
+            ip,
+            &FirewallCheck { tcp_port: port, user_hash: self.asker, connect_options: 1 }.encode(),
+            key,
+            0x1234,
+        );
     }
 
     fn when_a_node_reports_our_address(&mut self, ip: u32, address: u32) {
@@ -977,7 +983,8 @@ impl Messages {
 
     fn hello(&mut self, ip: u32, version: u8) {
         let hello = Hello { sender: Sender { id: self.random_id(), tcp_port: 4662, version }, tags: Vec::new() };
-        self.receive(ip, &hello.encode(false).unwrap());
+        let sender_key = if version >= 6 { 0x1234 } else { 0 };
+        self.receive_with(ip, &hello.encode(false).unwrap(), 0, sender_key);
     }
 
     fn receive(&mut self, ip: u32, packet: &Packet) {
