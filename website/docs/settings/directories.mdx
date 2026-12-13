@@ -84,3 +84,4 @@ An argument of the player cannot hold a space. With no player set, **Preview** s
 | Option | Default | What it does |
 | --- | --- | --- |
 | **See My Shared Files/Directories** | **Nobody** | Who may see the list of your shared files when they ask for it: **Everybody**, **Friends** or **Nobody**. Your files are shared whatever you choose; this is only about the list. Key `share.visibleTo`: `EVERYBODY`, `FRIENDS` or `NOBODY`. Also in the web interface. |
+| **Exclude from sharing** | empty | File names or patterns to leave out of sharing across every shared folder (including Incoming), one per line: `*` matches any characters and `?` matches one, ignoring case; a leading dot such as `.srt` matches `*.srt`; `#` starts a comment. Matching files are neither hashed nor shared, and changing the list rescans at once. At most 4,096 characters. Key `share.exclude`. Also in the web interface. |

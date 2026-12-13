@@ -1777,6 +1777,7 @@ dependencies = [
  "rangemap",
  "rc4",
  "rcgen",
+ "regex",
  "reqwest",
  "ring",
  "roxmltree",

@@ -17,6 +17,10 @@ All notable changes to this project are documented here. The format follows
   list automatically once they finish while keeping the files in the incoming folder (#384).
 - Static headless Linux archive for arm64 (`njmule-<version>-linux-arm64-static.tar.xz`), linked
   with musl so it needs no system C library.
+- Shared-file exclusion filter (**Options → Directories → Shared Files → Exclude from sharing**,
+  key `share.exclude`): one file name or glob pattern per line (`*`, `?`, `.ext` shorthand, `#`
+  comments, case-insensitive) applied across all shared folders including Incoming, skipping
+  matching files before hashing and rescanning immediately on change (#388).
 
 ### Changed
 

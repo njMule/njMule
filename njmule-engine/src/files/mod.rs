@@ -10,4 +10,5 @@ pub mod file_types;
 pub mod hash;
 pub mod part_file;
 pub mod part_file_storage;
+pub mod share_exclude;
 pub mod shared_files;
