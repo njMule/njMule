@@ -69,7 +69,7 @@ impl KadNotesEngine {
         let dirs = AppDirectories::under_root(self.profile.path()).unwrap();
         fs::create_dir_all(&dirs.config).unwrap();
         let preferences = format!(
-            "net.tcpPort={}\nnet.udpPort={}\nnet.kad.enabled={kad}\nnet.autoConnect=false\n",
+            "net.tcpPort={}\nnet.udpPort={}\nnet.kad.enabled={kad}\nnet.ed2k.enabled=false\n",
             free_port::free_port(),
             free_udp_port()
         );

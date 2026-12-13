@@ -1312,11 +1312,12 @@ async fn should_stay_disconnected_in_a_run_for_the_user_when_the_preferences_say
 
     let mut switches = Switches::QUIET;
     switches.automatic_connections = true;
-    lab.start_with("net.autoConnect=false\nsecurity.filterLan=false\n", switches).await;
+    lab.start_with("net.autoConnect=false\nnet.kad.enabled=true\nsecurity.filterLan=false\n", switches).await;
 
     tokio::time::sleep(Duration::from_secs(2)).await;
 
     assert_eq!(server.connections(), 0);
+    assert!(lab.engine().kad().await.is_none());
     lab.stop().await;
 }
 

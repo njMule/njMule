@@ -15,6 +15,7 @@ use std::time::Duration;
 use njmule_engine::api::kad_info::KadInfo;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::engine::Engine;
+use njmule_engine::engine::switches::Switches;
 use njmule_engine::protocol::ed2k::client_messages::PartStatus;
 use njmule_engine::protocol::ed2k::client_reasks::{self, Ping};
 use njmule_engine::protocol::packet::opcodes::client_udp;
@@ -53,11 +54,19 @@ impl KadEngine {
         let dirs = AppDirectories::under_root(self.profile.path()).unwrap();
         fs::create_dir_all(&dirs.config).unwrap();
         let preferences = format!(
-            "net.tcpPort={}\nnet.udpPort={}\nnet.kad.enabled=true\nnet.autoConnect=false\n",
+            "net.tcpPort={}\nnet.udpPort={}\nnet.kad.enabled=true\nnet.ed2k.enabled=false\n",
             free_port::free_port(),
             self.udp_port
         );
         fs::write(dirs.config.join("njmule.properties"), preferences).unwrap();
+    }
+
+    fn given_auto_connect_is_off(&self) {
+        let dirs = AppDirectories::under_root(self.profile.path()).unwrap();
+        let file = dirs.config.join("njmule.properties");
+        let mut preferences = fs::read_to_string(&file).unwrap();
+        preferences.push_str("net.autoConnect=false\n");
+        fs::write(file, preferences).unwrap();
     }
 
     fn given_another_program_holds_the_kad_port(&mut self) {
@@ -71,6 +80,13 @@ impl KadEngine {
     async fn when_njmule_starts(&mut self) {
         let dirs = AppDirectories::under_root(self.profile.path()).unwrap();
         self.engine = Some(Engine::start(dirs).await.unwrap());
+        self.read_kad().await;
+    }
+
+    async fn when_njmule_starts_without_automatic_connections(&mut self) {
+        let dirs = AppDirectories::under_root(self.profile.path()).unwrap();
+        let switches = Switches { automatic_connections: false, ..Switches::QUIET };
+        self.engine = Some(Engine::start_with(dirs, switches).await.unwrap());
         self.read_kad().await;
     }
 
@@ -97,6 +113,12 @@ impl KadEngine {
     async fn when_the_udp_port_changes(&mut self) {
         self.udp_port = free_udp_port();
         self.change("net.udpPort", &self.udp_port.to_string());
+        self.read_kad().await;
+    }
+
+    async fn when_the_nick_changes(&mut self) {
+        self.change("user.nick", "renamed");
+        self.read_kad().await;
     }
 
     fn given_a_profile_without_kad(&mut self) {
@@ -315,4 +337,61 @@ async fn should_answer_a_client_asking_again_over_kads_port_for_a_file_we_do_not
     kad.when_a_client_asks_again_over_udp_for_a_file_we_do_not_share();
 
     kad.then_the_client_hears_that_we_do_not_have_the_file();
+}
+
+#[tokio::test]
+async fn should_not_start_kad_at_startup_when_auto_connect_is_off() {
+    let mut kad = KadEngine::new();
+    kad.given_a_profile_with_kad();
+    kad.given_auto_connect_is_off();
+
+    kad.when_njmule_starts().await;
+
+    kad.then_kad_does_not_run();
+}
+
+#[tokio::test]
+async fn should_keep_kad_off_when_the_nick_changes_after_starting_without_auto_connect() {
+    let mut kad = KadEngine::new();
+    kad.given_a_profile_with_kad();
+    kad.given_auto_connect_is_off();
+    kad.given_njmule_running().await;
+
+    kad.when_the_nick_changes().await;
+
+    kad.then_kad_does_not_run();
+}
+
+#[tokio::test]
+async fn should_keep_kad_off_when_the_udp_port_changes_after_starting_without_auto_connect() {
+    let mut kad = KadEngine::new();
+    kad.given_a_profile_with_kad();
+    kad.given_auto_connect_is_off();
+    kad.given_njmule_running().await;
+
+    kad.when_the_udp_port_changes().await;
+
+    kad.then_kad_does_not_run();
+}
+
+#[tokio::test]
+async fn should_start_kad_by_hand_after_starting_without_auto_connect() {
+    let mut kad = KadEngine::new();
+    kad.given_a_profile_with_kad();
+    kad.given_auto_connect_is_off();
+    kad.given_njmule_running().await;
+
+    kad.when_kad_is_joined_again().await;
+
+    kad.then_kad_runs_on_its_port();
+}
+
+#[tokio::test]
+async fn should_not_start_kad_when_automatic_connections_are_off() {
+    let mut kad = KadEngine::new();
+    kad.given_a_profile_with_kad();
+
+    kad.when_njmule_starts_without_automatic_connections().await;
+
+    kad.then_kad_does_not_run();
 }

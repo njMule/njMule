@@ -89,6 +89,9 @@ impl<E: NjMuleEngine, W1: Write, W2: Write> Runner<'_, E, W1, W2> {
         if let Some(address) = &tasks.hello {
             self.hello(address, tasks).await?;
         }
+        if (tasks.kad || tasks.kad_bootstrap.is_some()) && self.engine.preferences().kad_enabled {
+            self.engine.connect_kad().await;
+        }
         if let Some(bootstrap) = &tasks.kad_bootstrap {
             let node = resolve_v4(bootstrap).await?;
             self.engine.bootstrap_kad(node).await?;

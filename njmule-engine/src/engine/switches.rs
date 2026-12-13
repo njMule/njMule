@@ -23,7 +23,7 @@ pub struct Switches {
     pub updates: bool,
     /// Whether a new profile starts with the shipped server list and Kad bootstrap contacts.
     pub default_lists: bool,
-    /// Whether the engine connects to servers automatically at start and reconnects on drop.
+    /// Whether the engine connects to servers and Kad automatically at start and reconnects on drop.
     pub automatic_connections: bool,
     /// Whether the engine probes and announces the computer's public IPv6 address.
     pub ipv6: bool,

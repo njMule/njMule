@@ -10,6 +10,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- Kad no longer connects automatically at startup when **Autoconnect on startup** (`net.autoConnect`)
+  is disabled.
+
 ## [0.8.0] - 2026-12-10
 
 ### Added
