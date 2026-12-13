@@ -65,6 +65,7 @@ impl FakeSocks5Proxy {
             port: self.port,
             user: user.to_owned(),
             password: password.to_owned(),
+            ..ProxySettings::default()
         }
     }
 

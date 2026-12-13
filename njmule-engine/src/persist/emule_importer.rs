@@ -365,6 +365,7 @@ fn proxy(ini: &IniFile) -> Option<ProxySettings> {
         port: u16::try_from(ini.get_long(PROXY, "ProxyPort").unwrap_or(1080)).ok()?,
         user: credential("ProxyUser"),
         password: credential("ProxyPassword"),
+        ..ProxySettings::default()
     }
     .validated()
     .ok()

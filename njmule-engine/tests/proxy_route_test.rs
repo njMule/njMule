@@ -149,6 +149,7 @@ fn routes(kind: ProxyType, proxy: SocketAddr, user: &str, password: &str) -> Rou
         port: proxy.port(),
         user: user.to_owned(),
         password: password.to_owned(),
+        ..ProxySettings::default()
     }
     .validated()
     .unwrap();

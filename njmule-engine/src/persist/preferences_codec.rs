@@ -205,6 +205,9 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
         int_key("proxy.port", |p| p.proxy.port, |p, v| p.proxy.port = v),
         text_key("proxy.user", |p| p.proxy.user.clone(), |p, v| p.proxy.user = v),
         text_key("proxy.password", |p| p.proxy.password.clone(), |p, v| p.proxy.password = v),
+        // DoH URL must be read before enabling DoH or the proxy type so validation sees the new endpoint.
+        text_key("proxy.dohUrl", |p| p.proxy.doh_url.clone(), |p, v| p.proxy.doh_url = v),
+        bool_key("proxy.dohEnabled", |p| p.proxy.doh_enabled, |p, v| p.proxy.doh_enabled = v),
         // A proxy type needs its host: read after it.
         name_key("proxy.type", |p| p.proxy.kind.name(), |p, v: ProxyType| p.proxy.kind = v),
     ]);

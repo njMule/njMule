@@ -785,6 +785,7 @@ fn should_take_the_socks_proxy_emule_uses() {
         port: 9050,
         user: "me".to_owned(),
         password: "pw".to_owned(),
+        ..ProxySettings::default()
     };
     assert_eq!(p.proxy, socks);
 }

@@ -10,6 +10,7 @@ import {
     invalidShareExcludeEntry,
     invalidWhitelistEntry,
     isCommandLine,
+    isDohUrl,
     isFullPath,
     isNightHours,
     isShareExcludeEntry,
@@ -247,6 +248,21 @@ describe('inputs', () => {
         thenItIsValid(expected);
     });
 
+    it.each([
+        ['', false, true],
+        ['', true, false],
+        ['https://1.1.1.1/dns-query', true, true],
+        ['http://127.0.0.1:8053/dns-query', true, true],
+        ['http://localhost/dns-query', true, true],
+        ['http://[::1]:8053/dns-query', true, true],
+        ['http://1.1.1.1/dns-query', true, false],
+        ['https://user:pass@1.1.1.1/dns-query', true, false],
+        ['ftp://1.1.1.1/dns-query', true, false],
+    ])('should accept %s as a DoH URL (required=%s): %s', (url, required, expected) => {
+        whenTheDohUrlIsChecked(url, required);
+        thenItIsValid(expected);
+    });
+
     function whenTyped(previous: string, next: string, allowed: (c: string) => boolean, max: number): void {
         kept = keepTyped(previous, next, allowed, max);
     }
@@ -257,6 +273,10 @@ describe('inputs', () => {
 
     function whenTheWebHookIsChecked(url: string): void {
         valid = isWebhookUrl(url);
+    }
+
+    function whenTheDohUrlIsChecked(url: string, required: boolean): void {
+        valid = isDohUrl(url, required);
     }
 
     function whenTheListsAreChecked(lists: string): void {

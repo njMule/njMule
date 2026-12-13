@@ -4,6 +4,7 @@
 //! Connections to servers and clients, along the routes of the preferences.
 
 pub mod country_table;
+pub mod doh_resolver;
 pub mod http_route;
 pub mod public_ipv6;
 pub mod relay_keeper;

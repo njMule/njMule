@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- DNS over HTTPS (RFC 8484) behind a proxy (**Options → Proxy → Resolve host names via DNS over
+  HTTPS**, keys `proxy.dohEnabled` and `proxy.dohUrl`, defaulting to `https://1.1.1.1/dns-query`):
+  routes auxiliary host lookups (dynamic eD2K servers, ed2k link source hosts and web list host
+  checks) over the configured proxy without leaking to the system resolver, while leaving local
+  and LAN names unaffected.
 - Hashing disk load limiter (`files.hashingDiskLoad`, 10–100%, default 100%) under
   **Options → Directories → Shared Files**: measures blocking read time per storage volume and
   inserts proportional pauses (accumulating at least 20 ms, capped at 2 s and interrupted

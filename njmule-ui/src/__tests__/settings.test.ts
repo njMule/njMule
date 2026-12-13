@@ -138,6 +138,16 @@ describe('settings', () => {
         thenItIsFound(expected);
     });
 
+    it.each([
+        ['SOCKS', 'true', true],
+        ['HTTP', 'true', true],
+        ['SOCKS', 'false', false],
+        ['NONE', 'true', false],
+    ])('should enable proxy.dohUrl only when proxy (%s) and DoH (%s) are on: %s', (type, doh, expected) => {
+        whenTheConditionsOfAreRead('proxy.dohUrl', { 'proxy.type': type, 'proxy.dohEnabled': doh });
+        thenItIsFound(expected);
+    });
+
     function rowOf(key: string): Row {
         return PAGES.flatMap((p) => p.sections.flatMap((s) => s.rows)).find((r) =>
             r.fields.some((f) => f.key === key),

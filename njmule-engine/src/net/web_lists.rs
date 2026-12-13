@@ -17,6 +17,7 @@ use reqwest::{Response, StatusCode, Url, Version};
 use tokio::io::AsyncWriteExt;
 use tokio::time::Instant;
 
+use crate::net::doh_resolver;
 use crate::net::http_route;
 use crate::net::routes::Routes;
 
@@ -158,7 +159,11 @@ impl WebLists {
             Some(url::Host::Ipv6(ip)) => vec![IpAddr::V6(ip)],
             Some(url::Host::Domain(name)) => {
                 let port = uri.port_or_known_default().unwrap_or(80);
-                tokio::net::lookup_host((name, port)).await?.map(|address| address.ip()).collect()
+                doh_resolver::resolve_host(name, port, &self.routes)
+                    .await?
+                    .into_iter()
+                    .map(|address| address.ip())
+                    .collect()
             }
         };
         if let Some(refused) = addresses.into_iter().find(|address| !(self.reachable)(*address)) {
