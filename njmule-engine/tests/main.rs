@@ -315,6 +315,7 @@ mod text_formats_edge_case_test;
 mod tls_identity_test;
 mod totals_test;
 mod traffic_test;
+mod transfer_guards_test;
 mod trusted_proxies_test;
 mod u_int128_test;
 mod update_files_test;

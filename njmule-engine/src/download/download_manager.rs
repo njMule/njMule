@@ -26,6 +26,7 @@ use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::download::download_queue::{self, DownloadQueue, QueueEvent};
 use crate::download::download_session::{Budget, Context, DownloadSession, Note, Outcome, State};
 use crate::download::endgame_trim;
+use crate::download::fruitless_ledger::{FruitlessSessionLedger, Verdict};
 use crate::download::known_sources::{self, Candidate, Standing};
 use crate::files::comment_filter::CommentFilter;
 use crate::files::hash::aich_recovery;
@@ -42,7 +43,8 @@ use crate::protocol::ed2k::server_datagrams::SourceQuery;
 use crate::protocol::ed2k::server_messages::{FoundSources, LOW_ID_LIMIT};
 use crate::protocol::ed2k::source_exchange as exchange;
 use crate::protocol::packet::Packet;
-use crate::protocol::packet::opcodes::client_udp;
+use crate::protocol::packet::opcodes::{client, client_udp};
+use crate::protocol::packet::protocol;
 use crate::security::path_sanitizer;
 use crate::server::server_list;
 use crate::util::rate_meter::RateMeter;
@@ -415,6 +417,8 @@ pub struct DownloadManager {
     budget: Budget,
     // Wire bytes received from sessions with a known peer hash, for the credits to count when trusted.
     credited: Vec<(LinkId, [u8; 16], u64)>,
+    // Per-user-hash cooldown ledger for peers whose download slots deliver less than a block.
+    fruitless: FruitlessSessionLedger,
 }
 
 impl DownloadManager {
@@ -472,6 +476,7 @@ impl DownloadManager {
             epoch: now,
             budget: Budget::default(),
             credited: Vec::new(),
+            fruitless: FruitlessSessionLedger::new(),
         })
     }
 
@@ -1376,6 +1381,24 @@ impl DownloadManager {
         let Some(address) = self.links.get(&link).copied() else {
             return false;
         };
+        if packet.protocol() == protocol::EDONKEY && packet.opcode() == client::ACCEPTUPLOADREQ {
+            let now = (self.clock)();
+            let peer_hash = self.clients.get(&address).and_then(|c| {
+                c.session.as_ref().filter(|s| s.state() == State::Queued).and_then(DownloadSession::peer_hash)
+            });
+            if let Some(peer_hash) = peer_hash
+                && self.fruitless.held_back_for(&peer_hash, now) > Duration::ZERO
+            {
+                let verdict = self.fruitless.note_declined_accept(peer_hash, now);
+                tracing::debug!(
+                    "Declining upload accept from {address} while held back ({verdict:?}, {} s left)",
+                    self.fruitless.held_back_for(&peer_hash, now).as_secs()
+                );
+                self.with_session(&address, ours, |session, _| session.decline_accept());
+                self.settle(ours);
+                return true;
+            }
+        }
         self.with_session(&address, ours, |session, ctx| session.received(packet, ctx));
         self.settle(ours);
         true
@@ -1879,6 +1902,35 @@ impl DownloadManager {
                 Some(next) => self.with_session(&address, ours, |session, ctx| session.ask_for(next, ctx)),
                 None => self.with_session(&address, ours, |session, ctx| session.give_up(has_file, ctx)),
             },
+            Note::SlotEnded { payload, by_peer } => self.slot_ended(&address, payload, by_peer),
+        }
+    }
+
+    fn slot_ended(&mut self, address: &SocketAddr, payload: u64, by_peer: bool) {
+        let peer_hash = self
+            .clients
+            .get(address)
+            .and_then(|c| c.session.as_ref().and_then(DownloadSession::peer_hash).or(c.user_hash));
+        let Some(peer_hash) = peer_hash else {
+            return;
+        };
+        if payload >= ed2k::EMBLOCKSIZE {
+            self.fruitless.note_productive_session(&peer_hash);
+            return;
+        }
+        if !by_peer {
+            return;
+        }
+        let now = (self.clock)();
+        let verdict = self.fruitless.note_fruitless_session(peer_hash, now);
+        let hold = self.fruitless.held_back_for(&peer_hash, now);
+        if verdict != Verdict::Noted {
+            tracing::debug!("Download sessions with {address} delivered no data; {verdict:?} for {} s", hold.as_secs());
+        }
+        if hold > Duration::ZERO
+            && let Some(client) = self.clients.get_mut(address)
+        {
+            client.next_ask = client.next_ask.max(instants::later(now, hold));
         }
     }
 
@@ -2536,6 +2588,9 @@ impl DownloadManager {
                 continue;
             };
             if client.current != *hash || client.session.is_some() || now < client.next_ask {
+                continue;
+            }
+            if client.user_hash.is_some_and(|u| self.fruitless.held_back_for(&u, now) > Duration::ZERO) {
                 continue;
             }
             if client.pinged.take().is_some() {
