@@ -766,6 +766,13 @@ fn should_give_every_start_next_file_value_its_meaning() {
 }
 
 #[test]
+fn should_take_auto_clear_completed_downloads_from_preferences() {
+    assert!(!mapped("").auto_clear_completed);
+    assert!(!mapped("[eMule]\nAutoClearCompleted=0").auto_clear_completed);
+    assert!(mapped("[eMule]\nAutoClearCompleted=1").auto_clear_completed);
+}
+
+#[test]
 fn should_take_the_socks_proxy_emule_uses() {
     let p = mapped(
         "[eMule]\n[Proxy]\nProxyEnableProxy=1\nProxyType=3\nProxyName=proxy.lan\nProxyPort=9050\n\

@@ -113,6 +113,8 @@ pub struct Preferences {
     pub store_searches: bool,
     pub add_downloads_paused: bool,
     pub next_download: NextDownload,
+    /// Removes a download from the list once it completes; its file stays in the incoming folder.
+    pub auto_clear_completed: bool,
     pub filter_lan_addresses: bool,
     pub messages_from_friends_only: bool,
     pub message_filter: String,
@@ -203,6 +205,7 @@ impl Default for Preferences {
             store_searches: true,
             add_downloads_paused: false,
             next_download: NextDownload::None,
+            auto_clear_completed: false,
             filter_lan_addresses: true,
             messages_from_friends_only: false,
             message_filter: DEFAULT_MESSAGE_FILTER.to_owned(),

@@ -12,6 +12,9 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Option **Auto clear completed downloads** (`download.autoClearCompleted`, imported from eMule's
+  `AutoClearCompleted`) under **Options → Directories → Downloads** to remove downloads from the
+  list automatically once they finish while keeping the files in the incoming folder (#384).
 - Static headless Linux archive for arm64 (`njmule-<version>-linux-arm64-static.tar.xz`), linked
   with musl so it needs no system C library.
 
