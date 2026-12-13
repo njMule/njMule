@@ -89,6 +89,26 @@ export function on<K extends EventName>(name: K, listener: Listener<K>): void {
 
 let ticks = 0;
 let statusPoll = 0;
+const inFlight = new Set<string>();
+
+/** Runs a periodic poll only when the previous request for {@code key} has settled, preventing connection exhaustion. */
+export function pollOnce(key: string, run: () => Promise<void>): void {
+    if (inFlight.has(key)) {
+        return;
+    }
+    inFlight.add(key);
+    void run().finally(() => {
+        inFlight.delete(key);
+    });
+}
+
+/** Whether a status transition warrants an immediate reload of the shared files list. */
+export function shouldReloadShared(previous: Status | null, current: Status): boolean {
+    if (previous === null || current.hashing !== undefined) {
+        return false;
+    }
+    return current.sharedFiles !== previous.sharedFiles || previous.hashing !== undefined;
+}
 
 /** Starts reading the engine: the first readings at once, then once a second. */
 export function follow(): void {
@@ -166,23 +186,23 @@ function react<K extends EventName>(name: K, data: EventData[K]): void {
 
 async function tick(): Promise<void> {
     const poll = ++ticks;
-    void readStatus(poll);
-    void read(api().GET('/downloads'), downloads);
+    pollOnce('status', () => readStatus(poll));
+    pollOnce('downloads', () => read(api().GET('/downloads'), downloads));
     if (ticks % 2 === 0) {
-        void read(api().GET('/uploads'), uploads);
-        void read(api().GET('/sources'), sources);
+        pollOnce('uploads', () => read(api().GET('/uploads'), uploads));
+        pollOnce('sources', () => read(api().GET('/sources'), sources));
         if (!guest) {
-            void read(api().GET('/bans'), bans);
+            pollOnce('bans', () => read(api().GET('/bans'), bans));
         }
     }
     if (ticks % 10 === 0) {
-        void read(api().GET('/servers'), servers);
+        pollOnce('servers', () => read(api().GET('/servers'), servers));
     }
     if (ticks % 15 === 0 && !guest) {
-        void read(api().GET('/shared'), shared);
+        pollOnce('shared', () => read(api().GET('/shared'), shared));
     }
     if (ticks % 30 === 0 && !guest) {
-        void read(api().GET('/clients/known'), known);
+        pollOnce('known', () => read(api().GET('/clients/known'), known));
     }
 }
 
@@ -218,12 +238,8 @@ async function readStatus(poll: number): Promise<void> {
         statusPoll = poll;
         const previous = status.value;
         status.value = s;
-        if (
-            !guest &&
-            previous !== null &&
-            (s.sharedFiles !== previous.sharedFiles || (previous.hashing !== undefined && s.hashing === undefined))
-        ) {
-            void read(api().GET('/shared'), shared);
+        if (!guest && shouldReloadShared(previous, s)) {
+            pollOnce('shared', () => read(api().GET('/shared'), shared));
         }
         unreachable.value = '';
         if (s.server !== null && connection.value !== 'connected') {

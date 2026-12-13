@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
 
 use super::{Network, NotesOutcome, PeerEvent, Rater, Tick};
 use crate::api::download_info::DownloadStatus;
@@ -117,6 +118,10 @@ pub(super) struct KadSide {
     notes: KadNotes,
     // Clients that asked for a direct callback lately, by IPv4 address.
     direct_callers: HashMap<u32, Instant>,
+    // Background write of `nodes.dat` and the Kad index files in flight, serialized so only one runs at a time.
+    saving: Option<JoinHandle<()>>,
+    // Cached snapshot of shared + partial files for `KadPublisher`.
+    shared_cache: kad_publisher::SharedCache,
 }
 
 impl KadSide {
@@ -139,6 +144,8 @@ impl KadSide {
             buddies: Arc::new(Mutex::new(buddies)),
             notes: KadNotes::new(Instant::now()),
             direct_callers: HashMap::new(),
+            saving: None,
+            shared_cache: kad_publisher::SharedCache::new(),
         }
     }
 
@@ -426,6 +433,7 @@ impl Network {
             Box::new(Instant::now)
         });
         node.use_buddies(Box::new(SharedBuddies(Arc::clone(&self.kad.buddies))));
+        node.defer_periodic_saves();
         super::load_kad_contacts(&mut node, self.default_lists);
         node.load_index();
         tracing::info!("Kad id {} on UDP port {}", identity.id().to_hex(), socket.port());
@@ -503,9 +511,21 @@ impl Network {
         self.kad.running.as_ref().map_or(0, |running| running.socket.port())
     }
 
+    /// Marks the cached shared-file snapshot dirty after shared files were added, renamed or removed.
+    pub(super) fn kad_shares_changed(&mut self) {
+        self.kad.shared_cache.invalidate();
+    }
+
+    pub(super) fn kad_saved(&mut self) {
+        self.kad.saving = None;
+    }
+
     /// Stops Kad, saving its contacts and index; the port is free again once the socket's task has ended.
-    pub(super) fn stop_kad(&mut self) {
+    pub(super) async fn stop_kad(&mut self) {
         self.kad.searches.clear();
+        if let Some(saving) = self.kad.saving.take() {
+            let _ = saving.await;
+        }
         let Some(mut running) = self.kad.running.take() else {
             return;
         };
@@ -521,8 +541,11 @@ impl Network {
 
     /// Stops Kad for a new network interface and hands its socket over, for the rebinding to wait until it left its
     /// port; Kad starts again on the new interface.
-    pub(super) fn take_kad_socket(&mut self) -> Option<KadSocket> {
+    pub(super) async fn take_kad_socket(&mut self) -> Option<KadSocket> {
         self.kad.searches.clear();
+        if let Some(saving) = self.kad.saving.take() {
+            let _ = saving.await;
+        }
         let mut running = self.kad.running.take()?;
         self.buddies().release();
         self.shared.announce_kad(0, false, 0);
@@ -555,11 +578,11 @@ impl Network {
     }
 
     /// Stops Kad until it is connected again or njMule starts again.
-    pub(super) fn disconnect_kad(&mut self) {
+    pub(super) async fn disconnect_kad(&mut self) {
         self.kad.wanted = false;
         self.kad.port_taken = 0;
         if self.kad.running.is_some() {
-            self.stop_kad();
+            self.stop_kad().await;
             self.user_log(LogLevel::Info, "Kad stopped".to_owned());
         }
     }
@@ -792,39 +815,50 @@ impl Network {
         });
         let (udp_port, direct_callback, client_id) = announced.unwrap_or((0, false, 0));
         self.shared.announce_kad(udp_port, direct_callback, client_id);
-        let comments = self.comments_of();
+        let now = Instant::now();
+        let mut publish_due = false;
+        let mut kad_events = None;
         if let Some(running) = &mut self.kad.running {
             running.reachable.store(running.node.supports_direct_callback(), Ordering::Relaxed);
             running.node.tick();
-            let mut shared: Vec<kad_publisher::Shared> = self
-                .shared_files
-                .files()
-                .map(|file| kad_publisher::Shared {
-                    hash: file.hash,
-                    name: file.name.clone(),
-                    size: file.size,
-                    complete: true,
-                })
-                .collect();
-            for download in self.downloads.downloads() {
-                if self.downloads.find(&download.hash).is_some_and(|d| d.verified_parts().iter().any(|&v| v)) {
-                    shared.push(kad_publisher::Shared {
-                        hash: download.hash,
-                        name: download.name,
-                        size: download.size,
-                        complete: false,
-                    });
-                }
+            if self.kad.saving.is_none()
+                && let Some(snapshot) = running.node.take_deferred_save()
+            {
+                let ticks = self.ticks.clone();
+                self.kad.saving = Some(tokio::task::spawn_blocking(move || {
+                    snapshot.write();
+                    let _ = ticks.send(Tick::KadSaved);
+                }));
             }
-            running.publisher.tick(&mut running.node, &shared, &comments, Instant::now());
-            let events = running.node.take_events();
-            self.kad_events(events);
+            publish_due = running.publisher.is_due(&running.node, now);
+            if !publish_due {
+                kad_events = Some(running.node.take_events());
+            }
         } else if self.kad.wanted && self.kad.port_taken != 0 {
             self.kad.since_port_retry = self.kad.since_port_retry.saturating_add(1);
             if self.kad.since_port_retry >= PORT_RETRY_SECONDS {
                 self.kad.since_port_retry = 0;
                 self.start_kad();
             }
+        }
+        if publish_due {
+            let snapshot = self.kad_shared_snapshot();
+            let comments_map = {
+                let guard = self.comments.lock().unwrap_or_else(PoisonError::into_inner);
+                (!guard.is_empty()).then(|| guard.snapshot())
+            };
+            if let Some(running) = &mut self.kad.running {
+                if let Some(map) = comments_map {
+                    let lookup = |hash: &[u8; 16]| map.get(hash).cloned();
+                    running.publisher.tick_snapshot(&mut running.node, &snapshot, Some(&lookup), now);
+                } else {
+                    running.publisher.tick_snapshot(&mut running.node, &snapshot, None, now);
+                }
+                kad_events = Some(running.node.take_events());
+            }
+        }
+        if let Some(events) = kad_events {
+            self.kad_events(events);
         }
         self.sync_guard_kad();
         if self.kad.running.is_some() {
@@ -1088,11 +1122,11 @@ impl Network {
 
     /// The preferences changed: turning Kad off stops it, turning it on marks it wanted and starts it, and a new
     /// UDP or TCP port restarts a running node.
-    pub(super) fn kad_preferences(&mut self, was_enabled: bool, was_udp_port: u16, was_tcp_port: u16) {
+    pub(super) async fn kad_preferences(&mut self, was_enabled: bool, was_udp_port: u16, was_tcp_port: u16) {
         let now = self.preferences();
         if was_enabled && !now.kad_enabled {
             self.kad.wanted = false;
-            self.stop_kad();
+            self.stop_kad().await;
             self.kad.port_taken = 0;
             return;
         }
@@ -1102,13 +1136,38 @@ impl Network {
         let ports_changed = was_udp_port != now.udp_port || was_tcp_port != now.tcp_port;
         if self.kad.running.is_some() {
             if ports_changed {
-                self.restart_kad();
+                self.restart_kad().await;
             }
             return;
         }
         if self.kad.wanted {
             self.start_kad();
         }
+    }
+
+    fn kad_shared_snapshot(&mut self) -> Arc<[kad_publisher::Shared]> {
+        let partials: Vec<kad_publisher::Shared> = self
+            .downloads
+            .downloads()
+            .into_iter()
+            .filter(|d| self.downloads.find(&d.hash).is_some_and(|dl| dl.verified_parts().iter().any(|&v| v)))
+            .map(|d| kad_publisher::Shared { hash: d.hash, name: d.name, size: d.size, complete: false })
+            .collect();
+        let files = &self.shared_files;
+        self.kad.shared_cache.snapshot(
+            || {
+                files
+                    .files()
+                    .map(|file| kad_publisher::Shared {
+                        hash: file.hash,
+                        name: file.name.clone(),
+                        size: file.size,
+                        complete: true,
+                    })
+                    .collect()
+            },
+            partials,
+        )
     }
 
     /// Updates Kad's SOCKS5 UDP relay when the proxy preference changes.
@@ -1126,8 +1185,11 @@ impl Network {
     }
 
     /// Stops Kad and starts it again once its socket has left the port, as when the port or the interface changes.
-    pub(super) fn restart_kad(&mut self) {
+    pub(super) async fn restart_kad(&mut self) {
         self.kad.searches.clear();
+        if let Some(saving) = self.kad.saving.take() {
+            let _ = saving.await;
+        }
         let Some(mut running) = self.kad.running.take() else {
             self.start_kad();
             return;

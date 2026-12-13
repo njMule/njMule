@@ -59,6 +59,15 @@ impl FileComments {
         self.comments.get(file).cloned()
     }
 
+    pub fn is_empty(&self) -> bool {
+        self.comments.is_empty()
+    }
+
+    /// Copy of the comments map so callers can query many files without re-locking per file.
+    pub fn snapshot(&self) -> BTreeMap<[u8; 16], FileComment> {
+        self.comments.clone()
+    }
+
     /// Keeps `comment` for `file`, and saves the comments when they changed; an empty one takes the comment away.
     pub fn set(&mut self, file: &[u8; 16], comment: FileComment) -> io::Result<()> {
         let changed = if comment.is_empty() {

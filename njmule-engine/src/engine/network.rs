@@ -66,7 +66,7 @@ use crate::files::file_comments::{self, FileComments};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::part_file::PartFile;
 use crate::files::part_file_storage::DiskDone;
-use crate::files::shared_files::{Finished, Found, Listing, SharedFiles};
+use crate::files::shared_files::{AfterHash, Finished, Found, Listing, SharedFiles};
 use crate::kad::kad_node::KadNode;
 use crate::kad::kad_socket::Incoming;
 use crate::net::relay_keeper::{Level, RelayKeeper};
@@ -307,11 +307,15 @@ enum Tick {
     Save,
     // The wait for the identification of a client we said hello to is over.
     ProbeOver(LinkId),
-    Second,
-    Uploads,
     Search(Timer),
     Hashing(Found),
-    Hashed(Found, Result<FileHashes, String>),
+    Hashed(Found, Result<FileHashes, String>, AfterHash),
+    // Background write of `known.met` / `known2_64.met` finished.
+    SharesSaved { failed: bool, had_trees: bool },
+    // Background write of `clients.met` finished.
+    CreditsSaved { failed: bool },
+    // Background write of `nodes.dat` and the Kad index files finished.
+    KadSaved,
     // What a scan of the shared folders read.
     Listed(Listing),
     // A shared folder changed.
@@ -492,6 +496,8 @@ pub struct Network {
     downloads: DownloadManager,
     finished: FinishedDownloads,
     uploads: UploadManager,
+    // Background write of `clients.met` in flight, serialized so only one runs at a time.
+    credits_saving: Option<JoinHandle<()>>,
     global: GlobalSources,
     peers: HashMap<LinkId, Peer>,
     probes: HashMap<LinkId, Probe>,
@@ -546,27 +552,6 @@ pub async fn start(
     // A scan at the start shares the files known from before at once, the others once hashed.
     let shared_files = SharedFiles::load(&dirs.config);
     let shares = SharesSide::new(ticks_in.clone());
-    let seconds = ticks_in.clone();
-    let publish = tokio::spawn(async move {
-        let mut every = tokio::time::interval(SECOND);
-        loop {
-            every.tick().await;
-            if seconds.send(Tick::Second).is_err() {
-                break;
-            }
-        }
-    });
-    // The upload queue is served ten times a second, which spreads the budget over the second.
-    let serving = ticks_in.clone();
-    let serve = tokio::spawn(async move {
-        let mut every = tokio::time::interval(upload_manager::TICK);
-        loop {
-            every.tick().await;
-            if serving.send(Tick::Uploads).is_err() {
-                break;
-            }
-        }
-    });
     let (links_in, links) = mpsc::unbounded_channel();
     let (peers_in, peers) = mpsc::unbounded_channel();
     let (disk_in, disk) = mpsc::unbounded_channel();
@@ -725,6 +710,7 @@ pub async fn start(
         downloads,
         finished,
         uploads: UploadManager::new(reads_in, credits, upload_settings(&preferences, None)),
+        credits_saving: None,
         global: GlobalSources::default(),
         peers: HashMap::new(),
         probes: HashMap::new(),
@@ -741,6 +727,7 @@ pub async fn start(
     };
     network.shares.wire(&mut network.uploads);
     network.uploads.set_comments(network.comments_of());
+    network.uploads.defer_credits_save();
     network.attach(listener, udp);
     // The network starts with the limits of the rule in force, which then acts once.
     network.refresh_schedule().await;
@@ -754,18 +741,21 @@ pub async fn start(
     let queues = Queues { commands, outcomes, ticks, datagrams, links, peers, disk, reads, kad };
     Ok(tokio::spawn(async move {
         network.run(queues).await;
-        publish.abort();
-        serve.abort();
     }))
 }
 
 impl Network {
     async fn run(mut self, mut queues: Queues) {
+        // Driven inside the loop with Skip so a slow turn never piles up backlogged ticks in an unbounded channel.
+        let mut seconds = tokio::time::interval(SECOND);
+        seconds.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut uploads = tokio::time::interval(upload_manager::TICK);
+        uploads.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 command = queues.commands.recv() => match command {
                     Some(Command::Stop(done)) => {
-                        self.stop();
+                        self.stop().await;
                         self.unmap().await;
                         let _ = done.send(());
                         return;
@@ -775,6 +765,8 @@ impl Network {
                 },
                 Some(outcome) = queues.outcomes.recv() => self.outcome(outcome),
                 Some(tick) = queues.ticks.recv() => self.tick(tick).await,
+                _ = seconds.tick() => self.second_tick().await,
+                _ = uploads.tick() => self.uploads_tick(),
                 Some((from, packet)) = queues.datagrams.recv() => self.datagram(from, &packet),
                 Some(event) = queues.links.recv() => self.link_event(event),
                 Some(event) = queues.peers.recv() => self.peer_event(event),
@@ -816,7 +808,7 @@ impl Network {
                 let _ = done.send(());
             }
             Command::DisconnectKad(done) => {
-                self.disconnect_kad();
+                self.disconnect_kad().await;
                 let _ = done.send(());
             }
             Command::RecheckKad(answer) => {
@@ -1395,6 +1387,41 @@ impl Network {
         }
     }
 
+    fn uploads_tick(&mut self) {
+        let preferences = self.preferences();
+        let settings = upload_settings(&preferences, self.friend_slot);
+        let (files, downloads) = (&self.shared_files, &self.downloads);
+        self.uploads.tick(settings, &|hash: &[u8; 16]| uploadable(files, downloads, hash), Instant::now());
+        self.after_uploads();
+        let ours = self.shared.our_hello();
+        self.downloads.refill(preferences.max_download_kibps, &ours);
+        self.after_downloads();
+    }
+
+    async fn second_tick(&mut self) {
+        self.publish_files();
+        self.second();
+        self.kad_second();
+        self.since_bind_check = self.since_bind_check.saturating_add(1);
+        if self.since_bind_check >= BIND_CHECK_SECONDS {
+            self.since_bind_check = 0;
+            self.check_binding().await;
+        }
+        self.since_keep_awake = self.since_keep_awake.saturating_add(1);
+        if self.since_keep_awake >= KEEP_AWAKE_SECONDS {
+            self.since_keep_awake = 0;
+            self.keep_computer_awake();
+        }
+        self.since_schedule_check = self.since_schedule_check.saturating_add(1);
+        if self.since_schedule_check >= scheduler::CHECK_SECONDS {
+            self.since_schedule_check = 0;
+            self.refresh_schedule().await;
+        }
+        self.tick_port_check();
+        self.check_ip_filter_lists();
+        self.shares_second();
+    }
+
     async fn tick(&mut self, tick: Tick) {
         match tick {
             Tick::Ping => {
@@ -1407,39 +1434,6 @@ impl Network {
                 self.save_servers();
             }
             Tick::ProbeOver(link) => self.settle_probe(link),
-            Tick::Uploads => {
-                let preferences = self.preferences();
-                let settings = upload_settings(&preferences, self.friend_slot);
-                let (files, downloads) = (&self.shared_files, &self.downloads);
-                self.uploads.tick(settings, &|hash: &[u8; 16]| uploadable(files, downloads, hash), Instant::now());
-                self.after_uploads();
-                let ours = self.shared.our_hello();
-                self.downloads.refill(preferences.max_download_kibps, &ours);
-                self.after_downloads();
-            }
-            Tick::Second => {
-                self.publish_files();
-                self.second();
-                self.kad_second();
-                self.since_bind_check = self.since_bind_check.saturating_add(1);
-                if self.since_bind_check >= BIND_CHECK_SECONDS {
-                    self.since_bind_check = 0;
-                    self.check_binding().await;
-                }
-                self.since_keep_awake = self.since_keep_awake.saturating_add(1);
-                if self.since_keep_awake >= KEEP_AWAKE_SECONDS {
-                    self.since_keep_awake = 0;
-                    self.keep_computer_awake();
-                }
-                self.since_schedule_check = self.since_schedule_check.saturating_add(1);
-                if self.since_schedule_check >= scheduler::CHECK_SECONDS {
-                    self.since_schedule_check = 0;
-                    self.refresh_schedule().await;
-                }
-                self.tick_port_check();
-                self.check_ip_filter_lists();
-                self.shares_second();
-            }
             Tick::PreferencesChanged => self.refresh_schedule().await,
             Tick::Forwarded(run, outcome, router, line) => self.forwarded(run, outcome, router, line),
             Tick::KadUdpCheckEnded(ip, asked) => self.kad_udp_check_ended(ip, asked),
@@ -1458,7 +1452,15 @@ impl Network {
                 self.search_effects(effects);
             }
             Tick::Hashing(found) => self.shares_hashing(found),
-            Tick::Hashed(found, hashes) => self.shares_hashed(found, hashes),
+            Tick::Hashed(found, hashes, after) => self.shares_hashed(found, hashes, after),
+            Tick::SharesSaved { failed, had_trees } => self.shares_saved(failed, had_trees),
+            Tick::CreditsSaved { failed } => {
+                self.credits_saving = None;
+                if failed {
+                    self.uploads.restore_credits_dirty();
+                }
+            }
+            Tick::KadSaved => self.kad_saved(),
             Tick::Listed(listing) => self.shares_listed(listing),
             Tick::SharesChanged => self.shares_watched(),
         }
@@ -1601,7 +1603,7 @@ impl Network {
             self.kad_follow_proxy(self.applied.proxy.clone());
             self.watch_address();
         }
-        self.kad_preferences(was.kad_enabled, was.udp_port, was.tcp_port);
+        self.kad_preferences(was.kad_enabled, was.udp_port, was.tcp_port).await;
         self.ip_filter_preferences(&was);
         if was.upnp != self.applied.upnp || tcp_changed || was.udp_port != self.applied.udp_port {
             self.restart_forwarding();
@@ -1816,7 +1818,7 @@ impl Network {
         self.binding = now.clone();
         self.with_session(|session, ctx| session.disconnect(ctx));
         let (accepting, udp) = self.close_sockets();
-        let kad_socket = self.take_kad_socket();
+        let kad_socket = self.take_kad_socket().await;
         let preferences = self.preferences();
         let local = match &now {
             Binding::Missing(choice) => {
@@ -1896,6 +1898,11 @@ impl Network {
 
     // Offers our files to the server when an offer is due: complete shared files, then downloads with checked parts.
     fn publish_files(&mut self) {
+        let now = Instant::now();
+        let id = self.session.id();
+        if !self.publisher.is_due(now, id) {
+            return;
+        }
         let mut offers: Vec<Offer> = self
             .shared_files
             .files()
@@ -1906,9 +1913,7 @@ impl Network {
                 offers.push(Offer { hash: download.hash, name: download.name, size: download.size, complete: false });
             }
         }
-        let now = Instant::now();
-        let due =
-            self.publisher.tick(now, self.session.id(), self.session.server(), self.shared.listen_port(), &offers);
+        let due = self.publisher.tick(now, id, self.session.server(), self.shared.listen_port(), &offers);
         if let Some((packet, hashes)) = due
             && self.session.send(packet)
         {
@@ -2472,7 +2477,7 @@ impl Network {
                     SharedFilesVisibility::Friends => trusted && self.friends.contains(&hello.user_hash),
                     SharedFilesVisibility::Nobody => false,
                 };
-                let visible = || may_look.then(|| files.files().cloned().collect());
+                let visible = may_look.then_some(files);
                 let downloads = &self.downloads;
                 let find = |hash: &[u8; 16]| uploadable(files, downloads, hash);
                 let sources = |hash: &[u8; 16]| {
@@ -2588,6 +2593,22 @@ impl Network {
 
     fn after_uploads(&mut self) {
         self.sync_guard_bans();
+        if self.credits_saving.is_none()
+            && let Some(snapshot) = self.uploads.take_credits_save()
+        {
+            let ticks = self.ticks.clone();
+            self.credits_saving = Some(tokio::task::spawn_blocking(move || {
+                let file = snapshot.file().to_path_buf();
+                let failed = match snapshot.write() {
+                    Ok(()) => false,
+                    Err(e) => {
+                        tracing::warn!("Cannot save {}: {e}", file.display());
+                        true
+                    }
+                };
+                let _ = ticks.send(Tick::CreditsSaved { failed });
+            }));
+        }
         let requests = self.uploads.take_kad_requests();
         self.kad_requests(requests);
         for (link, asked) in self.uploads.take_recoveries() {
@@ -2795,7 +2816,7 @@ impl Network {
         }
     }
 
-    fn stop(&mut self) {
+    async fn stop(&mut self) {
         self.keep_awake.close();
         self.stop_port_check();
         self.totals.save(self.downloads.downloaded(), self.uploads.uploaded(), self.session_seconds());
@@ -2814,13 +2835,17 @@ impl Network {
             saving.abort();
         }
         self.save_servers();
+        if let Some(saving) = self.credits_saving.take() {
+            let _ = saving.await;
+        }
         self.uploads.close();
         self.history.save();
+        self.wait_shares_save().await;
         if let Err(e) = self.shared_files.close() {
             tracing::warn!("Cannot save the known files: {e}");
         }
         self.close_sockets();
-        self.stop_kad();
+        self.stop_kad().await;
         // The servers' spam shares change with every UDP answer.
         let spam_file = self.shared.dirs.config.join(spam_filter::FILE_NAME);
         if let Err(e) = self.spam.save(&spam_file) {

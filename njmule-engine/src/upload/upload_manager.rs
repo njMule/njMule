@@ -29,7 +29,7 @@ use crate::protocol::ed2k::source_exchange as exchange;
 use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
-use crate::upload::credits::Credits;
+use crate::upload::credits::{Credits, CreditsSnapshot};
 use crate::upload::request_tracker::{Key, RequestTracker};
 use crate::upload::upload_session::{Block, RecoveryAsked, Request, UploadSession, Visible};
 use crate::upload::uploadable::Uploadable;
@@ -241,6 +241,8 @@ pub struct UploadManager {
     credits: Credits,
     priorities: Priorities,
     next_credits_save: Option<Instant>,
+    defer_credits_save: bool,
+    pending_credits_save: Option<CreditsSnapshot>,
     // The start of the meters' clock.
     epoch: Instant,
     // Payload sent in this session, and its rate.
@@ -277,6 +279,8 @@ impl UploadManager {
             credits,
             priorities: Box::new(|_| UploadPriority::Auto),
             next_credits_save: None,
+            defer_credits_save: false,
+            pending_credits_save: None,
             epoch: Instant::now(),
             sending: RateMeter::new(RATE_SECONDS),
             bans: HashMap::new(),
@@ -389,6 +393,22 @@ impl UploadManager {
 
     pub fn credits_mut(&mut self) -> &mut Credits {
         &mut self.credits
+    }
+
+    /// Defers periodic `clients.met` saves in [`Self::tick`] so the caller can write them off the engine's task via
+    /// [`Self::take_credits_save`].
+    pub fn defer_credits_save(&mut self) {
+        self.defer_credits_save = true;
+    }
+
+    /// Takes a pending periodic `clients.met` snapshot when [`Self::defer_credits_save`] is enabled.
+    pub fn take_credits_save(&mut self) -> Option<CreditsSnapshot> {
+        self.pending_credits_save.take()
+    }
+
+    /// Marks credits dirty again when a deferred background write failed.
+    pub fn restore_credits_dirty(&mut self) {
+        self.credits.mark_dirty();
     }
 
     /// Clients waiting for a slot.
@@ -635,7 +655,6 @@ impl UploadManager {
             Err(e) => {
                 tracing::debug!("Bad packet from {}: {e}", link.remote());
                 link.close();
-                self.credits.save();
             }
         }
     }
@@ -727,7 +746,13 @@ impl UploadManager {
         let save_at = *self.next_credits_save.get_or_insert(now.checked_add(CREDITS_SAVE).unwrap_or(now));
         if now >= save_at {
             self.next_credits_save = now.checked_add(CREDITS_SAVE);
-            self.credits.save();
+            if self.defer_credits_save {
+                if let Some(snapshot) = self.credits.take_save() {
+                    self.pending_credits_save = Some(snapshot);
+                }
+            } else {
+                self.credits.save();
+            }
         }
     }
 

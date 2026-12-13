@@ -6,10 +6,11 @@
 
 use std::collections::{HashSet, VecDeque};
 use std::net::IpAddr;
+use std::ops::ControlFlow;
 
 use crate::files::file_types;
 use crate::files::hash::ed2k;
-use crate::files::shared_files::SharedFile;
+use crate::files::shared_files::{SharedFile, SharedFiles};
 use crate::peer::peer_link::LinkHandle;
 use crate::protocol::ed2k::client_messages::{self, FileName, RequestParts};
 use crate::protocol::ed2k::file_description;
@@ -36,8 +37,57 @@ pub const MAX_SHARED_LIST: usize = 1_000_000;
 /// The pseudo-directory a client browsing by directory sees our files in.
 pub const FILES_DIRECTORY: &str = "!Other";
 
-/// The shared files a client may browse; none when the preferences do not let it look.
-pub type Visible<'a> = &'a dyn Fn() -> Option<Vec<SharedFile>>;
+/// The shared files a client may browse: refused, or visited lazily without cloning.
+pub trait SharedFilesView {
+    fn allowed(&self) -> bool;
+
+    fn visit(&self, visitor: &mut dyn FnMut(&SharedFile) -> ControlFlow<()>);
+}
+
+impl SharedFilesView for Option<&SharedFiles> {
+    fn allowed(&self) -> bool {
+        self.is_some()
+    }
+
+    fn visit(&self, visitor: &mut dyn FnMut(&SharedFile) -> ControlFlow<()>) {
+        if let Some(files) = self {
+            for file in files.files() {
+                if visitor(file).is_break() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl SharedFilesView for Option<&[SharedFile]> {
+    fn allowed(&self) -> bool {
+        self.is_some()
+    }
+
+    fn visit(&self, visitor: &mut dyn FnMut(&SharedFile) -> ControlFlow<()>) {
+        if let Some(files) = self {
+            for file in *files {
+                if visitor(file).is_break() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+impl SharedFilesView for Option<Vec<SharedFile>> {
+    fn allowed(&self) -> bool {
+        self.is_some()
+    }
+
+    fn visit(&self, visitor: &mut dyn FnMut(&SharedFile) -> ControlFlow<()>) {
+        self.as_deref().visit(visitor);
+    }
+}
+
+/// The shared files a client may browse; denied when the preferences do not let it look.
+pub type Visible<'a> = &'a dyn SharedFilesView;
 /// Our file of a hash to upload: a complete one, or a download with its checked parts.
 pub type Find<'a> = &'a dyn Fn(&[u8; 16]) -> Option<Uploadable>;
 
@@ -318,7 +368,7 @@ impl UploadSession {
 
     // Real paths stay private: every file shows in one pseudo-directory, the one of single shared files.
     fn shared_directories_asked(&self, visible: Visible<'_>) {
-        if visible().is_none() {
+        if !visible.allowed() {
             self.link.send(Packet::empty(protocol::EDONKEY, client::ASKSHAREDDENIEDANS));
             return;
         }
@@ -332,8 +382,7 @@ impl UploadSession {
     // The files the preferences let this client see, all of them or those of `directory`, echoed as asked. A client not
     // allowed gets an empty list or, for a directory, a refusal.
     fn shared_files_asked(&mut self, directory: Option<Vec<u8>>, visible: Visible<'_>) {
-        let files = visible();
-        if files.is_none() && directory.is_some() {
+        if !visible.allowed() && directory.is_some() {
             self.link.send(Packet::empty(protocol::EDONKEY, client::ASKSHAREDDENIEDANS));
             return;
         }
@@ -342,11 +391,15 @@ impl UploadSession {
             return;
         }
         self.listed = true;
-        let mut files = files.unwrap_or_default();
-        if directory.as_deref().is_some_and(|directory| directory != FILES_DIRECTORY.as_bytes()) {
-            files.clear();
-        }
-        let list = listing(&files, self.peer.misc_options2() & hello::MISC2_LARGE_FILES != 0);
+        let empty = !visible.allowed() || directory.as_deref().is_some_and(|dir| dir != FILES_DIRECTORY.as_bytes());
+        let large = self.peer.misc_options2() & hello::MISC2_LARGE_FILES != 0;
+        let list = if empty {
+            let mut out = PacketWriter::new();
+            out.u32(0);
+            out
+        } else {
+            listing_view(visible, large)
+        };
         tracing::debug!("Our files listed to {}", self.peer.nick().unwrap_or("?"));
         match directory {
             None => {
@@ -419,11 +472,18 @@ impl UploadSession {
 /// `<u32 count>` and the entries of `files`, large ones only for a client that takes them; the list stops growing
 /// past [`MAX_SHARED_LIST`] bytes.
 pub fn listing(files: &[SharedFile], large: bool) -> PacketWriter {
+    listing_view(&Some(files), large)
+}
+
+fn listing_view(visible: Visible<'_>, large: bool) -> PacketWriter {
     let mut entries = PacketWriter::new();
     let mut count = 0u32;
-    for file in files {
-        if (file.size > ed2k::OLD_MAX_FILE_SIZE && !large) || entries.size() > MAX_SHARED_LIST {
-            continue;
+    visible.visit(&mut |file| {
+        if entries.size() > MAX_SHARED_LIST {
+            return ControlFlow::Break(());
+        }
+        if file.size > ed2k::OLD_MAX_FILE_SIZE && !large {
+            return ControlFlow::Continue(());
         }
         let mut tags = vec![
             Tag::String { name: TagName::id(file_tag::FILENAME), value: file.name.clone() },
@@ -436,7 +496,8 @@ pub fn listing(files: &[SharedFile], large: bool) -> PacketWriter {
         if entry.write(&mut entries, Ed2kTagFormat::New).is_ok() {
             count = count.saturating_add(1);
         }
-    }
+        ControlFlow::Continue(())
+    });
     let mut out = PacketWriter::new();
     out.u32(count).bytes(&entries.into_byte_array());
     out

@@ -40,6 +40,24 @@ pub fn system_clock() -> Clock {
     Box::new(|| SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs()))
 }
 
+/// Snapshot of `clients.met` ready to be written off the engine's task.
+#[derive(Debug)]
+pub struct CreditsSnapshot {
+    file: PathBuf,
+    entries: Vec<clients_met::Credit>,
+}
+
+impl CreditsSnapshot {
+    pub fn write(self) -> io::Result<()> {
+        let data = clients_met::write(&self.entries).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+        atomic_files::write(&self.file, &data)
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+}
+
 pub struct Credits {
     file: PathBuf,
     clock: Clock,
@@ -122,12 +140,13 @@ impl Credits {
         given.min(by_size.min(ramp)).clamp(1.0, 10.0)
     }
 
-    /// Writes `clients.met` if anything changed.
-    pub fn save(&mut self) {
+    /// Takes a snapshot of `clients.met` to write off the engine's task when anything changed, clearing the dirty
+    /// flag. Call [`Self::mark_dirty`] if the background write fails.
+    pub fn take_save(&mut self) -> Option<CreditsSnapshot> {
         if !self.dirty {
-            return;
+            return None;
         }
-        let all: Vec<clients_met::Credit> = self
+        let entries: Vec<clients_met::Credit> = self
             .credits
             .iter()
             .filter(|(_, credit)| credit.uploaded != 0 || credit.downloaded != 0)
@@ -139,12 +158,23 @@ impl Credits {
                 public_key: credit.public_key.clone(),
             })
             .collect();
-        let written = clients_met::write(&all)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))
-            .and_then(|data| atomic_files::write(&self.file, &data));
-        match written {
-            Ok(()) => self.dirty = false,
-            Err(e) => tracing::warn!("Cannot save {}: {e}", self.file.display()),
+        self.dirty = false;
+        Some(CreditsSnapshot { file: self.file.clone(), entries })
+    }
+
+    /// Marks the credits dirty again when a background write of [`CreditsSnapshot`] failed.
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// Writes `clients.met` if anything changed.
+    pub fn save(&mut self) {
+        let Some(snapshot) = self.take_save() else {
+            return;
+        };
+        if let Err(e) = snapshot.write() {
+            self.dirty = true;
+            tracing::warn!("Cannot save {}: {e}", self.file.display());
         }
     }
 

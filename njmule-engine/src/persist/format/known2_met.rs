@@ -4,6 +4,8 @@
 //! AICH recovery hash sets, `known2_64.met`: `<0x02>` then, appended per file, `<master hash 20><u32 count><leaf hash
 //! 20 × count>`. The older `known2.met` has no header and u16 counts.
 
+use std::io::{self, Write};
+
 use crate::persist::format::met_codecs;
 use crate::protocol::io::{DecodeError, EncodeError, PacketReader, PacketWriter};
 
@@ -53,6 +55,21 @@ pub fn write(entries: &[Entry]) -> Result<Vec<u8>, EncodeError> {
         }
     }
     Ok(out.into_byte_array())
+}
+
+/// Streams `known2_64.met` directly to `out`, avoiding a single multi-megabyte allocation for large shared libraries.
+pub fn write_to<'a>(out: &mut (impl Write + ?Sized), entries: impl IntoIterator<Item = &'a Entry>) -> io::Result<()> {
+    out.write_all(&[VERSION])?;
+    for entry in entries {
+        let count = u32::try_from(entry.block_hashes.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many AICH block hashes"))?;
+        out.write_all(&entry.master_hash)?;
+        out.write_all(&count.to_le_bytes())?;
+        for hash in &entry.block_hashes {
+            out.write_all(hash)?;
+        }
+    }
+    Ok(())
 }
 
 fn read_entries(input: &mut PacketReader<'_>, wide_counts: bool, entries: &mut Vec<Entry>) -> Result<(), DecodeError> {

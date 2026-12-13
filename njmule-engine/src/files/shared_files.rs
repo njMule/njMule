@@ -212,6 +212,38 @@ pub enum Sharing {
     Unshared(SharedFile),
 }
 
+/// What a file looked like right after it was hashed, checked off the engine's task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterHash {
+    Present { size: u64, mtime: u32 },
+    Missing,
+}
+
+/// Snapshot of `known.met` and (when changed) `known2_64.met`, ready to be written off the engine's task.
+#[derive(Debug)]
+pub struct KnownSnapshot {
+    config: PathBuf,
+    records: Vec<KnownFile>,
+    trees: Option<Vec<Arc<known2_met::Entry>>>,
+}
+
+impl KnownSnapshot {
+    pub fn has_trees(&self) -> bool {
+        self.trees.is_some()
+    }
+
+    pub fn write(self) -> io::Result<()> {
+        let data = known_met::write(&self.records).map_err(io::Error::other)?;
+        atomic_files::write(&self.config.join(KNOWN_FILE_NAME), &data)?;
+        if let Some(trees) = self.trees {
+            atomic_files::write_with(&self.config.join(KNOWN2_FILE_NAME), true, false, |out| {
+                known2_met::write_to(out, trees.iter().map(Arc::as_ref))
+            })?;
+        }
+        Ok(())
+    }
+}
+
 // A known file by name, size and modification time.
 type Key = (String, u64, u32);
 
@@ -231,7 +263,7 @@ pub struct SharedFiles {
     counts: HashMap<[u8; 16], Counts>,
     // The AICH trees, by master hash; those built, the least recently asked for first: building one hashes all its
     // block hashes again.
-    aich: IndexMap<[u8; 20], known2_met::Entry>,
+    aich: IndexMap<[u8; 20], Arc<known2_met::Entry>>,
     built: IndexMap<[u8; 20], Option<Arc<AichTree>>>,
     // Whether the trees changed since known2_64.met was written; it is not written again otherwise.
     trees_changed: bool,
@@ -352,7 +384,7 @@ impl SharedFiles {
     pub fn load(config: &Path) -> Self {
         let mut shared = Self { config: config.to_path_buf(), ..Self::default() };
         let (trees, damaged) = load(&config.join(KNOWN2_FILE_NAME), known2_met::read, known2_met::salvage);
-        shared.aich = trees.into_iter().map(|entry| (entry.master_hash, entry)).collect();
+        shared.aich = trees.into_iter().map(|entry| (entry.master_hash, Arc::new(entry))).collect();
         shared.trees_changed = damaged;
         let (records, _) = load(&config.join(KNOWN_FILE_NAME), known_met::read, known_met::salvage);
         for known in records {
@@ -388,7 +420,7 @@ impl SharedFiles {
         }
         for tree in trees {
             if wanted.contains(&tree.master_hash) && !self.aich.contains_key(&tree.master_hash) {
-                self.aich.insert(tree.master_hash, tree.clone());
+                self.aich.insert(tree.master_hash, Arc::new(tree.clone()));
                 self.trees_changed = true;
             }
         }
@@ -405,11 +437,9 @@ impl SharedFiles {
         self.private = private;
     }
 
-    /// Writes `known.met`, the records of the files shared taking the date and the counts of this run, and
-    /// `known2_64.met` when the trees changed. Once a scan said which files are shared, a tree no record needs goes, and
-    /// so does that of a file not shared for a month: a record keeps the file known as downloaded before, a tree is
-    /// needed only to share it. Then too the records of the files no longer shared go, when they are not remembered.
-    pub fn save(&mut self) -> io::Result<()> {
+    /// Takes a snapshot of `known.met` and (when changed) `known2_64.met` to write off the engine's task, clearing
+    /// the dirty flags. Call [`Self::restore_unsaved`] if the background write fails.
+    pub fn take_save(&mut self) -> KnownSnapshot {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let mut needed = HashSet::new();
         let mut records = Vec::with_capacity(self.known.len());
@@ -438,16 +468,28 @@ impl SharedFiles {
             self.built.retain(|master, _| needed.contains(master));
             self.trees_changed = true;
         }
-        let data = known_met::write(&records).map_err(io::Error::other)?;
-        atomic_files::write(&self.config.join(KNOWN_FILE_NAME), &data)?;
+        let trees = self.trees_changed.then(|| self.aich.values().cloned().collect());
         self.unsaved = false;
-        if self.trees_changed {
-            let trees: Vec<known2_met::Entry> = self.aich.values().cloned().collect();
-            let data = known2_met::write(&trees).map_err(io::Error::other)?;
-            atomic_files::write(&self.config.join(KNOWN2_FILE_NAME), &data)?;
-            self.trees_changed = false;
+        self.trees_changed = false;
+        KnownSnapshot { config: self.config.clone(), records, trees }
+    }
+
+    /// Marks the known files dirty again when a background write of [`KnownSnapshot`] failed.
+    pub fn restore_unsaved(&mut self, trees: bool) {
+        self.unsaved = true;
+        if trees {
+            self.trees_changed = true;
         }
-        Ok(())
+    }
+
+    /// Writes `known.met`, the records of the files shared taking the date and the counts of this run, and
+    /// `known2_64.met` when the trees changed. Once a scan said which files are shared, a tree no record needs goes, and
+    /// so does that of a file not shared for a month: a record keeps the file known as downloaded before, a tree is
+    /// needed only to share it. Then too the records of the files no longer shared go, when they are not remembered.
+    pub fn save(&mut self) -> io::Result<()> {
+        let snapshot = self.take_save();
+        let had_trees = snapshot.has_trees();
+        snapshot.write().inspect_err(|_| self.restore_unsaved(had_trees))
     }
 
     /// The AICH tree of the file shared with `hash`, when its block hashes are kept; built once for the requests that
@@ -664,10 +706,16 @@ impl SharedFiles {
         self.awaiting_tree.insert(path.to_path_buf(), download);
     }
 
-    fn tree_of_finished(&mut self, found: Found, download: Finished, hashes: Result<FileHashes, String>) -> Changes {
+    fn tree_of_finished(
+        &mut self,
+        found: Found,
+        download: Finished,
+        hashes: Result<FileHashes, String>,
+        after: AfterHash,
+    ) -> Changes {
         let mut changes = Changes::default();
         match &hashes {
-            Err(_) if fs::symlink_metadata(&found.path).is_err() => {
+            Err(_) if after == AfterHash::Missing => {
                 // Renamed before it could be read: the copy shared now is hashed instead.
                 if let Some(current) = self.files.get(&download.hash).cloned()
                     && current.path != found.path
@@ -688,13 +736,19 @@ impl SharedFiles {
             }
             _ => {}
         }
-        self.hashed_file(found, hashes, &mut changes);
+        self.hashed_file(found, hashes, after, &mut changes);
         changes
     }
 
     /// Takes the hashes of a found file, or why it could not be hashed. A file that changed meanwhile is left for a
     /// scan once it rests, one gone is left out.
     pub fn hashed(&mut self, found: Found, hashes: Result<FileHashes, String>) -> Changes {
+        let after = after_hash(&found.path);
+        self.hashed_with(found, hashes, after)
+    }
+
+    /// As [`Self::hashed`], with the post-hash file metadata already read off the engine's task.
+    pub fn hashed_with(&mut self, found: Found, hashes: Result<FileHashes, String>, after: AfterHash) -> Changes {
         self.hashing.remove(&found.path);
         let mut changes = Changes::default();
         if self.closed {
@@ -708,13 +762,19 @@ impl SharedFiles {
             return changes;
         }
         if let Some(download) = self.awaiting_tree.remove(&found.path) {
-            return self.tree_of_finished(found, download, hashes);
+            return self.tree_of_finished(found, download, hashes, after);
         }
-        self.hashed_file(found, hashes, &mut changes);
+        self.hashed_file(found, hashes, after, &mut changes);
         changes
     }
 
-    fn hashed_file(&mut self, found: Found, hashes: Result<FileHashes, String>, changes: &mut Changes) {
+    fn hashed_file(
+        &mut self,
+        found: Found,
+        hashes: Result<FileHashes, String>,
+        after: AfterHash,
+        changes: &mut Changes,
+    ) {
         let hashes = match hashes {
             Ok(hashes) => hashes,
             Err(e) => {
@@ -726,16 +786,16 @@ impl SharedFiles {
             master_hash: tree.master_hash(),
             block_hashes: tree.block_hashes().to_vec(),
         });
-        match fs::symlink_metadata(&found.path) {
-            Ok(now) if now.len() == hashes.ed2k.size() && mtime(&now) == found.mtime => {}
-            Ok(_) => {
+        match after {
+            AfterHash::Present { size, mtime } if size == hashes.ed2k.size() && mtime == found.mtime => {}
+            AfterHash::Present { .. } => {
                 // Written to while it was read: the hashes may be of neither content. A scan hashes it again once it
                 // rests.
                 tracing::debug!("{} changed while it was hashed", found.path.display());
                 changes.rescan = true;
                 return;
             }
-            Err(_) => {
+            AfterHash::Missing => {
                 // Renamed or gone while hashed: the copy shared now, if any, gets the AICH tree.
                 if let Some(current) = self.files.get(&hashes.ed2k.file_hash()).cloned()
                     && current.size == hashes.ed2k.size()
@@ -887,7 +947,7 @@ impl SharedFiles {
         }
         if let Some(tree) = tree {
             self.built.shift_remove(&tree.master_hash);
-            self.aich.insert(tree.master_hash, tree);
+            self.aich.insert(tree.master_hash, Arc::new(tree));
             self.trees_changed = true;
             self.unsaved = true;
         }
@@ -1161,6 +1221,20 @@ fn mtime(metadata: &fs::Metadata) -> u32 {
         .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
         .and_then(|since| u32::try_from(since.as_secs()).ok())
         .unwrap_or(0)
+}
+
+/// Hashes a found file off the engine's task and reads its post-hash metadata on the same thread.
+pub fn hash_checked(found: &Found) -> (Result<FileHashes, String>, AfterHash) {
+    let hashes = hash(found).map_err(|e| e.to_string());
+    let after = after_hash(&found.path);
+    (hashes, after)
+}
+
+fn after_hash(path: &Path) -> AfterHash {
+    match fs::symlink_metadata(path) {
+        Ok(now) => AfterHash::Present { size: now.len(), mtime: mtime(&now) },
+        Err(_) => AfterHash::Missing,
+    }
 }
 
 /// Hashes a found file, off the engine's task. A file another program holds or locks, such as one it is still writing
