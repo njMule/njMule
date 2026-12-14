@@ -1042,7 +1042,7 @@ jobs:
             # each). Lower this to 2 or 1 if any package ever grows past 32 MiB (two requests per file).
             - id: scan
               name: Send the packages to VirusTotal
-              uses: crazy-max/ghaction-virustotal@936d8c5c00afe97d3d9a1af26d017cfdf26800a2 # v5.0.0
+              uses: crazy-max/ghaction-virustotal@f1336121fcf007c1be06694d681d6ed959ed2ac4 # v5.1.0
               continue-on-error: true
               with:
                   vt_api_key: ${{ secrets.VIRUSTOTAL_API_KEY }}
