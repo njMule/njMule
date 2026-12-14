@@ -12,6 +12,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Opt-in Model Context Protocol (MCP) server over Streamable HTTP (`POST /mcp`, preference
+  `mcp.enabled` under **Options → Extended → Model Context Protocol (MCP)**, off by default) and
+  stdio bridge (`njmule --mcp-bridge`): authenticates with the API token (`Authorization: Bearer`
+  or `X-API-Key`), enforces `Origin` matching to prevent cross-site DNS rebinding, exposes
+  paginated inspection/search/transfer tools, and requires explicit `confirm: true` on destructive
+  operations (`cancel_download`, `clear_completed_downloads`).
 - HTTP byte-range media preview streaming with optional download seeking:
   - New authenticated endpoints `GET /api/v1/downloads/{hash}/preview-link` and
     `GET /api/v1/shared/{hash}/preview-link` mint scoped, rotating 6-hour stream tokens (max 16 per

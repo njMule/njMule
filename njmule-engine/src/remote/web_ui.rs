@@ -32,6 +32,7 @@ use url::Url;
 use crate::api::nj_mule_engine::NjMuleEngine;
 use crate::remote::arr_bridge::ArrBridge;
 use crate::remote::control_endpoint;
+use crate::remote::mcp_server::McpServer;
 use crate::remote::remote_api::{
     self, ApiError, Caller, Client, Exit, Guard, StreamScope, StreamTokenOnly, TokenHolders,
 };
@@ -99,6 +100,8 @@ struct Interface {
     // Optional Sonarr/Radarr bridge (/api/v2/* and /torznab/api), active when arr.enabled is true.
     arr: Router,
     stream_tokens: StreamTokenStore,
+    // The opt-in MCP Streamable HTTP endpoint (POST /mcp).
+    mcp: Router,
 }
 
 // The two ends of a connection: the address it reached, and where it came from.
@@ -133,7 +136,7 @@ impl WebUi {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "the web interface is off or has no password"));
         }
         let config = engine.directories().config;
-        if settings.api {
+        if settings.api || engine.preferences().mcp_enabled {
             // Made before the first call, so that a command line on this computer finds it.
             api_token::load_or_create(&config)?;
         }
@@ -149,6 +152,9 @@ impl WebUi {
         let arr = ArrBridge::new(engine.clone(), config.clone(), arr_guard).router();
         let stream_tokens = StreamTokenStore::new();
         let web = Arc::new(SettingsFile::new(config.clone(), |_| {}));
+        let mcp_sessions = Arc::clone(&sessions);
+        let mcp_guard: Guard = Arc::new(move |client| mcp_sessions.may_try(&sessions::client_key(client)));
+        let mcp = McpServer::new(engine.clone(), config.clone(), mcp_guard).router();
         let calls =
             remote_api::router_with_tokens(engine, exit, stop.subscribe(), Some(web), None, stream_tokens.clone());
         let api = Router::new().nest(remote_api::PREFIX, calls.clone()).fallback(no_such_call);
@@ -179,6 +185,7 @@ impl WebUi {
             token_api,
             arr,
             stream_tokens,
+            mcp,
         };
         let service = Router::new().fallback(serve).with_state(Arc::new(interface));
         let serving = tokio::spawn(async move {
@@ -252,6 +259,9 @@ async fn serve(State(ui): State<Arc<Interface>>, ConnectInfo(peers): ConnectInfo
     let Some(path) = decoded_path(parts.uri.path()) else {
         return send(StatusCode::BAD_REQUEST, TEXT_TYPE, "Bad request.");
     };
+    if path == "/mcp" {
+        return call(&ui.mcp, Request::from_parts(parts, body)).await;
+    }
     let arr_path = path.starts_with("/api/v2/") || path == "/torznab/api";
     let token_path = ui.token_api.is_some() && path.starts_with(API_PATH) && !arr_path;
     // The desktop app's window on this njMule from another computer calls across origins with the token, which no

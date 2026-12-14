@@ -39,6 +39,7 @@ pub enum Action {
     ApplyUpdate,
     Service,
     RemoveProfile,
+    McpBridge,
 }
 
 /// What `--service` does with the Windows service of njMule.
@@ -180,6 +181,7 @@ const ID_EXIT: &str = "exit";
 const ID_RESTORE_LINKS: &str = "restore-links";
 const ID_REMOTE: &str = "remote";
 const ID_REMOTE_URL: &str = "remote-url";
+const ID_MCP_BRIDGE: &str = "mcp-bridge";
 const ID_API_TOKEN: &str = "api-token";
 const ID_NEW_API_TOKEN: &str = "new-api-token";
 const ID_CHECK_UPDATE: &str = "check-update";
@@ -205,6 +207,8 @@ const ALONE_OPTIONS: [&str; 6] =
     [ID_EXIT, ID_RESTORE_LINKS, ID_CHECK_UPDATE, ID_UPDATE, ID_APPLY_UPDATE, ID_REMOVE_PROFILE];
 
 const ALONG: [&str; 6] = [ID_CONFIG_DIR, ID_LOG_LEVEL, ID_HEADLESS, ID_WAIT, ID_YES, ID_SWITCHES];
+
+const MCP_BRIDGE_ALONG: [&str; 5] = [ID_MCP_BRIDGE, ID_CONFIG_DIR, ID_REMOTE_URL, ID_LOG_LEVEL, ID_SWITCHES];
 
 const SERVICE_ALONG: [&str; 4] = [ID_SERVICE, ID_SERVICE_OUTPUT, ID_LOG_LEVEL, ID_SWITCHES];
 const SERVICE_INSTALL_ALONG: [&str; 13] = [
@@ -244,6 +248,16 @@ impl LaunchOptions {
             }
         }
         let service = parse_service(&matches)?;
+        if matches.get_flag(ID_MCP_BRIDGE) {
+            for option in matched_options(&matches) {
+                if !MCP_BRIDGE_ALONG.contains(&option) {
+                    return Err(UsageError(format!("--mcp-bridge cannot be combined with {}", option_flag(option))));
+                }
+            }
+            if !collect_values(&matches, ID_LINKS).is_empty() {
+                return Err(UsageError("--mcp-bridge cannot be combined with links".to_owned()));
+            }
+        }
         if matches.get_flag(ID_YES) && !matches.get_flag(ID_REMOVE_PROFILE) {
             return Err(UsageError("--yes applies to --remove-profile".to_owned()));
         }
@@ -343,6 +357,9 @@ fn choose_action(matches: &ArgMatches) -> Action {
     }
     if is_matched(matches, ID_REMOTE) {
         return Action::Remote;
+    }
+    if matches.get_flag(ID_MCP_BRIDGE) {
+        return Action::McpBridge;
     }
     if matches.get_flag(ID_NEW_API_TOKEN) {
         return Action::NewApiToken;
@@ -480,6 +497,10 @@ fn command() -> Command {
             "the API of another njMule, as http://host:4711/api/v1, where the command of --remote runs; the token comes from the NJMULE_API_TOKEN environment variable (njmule-gui --remote-url <url> shows that njMule in the desktop app)",
         ))
         .arg(flag(
+            ID_MCP_BRIDGE,
+            "bridge JSON-RPC 2.0 MCP messages between standard input/output and the running njMule's /mcp endpoint (uses --remote-url + NJMULE_API_TOKEN or the local profile's web port and API token)",
+        ))
+        .arg(flag(
             ID_CHECK_UPDATE,
             "look for a new version of njMule on GitHub, print it and exit: 0 when this one is the newest, 100 when a newer one is out, 1 when the check failed",
         ))
@@ -577,7 +598,7 @@ fn collect_values(matches: &ArgMatches, id: &str) -> Vec<String> {
 }
 
 fn matched_options(matches: &ArgMatches) -> Vec<&'static str> {
-    const ALL_OPTIONS: [&str; 46] = [
+    const ALL_OPTIONS: [&str; 47] = [
         ID_CONFIG_DIR,
         ID_LOG_LEVEL,
         ID_HEADLESS,
@@ -607,6 +628,7 @@ fn matched_options(matches: &ArgMatches) -> Vec<&'static str> {
         ID_RESTORE_LINKS,
         ID_REMOTE,
         ID_REMOTE_URL,
+        ID_MCP_BRIDGE,
         ID_API_TOKEN,
         ID_NEW_API_TOKEN,
         ID_CHECK_UPDATE,

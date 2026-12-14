@@ -16,6 +16,7 @@ pub mod desktop_integration;
 pub mod event_streams;
 pub mod html;
 pub mod live_web_ui;
+pub mod mcp_server;
 pub mod passwords;
 pub mod rate_history;
 pub mod recent_log;

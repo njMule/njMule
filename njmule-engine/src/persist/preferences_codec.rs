@@ -183,6 +183,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             |p| p.manual_servers_high_priority,
             |p, v| p.manual_servers_high_priority = v,
         ),
+        bool_key("mcp.enabled", |p| p.mcp_enabled, |p, v| p.mcp_enabled = v),
     ];
     for event in Event::ALL {
         let name = format!("events.{}", event.id());

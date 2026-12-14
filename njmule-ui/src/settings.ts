@@ -864,6 +864,10 @@ export const PAGES: Page[] = [
                     ),
                 ],
             },
+            {
+                title: 'nj.mcp.section',
+                rows: [toggle('mcp.enabled', 'nj.mcp.enabled', { hint: 'nj.mcp.enabled.hint' })],
+            },
         ],
     },
 ];
