@@ -8,6 +8,7 @@ pub mod desktop_system;
 pub mod launch_options;
 pub mod link_association;
 pub mod link_handoff;
+pub mod mcp_bridge;
 pub mod network_commands;
 pub mod profile_removal;
 pub mod remote_control;

@@ -19,6 +19,7 @@ use njmule_engine::api::update_status::UpdateStatus;
 use njmule_engine::app::desktop_system::DesktopSystem;
 use njmule_engine::app::launch_options::{Action, LaunchOptions, NetworkTasks};
 use njmule_engine::app::link_handoff::{self, LinkHandoff};
+use njmule_engine::app::mcp_bridge;
 use njmule_engine::app::remote_control::{self, RemoteControl, RemoteError};
 use njmule_engine::app::update_report::UpdateReport;
 use njmule_engine::app::web_ui_password::{self, PasswordError, TerminalPasswords};
@@ -143,6 +144,7 @@ fn main() -> ExitCode {
         }
         Action::Run => run_action(&cli, &raw_args),
         Action::Remote => remote_action(&cli),
+        Action::McpBridge => mcp_bridge_action(&cli),
         Action::CheckUpdate => check_update_action(&cli),
         Action::Update => update_action(&cli),
     }
@@ -328,6 +330,54 @@ fn remote_action(cli: &LaunchOptions) -> ExitCode {
         }
         Err(RemoteError::Api(ApiError::Io(e))) => {
             eprintln!("No njMule answers there: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn mcp_bridge_action(cli: &LaunchOptions) -> ExitCode {
+    let remote_url = cli.remote.as_ref().and_then(|r| r.url.as_deref());
+    let (mcp_url, token) = if let Some(url) = remote_url {
+        let token = std::env::var(API_TOKEN_VARIABLE).unwrap_or_default();
+        let token = token.trim();
+        if token.is_empty() {
+            eprintln!("Set {API_TOKEN_VARIABLE} to the API token of that njMule (njmule --api-token there).");
+            return ExitCode::from(EXIT_USAGE);
+        }
+        (mcp_bridge::resolve_mcp_url(Some(url), 0), token.to_owned())
+    } else {
+        let dirs = match resolve_dirs(cli) {
+            Ok(dirs) => dirs,
+            Err(code) => return code,
+        };
+        let settings = WebUiSettings::load(&dirs.config);
+        let token = match api_token::load(&dirs.config) {
+            Ok(Some(token)) => token,
+            Ok(None) => {
+                eprintln!(
+                    "No API token found in {}: enable MCP or the remote-control API first (njmule --api-token).",
+                    dirs.config.display()
+                );
+                return ExitCode::FAILURE;
+            }
+            Err(e) => {
+                eprintln!("Cannot read the API token: {e}");
+                return ExitCode::FAILURE;
+            }
+        };
+        (mcp_bridge::resolve_mcp_url(None, settings.port), token)
+    };
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(e) => {
+            eprintln!("Cannot start runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    match runtime.block_on(mcp_bridge::run_bridge(io::stdin().lock(), io::stdout(), &mcp_url, &token)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("MCP bridge stopped: {e}");
             ExitCode::FAILURE
         }
     }

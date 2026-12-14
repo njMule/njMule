@@ -191,6 +191,8 @@ pub struct Preferences {
     pub gluetun_url: String,
     /// Optional `X-API-Key` secret for the Gluetun control server.
     pub gluetun_api_key: String,
+    /// Serves the Model Context Protocol endpoint (`POST /mcp`) on the web interface.
+    pub mcp_enabled: bool,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -277,6 +279,7 @@ impl Default for Preferences {
             gluetun_enabled: false,
             gluetun_url: crate::upnp::gluetun_port_sync::DEFAULT_URL.to_owned(),
             gluetun_api_key: String::new(),
+            mcp_enabled: false,
         }
     }
 }
