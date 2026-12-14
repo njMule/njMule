@@ -376,6 +376,8 @@ fn should_give_every_key_as_text() {
     assert_eq!(values["proxy.dohEnabled"], "false");
     assert_eq!(values["proxy.dohUrl"], "https://1.1.1.1/dns-query");
     assert_eq!(values["net.reachabilityWatch"], "false");
+    assert_eq!(values["arr.enabled"], "false");
+    assert_eq!(values["arr.searchWaitSeconds"], "15");
 }
 
 #[test]

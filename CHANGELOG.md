@@ -12,6 +12,11 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Opt-in Sonarr/Radarr eD2K bridge (**Options -> Extended -> Sonarr / Radarr bridge**, keys
+  `arr.enabled` off by default and `arr.searchWaitSeconds` 3-60 s, default 15 s): exposes a
+  qBittorrent Web API v2 subset (`/api/v2/*`) backed by the eD2K download queue (with 40-hex
+  zero-padded MD4 info hashes and synthetic magnet URIs) and a Torznab indexer (`/torznab/api`)
+  backed by live eD2K/Kad searches, authenticated in constant time against the REST API token.
 - Synology DSM 7 package for 64-bit ARM (`armv8` / `aarch64`) NAS models
   (`njmule-<version>-synology-aarch64.spk`), built around the static musl arm64 executable.
 - Multi-buddy Kad serving, parallel buddy dialling, and persistent buddy offers (`kadbuddies.dat`):

@@ -8,6 +8,8 @@ pub mod api_json;
 pub mod api_reader;
 pub mod api_specification;
 pub mod api_token;
+pub mod arr_bridge;
+pub mod arr_compat;
 pub mod control_endpoint;
 pub mod conversations;
 pub mod desktop_integration;

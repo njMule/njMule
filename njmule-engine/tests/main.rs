@@ -38,6 +38,7 @@ mod api_specification_test;
 mod app_directories_test;
 mod apply_plan_test;
 mod archives_test;
+mod arr_bridge_test;
 mod atomic_files_test;
 mod autostart_test;
 mod bind_interface_engine_test;
