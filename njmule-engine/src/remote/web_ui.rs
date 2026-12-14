@@ -30,6 +30,7 @@ use tower::ServiceExt;
 use url::Url;
 
 use crate::api::nj_mule_engine::NjMuleEngine;
+use crate::remote::arr_bridge::ArrBridge;
 use crate::remote::control_endpoint;
 use crate::remote::remote_api::{self, ApiError, Caller, Client, Exit, Guard, TokenHolders};
 use crate::remote::sessions::{self, Session, Sessions};
@@ -92,6 +93,8 @@ struct Interface {
     // The API for the login sessions, and for the API token's holders when the settings let them in.
     api: Router,
     token_api: Option<Router>,
+    // Optional Sonarr/Radarr bridge (/api/v2/* and /torznab/api), active when arr.enabled is true.
+    arr: Router,
 }
 
 // The two ends of a connection: the address it reached, and where it came from.
@@ -137,6 +140,9 @@ impl WebUi {
         let port = listener.local_addr()?.port();
         let (stop, mut stopped) = watch::channel(false);
         let sessions = Arc::new(Sessions::default());
+        let arr_counted = Arc::clone(&sessions);
+        let arr_guard: Guard = Arc::new(move |client| arr_counted.may_try(&sessions::client_key(client)));
+        let arr = ArrBridge::new(engine.clone(), config.clone(), arr_guard).router();
         let web = Arc::new(SettingsFile::new(config.clone(), |_| {}));
         let calls = remote_api::router(engine, exit, stop.subscribe(), Some(web), None);
         let api = Router::new().nest(remote_api::PREFIX, calls.clone()).fallback(no_such_call);
@@ -165,6 +171,7 @@ impl WebUi {
             app,
             api,
             token_api,
+            arr,
         };
         let service = Router::new().fallback(serve).with_state(Arc::new(interface));
         let serving = tokio::spawn(async move {
@@ -238,7 +245,8 @@ async fn serve(State(ui): State<Arc<Interface>>, ConnectInfo(peers): ConnectInfo
     let Some(path) = decoded_path(parts.uri.path()) else {
         return send(StatusCode::BAD_REQUEST, TEXT_TYPE, "Bad request.");
     };
-    let token_path = ui.token_api.is_some() && path.starts_with(API_PATH);
+    let arr_path = path.starts_with("/api/v2/") || path == "/torznab/api";
+    let token_path = ui.token_api.is_some() && path.starts_with(API_PATH) && !arr_path;
     // The desktop app's window on this njMule from another computer calls across origins with the token, which no
     // page sends by itself.
     let shell = token_path
@@ -246,7 +254,9 @@ async fn serve(State(ui): State<Arc<Interface>>, ConnectInfo(peers): ConnectInfo
         .flatten()
         .filter(|origin| control_endpoint::SHELL_ORIGINS.contains(origin));
     let shell = shell.and_then(|origin| HeaderValue::from_str(origin).ok());
-    let mut response = if shell.is_some() && parts.method == Method::OPTIONS {
+    let mut response = if arr_path {
+        call(&ui.arr, Request::from_parts(parts, body)).await
+    } else if shell.is_some() && parts.method == Method::OPTIONS {
         control_endpoint::preflight()
     } else if let Some(token_api) = ui.token_api.as_ref().filter(|_| token_path)
         && parts.headers.contains_key(header::AUTHORIZATION)

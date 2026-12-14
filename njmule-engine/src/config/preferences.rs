@@ -179,6 +179,10 @@ pub struct Preferences {
     pub notifications: Notifications,
     /// Shows the country of other clients, from DB-IP's database fetched once a month.
     pub show_countries: bool,
+    /// Expose the opt-in Sonarr/Radarr bridge (qBittorrent Web API v2 + Torznab indexer over eD2K/Kad).
+    pub arr_bridge_enabled: bool,
+    /// Seconds Torznab waits for live eD2K/Kad search results (3-60, default 15).
+    pub arr_search_wait_seconds: u32,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -259,6 +263,8 @@ impl Default for Preferences {
             auto_delete_days: 0,
             notifications: Notifications::default(),
             show_countries: true,
+            arr_bridge_enabled: false,
+            arr_search_wait_seconds: crate::remote::arr_compat::DEFAULT_SEARCH_WAIT_SECONDS,
         }
     }
 }
@@ -342,6 +348,12 @@ impl Preferences {
         if let Some(url) = self.update_url.as_deref().filter(|url| list_address(url).is_none()) {
             return Err(format!("updateUrl: not an http or https address: {url}"));
         }
+        range(
+            "arrSearchWaitSeconds",
+            self.arr_search_wait_seconds,
+            crate::remote::arr_compat::MIN_SEARCH_WAIT_SECONDS,
+            crate::remote::arr_compat::MAX_SEARCH_WAIT_SECONDS,
+        )?;
         Ok(self)
     }
 

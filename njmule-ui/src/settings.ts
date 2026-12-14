@@ -816,6 +816,23 @@ export const PAGES: Page[] = [
                     number('backup.copies', 'nj.settings.backups', 0, 50),
                 ],
             },
+            {
+                title: 'nj.settings.arr.section',
+                rows: [
+                    toggle('arr.enabled', 'nj.settings.arr', { hint: 'nj.settings.arr.hint' }),
+                    one(
+                        {
+                            key: 'arr.searchWaitSeconds',
+                            kind: 'number',
+                            min: 3,
+                            max: 60,
+                            unit: 'IDS_SECS',
+                            enabledWhen: [{ key: 'arr.enabled', values: ['true'] }],
+                        },
+                        { label: 'nj.settings.arr.searchWait' },
+                    ),
+                ],
+            },
         ],
     },
 ];
