@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 
 use futures_util::future::BoxFuture;
 use njmule_engine::api::category::Category;
-use njmule_engine::api::download_info::{DownloadInfo, DownloadPriority, DownloadStatus, SourceInfo};
+use njmule_engine::api::download_info::{DownloadInfo, DownloadPriority, DownloadStatus, PreviewTarget, SourceInfo};
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::api::emule_history::EmuleHistory;
 use njmule_engine::api::engine_event::EngineEvent;
@@ -70,6 +70,8 @@ pub struct Fake {
     pub renaming: bool,
     pub pausing: Option<[u8; 16]>,
     pub data: Option<PathBuf>,
+    pub preview_target: Option<PreviewTarget>,
+    pub seek_ready: Option<Arc<std::sync::atomic::AtomicBool>>,
     pub swapping: usize,
     pub known_server: Option<String>,
     // A client and the name of the one file it shares.
@@ -579,6 +581,21 @@ impl NjMuleEngine for FakeEngine {
 
     async fn download_data(&self, _hash: [u8; 16]) -> Option<PathBuf> {
         self.with(|fake| fake.data.clone())
+    }
+
+    async fn preview_target(&self, _hash: [u8; 16], _shared: bool) -> Option<PreviewTarget> {
+        self.with(|fake| fake.preview_target.clone())
+    }
+
+    async fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> Option<bool> {
+        self.with(|fake| {
+            fake.calls.push(format!("seek:{_start}-{_end}"));
+            if let Some(flag) = &fake.seek_ready {
+                Some(flag.load(std::sync::atomic::Ordering::SeqCst))
+            } else {
+                fake.preview_target.as_ref().map(|t| t.complete)
+            }
+        })
     }
 
     async fn peer_comments(&self, _download: [u8; 16]) -> Vec<PeerComment> {

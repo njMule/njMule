@@ -37,7 +37,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use crate::api::category::Category;
-use crate::api::download_info::{DownloadInfo, DownloadPriority, SourceInfo};
+use crate::api::download_info::{DownloadInfo, DownloadPriority, PreviewTarget, SourceInfo};
 use crate::api::ed2k_link::FileLink;
 use crate::api::emule_history::EmuleHistory;
 use crate::api::engine_event::EngineEvent;
@@ -1152,6 +1152,16 @@ impl Engine {
         self.ask(|reply| Command::DownloadData(hash, reply)).await.flatten()
     }
 
+    /// Preview metadata for an active/completed download or a shared file.
+    pub async fn preview_target(&self, hash: [u8; 16], shared: bool) -> Option<PreviewTarget> {
+        self.ask(|reply| Command::PreviewTarget(hash, shared, reply)).await.flatten()
+    }
+
+    /// Checks whether `[start, end]` of a download is on disk and, when `download.seeking` is on, boosts it.
+    pub async fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> Option<bool> {
+        self.ask(|reply| Command::SeekDownload(hash, start, end, reply)).await.flatten()
+    }
+
     /// The comments the sources of a download gave on it.
     pub async fn peer_comments(&self, download: [u8; 16]) -> Vec<PeerComment> {
         self.ask(|reply| Command::PeerComments(download, reply)).await.unwrap_or_default()
@@ -1670,6 +1680,14 @@ impl NjMuleEngine for Engine {
 
     fn download_data(&self, hash: [u8; 16]) -> impl Future<Output = Option<PathBuf>> + Send {
         Engine::download_data(self, hash)
+    }
+
+    fn preview_target(&self, hash: [u8; 16], shared: bool) -> impl Future<Output = Option<PreviewTarget>> + Send {
+        Engine::preview_target(self, hash, shared)
+    }
+
+    fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> impl Future<Output = Option<bool>> + Send {
+        Engine::seek_download(self, hash, start, end)
     }
 
     fn peer_comments(&self, download: [u8; 16]) -> impl Future<Output = Vec<PeerComment>> + Send {

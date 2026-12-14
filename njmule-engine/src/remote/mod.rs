@@ -23,6 +23,7 @@ pub mod remote_api;
 pub mod search_collector;
 pub mod sessions;
 pub mod settings_file;
+pub mod stream_tokens;
 pub mod trusted_proxies;
 pub mod update_help;
 pub mod web_app;

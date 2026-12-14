@@ -32,9 +32,12 @@ use url::Url;
 use crate::api::nj_mule_engine::NjMuleEngine;
 use crate::remote::arr_bridge::ArrBridge;
 use crate::remote::control_endpoint;
-use crate::remote::remote_api::{self, ApiError, Caller, Client, Exit, Guard, TokenHolders};
+use crate::remote::remote_api::{
+    self, ApiError, Caller, Client, Exit, Guard, StreamScope, StreamTokenOnly, TokenHolders,
+};
 use crate::remote::sessions::{self, Session, Sessions};
 use crate::remote::settings_file::SettingsFile;
+use crate::remote::stream_tokens::{self, StreamTokenStore};
 use crate::remote::trusted_proxies::TrustedProxies;
 use crate::remote::web_app::{AppFile, WebApp};
 use crate::remote::web_ui_settings::WebUiSettings;
@@ -95,6 +98,7 @@ struct Interface {
     token_api: Option<Router>,
     // Optional Sonarr/Radarr bridge (/api/v2/* and /torznab/api), active when arr.enabled is true.
     arr: Router,
+    stream_tokens: StreamTokenStore,
 }
 
 // The two ends of a connection: the address it reached, and where it came from.
@@ -143,8 +147,10 @@ impl WebUi {
         let arr_counted = Arc::clone(&sessions);
         let arr_guard: Guard = Arc::new(move |client| arr_counted.may_try(&sessions::client_key(client)));
         let arr = ArrBridge::new(engine.clone(), config.clone(), arr_guard).router();
+        let stream_tokens = StreamTokenStore::new();
         let web = Arc::new(SettingsFile::new(config.clone(), |_| {}));
-        let calls = remote_api::router(engine, exit, stop.subscribe(), Some(web), None);
+        let calls =
+            remote_api::router_with_tokens(engine, exit, stop.subscribe(), Some(web), None, stream_tokens.clone());
         let api = Router::new().nest(remote_api::PREFIX, calls.clone()).fallback(no_such_call);
         // A wrong API token counts as a failed login of its address.
         let token_api = settings.api.then(|| {
@@ -172,6 +178,7 @@ impl WebUi {
             api,
             token_api,
             arr,
+            stream_tokens,
         };
         let service = Router::new().fallback(serve).with_state(Arc::new(interface));
         let serving = tokio::spawn(async move {
@@ -376,6 +383,10 @@ async fn call_api(
     body: &mut Option<Body>,
 ) -> Response {
     let Some(session) = session else {
+        if *method == Method::GET && stream_tokens::is_preview_stream_request(parts.uri.path(), parts.uri.query()) {
+            parts.extensions.insert(StreamTokenOnly);
+            return call(&ui.api, Request::from_parts(parts, body.take().unwrap_or_default())).await;
+        }
         return if parts.headers.contains_key(header::AUTHORIZATION) {
             send_error(StatusCode::NOT_FOUND, "The remote-control API is off.")
         } else {
@@ -386,6 +397,7 @@ async fn call_api(
         return send_error(StatusCode::FORBIDDEN, "Expired session token: reload the page.");
     }
     parts.extensions.insert(if session.guest { Caller::Guest } else { Caller::Admin });
+    parts.extensions.insert(StreamScope(session.id.clone()));
     call(&ui.api, Request::from_parts(parts, body.take().unwrap_or_default())).await
 }
 
@@ -467,6 +479,7 @@ async fn post(
         return send(StatusCode::NOT_FOUND, TEXT_TYPE, "Not found.");
     }
     ui.sessions.close(&session.id);
+    ui.stream_tokens.revoke_scope(&session.id);
     let mut expired = session_cookie(&ui.cookie, String::new(), over_https);
     expired.set_max_age(cookie::time::Duration::ZERO);
     expired.set_expires(OffsetDateTime::UNIX_EPOCH);

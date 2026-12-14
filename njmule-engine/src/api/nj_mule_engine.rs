@@ -13,7 +13,7 @@ use futures_util::future::BoxFuture;
 use tokio::sync::broadcast;
 
 use crate::api::category::Category;
-use crate::api::download_info::{DownloadInfo, DownloadPriority, SourceInfo};
+use crate::api::download_info::{DownloadInfo, DownloadPriority, PreviewTarget, SourceInfo};
 use crate::api::ed2k_link::FileLink;
 use crate::api::emule_history::EmuleHistory;
 use crate::api::engine_event::EngineEvent;
@@ -301,6 +301,14 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
 
     /// The data file of a download, once the start of the file has come.
     fn download_data(&self, hash: [u8; 16]) -> impl Future<Output = Option<PathBuf>> + Send;
+
+    fn preview_target(&self, _hash: [u8; 16], _shared: bool) -> impl Future<Output = Option<PreviewTarget>> + Send {
+        std::future::ready(None)
+    }
+
+    fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> impl Future<Output = Option<bool>> + Send {
+        std::future::ready(None)
+    }
 
     /// The comments the sources of a download gave on it.
     fn peer_comments(&self, download: [u8; 16]) -> impl Future<Output = Vec<PeerComment>> + Send;

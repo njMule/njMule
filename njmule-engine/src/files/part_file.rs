@@ -9,7 +9,7 @@ use std::fs;
 use std::io;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use rand::{Rng, RngExt};
 use rangemap::RangeSet;
@@ -37,6 +37,9 @@ pub const MET_SUFFIX: &str = ".part.met";
 
 /// The bytes still missing at most for the endgame: one part, so that the blocks asked twice stay few.
 pub const ENDGAME_MISSING: u64 = ed2k::PARTSIZE;
+
+/// How long an active HTTP preview seek boosts the priority of its requested byte range.
+pub const SEEK_PRIORITY_TTL: Duration = Duration::from_secs(60);
 
 /// The sources of a download kept for the next run at most.
 pub const MAX_KNOWN_SOURCES: usize = 100;
@@ -77,6 +80,13 @@ impl Block {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SeekTarget {
+    start: u64,
+    end: u64,
+    expires: Instant,
+}
+
 #[derive(Debug, Clone)]
 pub struct PartFile {
     number: u32,
@@ -106,6 +116,7 @@ pub struct PartFile {
     auto_swap: bool,
     known_sources: Vec<KnownSource>,
     idle_seconds: u64,
+    seek_target: Option<SeekTarget>,
 }
 
 impl PartFile {
@@ -164,6 +175,7 @@ impl PartFile {
             auto_swap: false,
             known_sources: Vec::new(),
             idle_seconds: 0,
+            seek_target: None,
         })
     }
 
@@ -343,6 +355,32 @@ impl PartFile {
         self.preview_first = value;
     }
 
+    /// Temporarily prioritizes blocks overlapping the inclusive byte range `[start, end]` until `now + SEEK_PRIORITY_TTL`.
+    pub fn set_seek_range(&mut self, start: u64, end: u64, now: Instant) {
+        if self.size == 0 || start >= self.size {
+            return;
+        }
+        let clamped_end = end.min(self.size.saturating_sub(1));
+        if clamped_end < start {
+            return;
+        }
+        let expires = now.checked_add(SEEK_PRIORITY_TTL).unwrap_or(now);
+        self.seek_target = Some(SeekTarget { start, end: clamped_end, expires });
+    }
+
+    /// The currently active seek byte range `[start, end]` at `now`, if not expired.
+    pub fn active_seek(&self, now: Instant) -> Option<(u64, u64)> {
+        self.seek_target.filter(|target| now < target.expires).map(|target| (target.start, target.end))
+    }
+
+    /// Whether every byte in the inclusive range `[start, end]` has already been written to disk.
+    pub fn is_range_available(&self, start: u64, end: u64) -> bool {
+        if self.size == 0 || start > end || end >= self.size {
+            return false;
+        }
+        self.missing_between(start, end.saturating_add(1)).is_empty()
+    }
+
     /// Whether the download takes the sources of other downloads that have nothing for them.
     pub fn auto_swap(&self) -> bool {
         self.auto_swap
@@ -461,11 +499,41 @@ impl PartFile {
     /// [`release`](Self::release).
     pub fn next_blocks(&mut self, source_parts: &[bool], max: usize, random: &mut impl Rng) -> Vec<Block> {
         let mut blocks = Vec::with_capacity(max);
-        let Some(part) = self.pick_part(source_parts, random) else {
+        let seek = self.active_seek(Instant::now());
+        let Some(part) = self.pick_part(source_parts, seek, random) else {
             return blocks;
         };
         let range = part_range(self.size, part);
         let wanted = subtract(self.missing_between(range.start, range.end), &self.requested);
+        if let Some((seek_start, seek_end)) = seek {
+            let seek_excl = seek_end.saturating_add(1).min(range.end);
+            if seek_start < range.end && seek_excl > range.start {
+                let focus_start = seek_start.max(range.start);
+                let focus_end = seek_excl.min(range.end);
+                let focused: Vec<Range<u64>> = wanted
+                    .iter()
+                    .filter_map(|gap| {
+                        let s = gap.start.max(focus_start);
+                        let e = gap.end.min(focus_end);
+                        (s < e).then_some(s..e)
+                    })
+                    .collect();
+                cut_blocks(ed2k::part_start(part), &focused, max, &mut blocks);
+                for block in &blocks {
+                    insert(&mut self.requested, block.start..block.end);
+                }
+                if blocks.len() >= max {
+                    return blocks;
+                }
+                let rest = subtract(wanted, &self.requested);
+                let before = blocks.len();
+                cut_blocks(ed2k::part_start(part), &rest, max, &mut blocks);
+                for block in blocks.get(before..).unwrap_or_default() {
+                    insert(&mut self.requested, block.start..block.end);
+                }
+                return blocks;
+            }
+        }
         cut_blocks(ed2k::part_start(part), &wanted, max, &mut blocks);
         for block in &blocks {
             insert(&mut self.requested, block.start..block.end);
@@ -578,11 +646,12 @@ impl PartFile {
         parts
     }
 
-    // The parts for a preview first; then the rarest; among equally rare parts, one begun already, so that parts
-    // complete, are checked and can be shared sooner; then any of the equal ones, by chance.
-    fn pick_part(&self, source_parts: &[bool], random: &mut impl Rng) -> Option<usize> {
+    // Active seek range parts first (in sequential order); then preview ends; then the rarest; among equally rare
+    // parts, one begun already, so that parts complete, are checked and can be shared sooner; then any of the equal
+    // ones, by chance.
+    fn pick_part(&self, source_parts: &[bool], seek: Option<(u64, u64)>, random: &mut impl Rng) -> Option<usize> {
         let preview = self.preview_parts();
-        let mut best: Option<(usize, bool, bool)> = None;
+        let mut best: Option<(usize, bool, u8)> = None;
         let mut equal = 0u32;
         for part in (0..self.part_count()).filter(|&part| has(source_parts, part)) {
             if has(&self.held, part) {
@@ -595,28 +664,39 @@ impl PartFile {
                 continue;
             }
             let begun = self.missing.gaps(&range).next().is_some();
-            let for_preview = has(&preview, part);
+            let for_seek = seek.is_some_and(|(s, e)| s < range.end && e >= range.start);
+            let tier: u8 = if for_seek {
+                2
+            } else if has(&preview, part) {
+                1
+            } else {
+                0
+            };
             let rarity = self.availability.get(part).copied().unwrap_or(0);
             match best {
-                Some((_, _, best_preview)) if best_preview && !for_preview => {}
-                Some((best_part, best_begun, best_preview)) => {
+                Some((_, _, best_tier)) if best_tier > tier => {}
+                Some((best_part, best_begun, best_tier)) => {
                     let best_rarity = self.availability.get(best_part).copied().unwrap_or(0);
-                    if (for_preview && !best_preview)
-                        || rarity < best_rarity
-                        || (rarity == best_rarity && begun && !best_begun)
-                    {
-                        best = Some((part, begun, for_preview));
+                    let better = if tier > best_tier {
+                        true
+                    } else if tier == 2 {
+                        part < best_part
+                    } else {
+                        rarity < best_rarity || (rarity == best_rarity && begun && !best_begun)
+                    };
+                    if better {
+                        best = Some((part, begun, tier));
                         equal = 1;
-                    } else if rarity == best_rarity && begun == best_begun && for_preview == best_preview {
+                    } else if tier != 2 && rarity == best_rarity && begun == best_begun {
                         // Each of the equal parts seen so far is kept with the same chance.
                         equal = equal.saturating_add(1);
                         if random.random_range(0..equal) == 0 {
-                            best = Some((part, begun, for_preview));
+                            best = Some((part, begun, tier));
                         }
                     }
                 }
                 None => {
-                    best = Some((part, begun, for_preview));
+                    best = Some((part, begun, tier));
                     equal = 1;
                 }
             }

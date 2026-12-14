@@ -23,7 +23,7 @@ import {
 import { computed, h, nextTick, onMounted, ref, shallowRef, watch } from 'vue';
 import { ApiError, answer, api, type Schemas } from '../api/client';
 import { ask } from '../ask';
-import { filesHere, revealFile } from '../files';
+import { copyStreamLink, filesHere, isMediaFile, revealFile } from '../files';
 import { count, size } from '../format';
 import { t } from '../i18n';
 import { htmlLinks } from '../links';
@@ -626,6 +626,13 @@ onMounted(() => void readDirectories());
                         @select="openFolder"
                     >
                         <Icon name="FOLDER_OPEN" />{{ t('IDS_OPENFOLDER') }}
+                    </ContextMenuItem>
+                    <ContextMenuItem
+                        class="menu-item"
+                        :disabled="chosen.length !== 1 || !isMediaFile(chosen[0]!.name)"
+                        @select="copyStreamLink('shared', chosen[0]!.hash)"
+                    >
+                        <Icon name="LINK" />{{ t('nj.preview.copyStreamLink') }}
                     </ContextMenuItem>
                     <ContextMenuItem class="menu-item" :disabled="chosen.length !== 1" @select="rename">
                         <Icon name="EDIT" />{{ t('IDS_RENAME') }}

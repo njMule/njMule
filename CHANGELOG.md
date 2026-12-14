@@ -12,6 +12,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- HTTP byte-range media preview streaming with optional download seeking:
+  - New authenticated endpoints `GET /api/v1/downloads/{hash}/preview-link` and
+    `GET /api/v1/shared/{hash}/preview-link` mint scoped, rotating 6-hour stream tokens (max 16 per
+    scope, verified in constant time, revoked on logout) for external players such as VLC or mpv.
+  - `GET /api/v1/downloads/{hash}/preview` and `GET /api/v1/shared/{hash}/preview` serve full or
+    partial (`200`/`206`/`416`) byte ranges with `Accept-Ranges: bytes`, `Content-Range`, and
+    container-sniffed MIME types.
+  - Opt-in **Prioritize missing bytes when seeking HTTP preview** (`download.seeking`, off by
+    default under **Options → Files → Preview**) temporarily elevates block priority in `PartFile`
+    for sought byte ranges and waits up to 60 seconds before returning `503 Service Unavailable`.
+  - Transfers and Shared Files context menus expose **Copy stream link** (disabled for non-media
+    files or guests).
 - Gluetun VPN sidecar port forwarding sync (**Options → Connection → Gluetun VPN port sync**, keys
   `gluetun.enabled`, `gluetun.url`, `gluetun.apiKey` — stored and handled as a secret — plus Docker
   environment/secret overrides `NJMULE_GLUETUN_URL`, `NJMULE_GLUETUN_API_KEY`,

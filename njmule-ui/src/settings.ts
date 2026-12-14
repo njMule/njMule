@@ -588,6 +588,9 @@ export const PAGES: Page[] = [
                 title: 'IDS_DL_PREVIEW',
                 rows: [
                     toggle('download.previewFirst', 'IDS_DOWNLOADMOVIECHUNKS'),
+                    toggle('download.seeking', 'nj.settings.downloadSeeking', {
+                        hint: 'nj.settings.downloadSeekingHint',
+                    }),
                     {
                         label: 'IDS_PW_VIDEOPLAYER',
                         wide: true,

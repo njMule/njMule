@@ -309,6 +309,7 @@ mod source_exchange_test;
 mod spam_filter_test;
 mod start_next_download_test;
 mod stored_searches_test;
+mod stream_preview_test;
 mod stream_transport_test;
 mod suite_modules_test;
 mod swap_test;

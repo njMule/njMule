@@ -22,8 +22,9 @@ use tokio::task::JoinHandle;
 
 use crate::api::nj_mule_engine::NjMuleEngine;
 use crate::remote::desktop_integration::DesktopIntegration;
-use crate::remote::remote_api::{self, ApiError, Caller, Exit};
+use crate::remote::remote_api::{self, ApiError, Caller, Exit, StreamTokenOnly};
 use crate::remote::settings_file::SettingsFile;
+use crate::remote::stream_tokens;
 use crate::remote::web_ui_settings::WebUiSettings;
 
 /// The origins of the desktop shell's own pages (Tauri: Windows, then macOS and Linux); no web page has them.
@@ -126,13 +127,19 @@ async fn guard(State(token): State<String>, request: Request, next: Next) -> Res
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("Bearer"))
         .map(|(_, credentials)| credentials.trim());
     let allowed = presented.is_some_and(|presented| bool::from(presented.as_bytes().ct_eq(token.as_bytes())));
+    let mut request = request;
     if !allowed {
+        if matches!(request.method(), &Method::GET | &Method::HEAD)
+            && stream_tokens::is_preview_stream_request(request.uri().path(), request.uri().query())
+        {
+            request.extensions_mut().insert(StreamTokenOnly);
+            return next.run(request).await;
+        }
         let mut refused = ApiError::new(StatusCode::UNAUTHORIZED, "A token is required").into_response();
         refused.headers_mut().insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         return refused;
     }
     // Only the window holds the token of this run.
-    let mut request = request;
     request.extensions_mut().insert(Caller::Local);
     let mut response = next.run(request).await;
     if let Some(origin) = origin {
