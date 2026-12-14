@@ -16,6 +16,19 @@ pub struct HashingStatus {
     pub remaining: usize,
 }
 
+/// Port forwarding synchronisation state with a Gluetun VPN sidecar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GluetunStatus {
+    /// Forwarded port reported by Gluetun, once available.
+    pub port: Option<u16>,
+    /// VPN status string reported by Gluetun (for example `running`), when available.
+    pub vpn_status: Option<String>,
+    /// Public VPN IP reported by Gluetun, when available.
+    pub public_ip: Option<String>,
+    /// Last polling error, if any.
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineStatus {
     /// The server we are logged in to.
@@ -58,4 +71,6 @@ pub struct EngineStatus {
     pub kad_port_taken: Option<u16>,
     /// Shared files being hashed right now; `None` while the hasher is idle.
     pub hashing: Option<HashingStatus>,
+    /// Gluetun VPN port forwarding status; `None` while Gluetun port sync is off.
+    pub gluetun: Option<GluetunStatus>,
 }

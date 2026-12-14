@@ -11,10 +11,14 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use super::{Network, Tick};
+use crate::api::engine_event::EngineEvent;
+use crate::api::engine_status::GluetunStatus;
 use crate::api::log_line::Level as LogLevel;
 use crate::api::port_test::Forwarding;
 use crate::engine::port_check;
 use crate::engine::switches::Upnp as UpnpSwitch;
+use crate::persist::preferences_codec;
+use crate::upnp::gluetun_port_sync::{self, GluetunConfig, GluetunPortSync, GluetunUpdate};
 use crate::upnp::port_forwarding::{Outcome, PortForwarding, Report, Routers};
 
 // How long the end waits for the router to remove our mappings.
@@ -49,10 +53,26 @@ impl Upnp {
     }
 }
 
+/// Port forwarding synchronisation with a Gluetun VPN sidecar, when enabled.
+#[derive(Default)]
+pub(super) struct Gluetun {
+    active: Option<GluetunConfig>,
+    run: u64,
+    sync: Option<GluetunPortSync>,
+    pub(super) status: Option<GluetunStatus>,
+}
+
+impl Gluetun {
+    pub(super) fn is_active(&self) -> bool {
+        self.active.is_some()
+    }
+}
+
 impl Network {
     /// Asks the router for our ports again, as the preferences and the ports are now; the mappings follow the ports.
     pub(super) fn restart_forwarding(&mut self) {
-        let wanted = self.preferences().upnp && self.accepting.is_some() && self.upnp.available();
+        let wanted =
+            self.preferences().upnp && !self.gluetun.is_active() && self.accepting.is_some() && self.upnp.available();
         if !wanted && !self.upnp.wanted {
             return;
         }
@@ -131,6 +151,93 @@ impl Network {
         };
         if tokio::time::timeout(UNMAP_WAIT, removed).await.is_err() {
             tracing::info!("UPnP: the router did not remove our mappings in time; they end with their lease");
+        }
+    }
+
+    /// Starts, restarts or stops the Gluetun port sync loop to match the effective configuration.
+    pub(super) fn restart_gluetun(&mut self) {
+        let config = gluetun_port_sync::effective_config(&self.preferences());
+        if !config.enabled {
+            let was_active = self.gluetun.active.take().is_some();
+            self.gluetun.sync = None;
+            self.gluetun.status = None;
+            if was_active {
+                self.restart_forwarding();
+            }
+            return;
+        }
+        if self.gluetun.active.as_ref() == Some(&config) {
+            return;
+        }
+        let was_active = self.gluetun.active.is_some();
+        self.gluetun.run = self.gluetun.run.wrapping_add(1);
+        let run = self.gluetun.run;
+        self.gluetun.status = Some(GluetunStatus { port: None, vpn_status: None, public_ip: None, error: None });
+        let ticks = self.ticks.clone();
+        let report: gluetun_port_sync::Report = Arc::new(move |update| {
+            let _ = ticks.send(Tick::Gluetun(run, update));
+        });
+        let sync = GluetunPortSync::start(
+            config.url.clone(),
+            config.api_key.clone(),
+            gluetun_port_sync::POLL_INTERVAL,
+            report,
+        );
+        self.gluetun.active = Some(config);
+        self.gluetun.sync = Some(sync);
+        if !was_active {
+            self.restart_forwarding();
+        }
+    }
+
+    /// Handles a state change reported by the Gluetun port sync task.
+    pub(super) fn gluetun_updated(&mut self, run: u64, update: GluetunUpdate) {
+        if run != self.gluetun.run || !self.gluetun.is_active() {
+            return;
+        }
+        let prev_error = self.gluetun.status.as_ref().and_then(|s| s.error.clone());
+        let prev_port = self.gluetun.status.as_ref().and_then(|s| s.port);
+        self.gluetun.status = Some(GluetunStatus {
+            port: update.port,
+            vpn_status: update.vpn_status.clone(),
+            public_ip: update.public_ip.clone(),
+            error: update.error.clone(),
+        });
+        if let Some(error) = &update.error {
+            if prev_error.as_deref() != Some(error.as_str()) {
+                self.user_log(LogLevel::Warning, format!("Gluetun: {error}"));
+            }
+            return;
+        }
+        if let Some(port) = update.port {
+            if prev_port != Some(port) {
+                let ip_note = update.public_ip.as_deref().map(|ip| format!(" (VPN IP {ip})")).unwrap_or_default();
+                self.user_log(
+                    LogLevel::Success,
+                    format!("Gluetun: synced forwarded port {port} for TCP and UDP{ip_note}"),
+                );
+            }
+            if self.applied.tcp_port != port || self.applied.udp_port != port {
+                let mut changed = self.preferences();
+                changed.tcp_port = port;
+                changed.udp_port = port;
+                let file = self.shared.dirs.config.join(preferences_codec::FILE_NAME);
+                if let Err(e) = preferences_codec::save(&file, &changed) {
+                    tracing::warn!("Cannot save {}: {e}", file.display());
+                }
+                self.shared.preferences.send_replace(changed);
+                self.publish(EngineEvent::PreferencesChanged);
+            }
+            let actions = self.reachability.on_mapped_port_changed(port);
+            self.apply_reachability_actions(actions);
+        }
+    }
+
+    /// Stops the Gluetun port sync background loop on shutdown.
+    pub(super) async fn stop_gluetun(&mut self) {
+        self.gluetun.active = None;
+        if let Some(sync) = self.gluetun.sync.take() {
+            sync.stop().await;
         }
     }
 }

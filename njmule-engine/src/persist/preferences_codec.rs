@@ -214,6 +214,9 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
         bool_key("proxy.dohEnabled", |p| p.proxy.doh_enabled, |p, v| p.proxy.doh_enabled = v),
         // A proxy type needs its host: read after it.
         name_key("proxy.type", |p| p.proxy.kind.name(), |p, v: ProxyType| p.proxy.kind = v),
+        text_key("gluetun.url", |p| p.gluetun_url.clone(), |p, v| p.gluetun_url = v),
+        text_key("gluetun.apiKey", |p| p.gluetun_api_key.clone(), |p, v| p.gluetun_api_key = v),
+        bool_key("gluetun.enabled", |p| p.gluetun_enabled, |p, v| p.gluetun_enabled = v),
     ]);
     keys
 });
