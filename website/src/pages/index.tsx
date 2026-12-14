@@ -709,18 +709,23 @@ const SYSTEMS: {
     {
         key: 'synology',
         name: 'Synology',
-        formats: 'DSM 7 · x86_64',
+        formats: 'DSM 7 · x86_64 · aarch64',
         icon: 'NAS',
         page: '/docs/getting-started/install-synology',
         link: 'Installing on Synology',
         offer: (version) => ({
             title: 'A package for Package Center',
-            download: { label: 'Download the package', file: releaseFile(version, 'synology', 'spk') },
-            others: [],
-            facts: ['DSM 7.0 or later', 'x86_64 models', 'Downloads in the shared folder njmule'],
+            download: { label: 'Download the package (x86_64)', file: releaseFile(version, 'synology', 'spk-x64') },
+            others: [
+                {
+                    what: 'Package for 64-bit ARM models (armv8 / aarch64)',
+                    file: releaseFile(version, 'synology', 'spk-arm64'),
+                },
+            ],
+            facts: ['DSM 7.0 or later', 'x86_64 and 64-bit ARM (armv8)', 'Downloads in the shared folder njmule'],
             shell: 'bash',
             steps: [
-                { text: 'In Package Center, choose Manual Install and pick the .spk file.' },
+                { text: 'In Package Center, choose Manual Install and pick the .spk file for your NAS processor.' },
                 {
                     text: 'Confirm the warning about a package Synology did not sign, then choose the web interface password.',
                 },

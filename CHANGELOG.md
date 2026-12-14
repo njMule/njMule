@@ -12,6 +12,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Synology DSM 7 package for 64-bit ARM (`armv8` / `aarch64`) NAS models
+  (`njmule-<version>-synology-aarch64.spk`), built around the static musl arm64 executable.
 - Multi-buddy Kad serving, parallel buddy dialling, and persistent buddy offers (`kadbuddies.dat`):
   - Open Kad nodes can serve multiple firewalled peers simultaneously (configurable via
     `kad.maxServedBuddies` under **Options → Connection → Limits**, `0` = automatic 4–128 slots by

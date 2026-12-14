@@ -3,7 +3,7 @@
 #
 # Native executables and installers for Windows x64 (MSI, zip; checked on arm64 too), Linux x64
 # and arm64 (deb, rpm, flatpak, tar.xz, and static headless tar.xz), macOS arm64 (dmg), Synology
-# DSM x86_64 (spk) and a Docker image (linux/amd64, linux/arm64). Each desktop package carries the
+# DSM x86_64 and aarch64 (spk) and a Docker image (linux/amd64, linux/arm64). Each desktop package carries the
 # native engine njmule (njmule.exe), also the command line, and the desktop window njmule-gui
 # (njmule-gui.exe), a Tauri shell that starts the engine beside it and shows its interface; on
 # Windows also njmule-service.exe, which runs the engine as a service.
@@ -430,7 +430,7 @@ jobs:
                   path: dist/
 
     # Fully static headless executables linked with musl for x64 and arm64 (runs on any Linux
-    # regardless of glibc/musl, and backs both Docker platforms); on x64 also wrapped as the
+    # regardless of glibc/musl, and backs both Docker platforms), each also wrapped as a
     # Synology DSM 7 package by packaging/synology/build-spk.sh.
     linux-static:
         name: linux-static-${{ matrix.arch }}
@@ -444,24 +444,25 @@ jobs:
                     - arch: x64
                       runner: ubuntu-24.04
                       target: x86_64-unknown-linux-musl
-                      synology: true
-                      fetch-depth: 0
+                      spk-arch: x86_64
+                      spk-name: x86_64
                     - arch: arm64
                       runner: ubuntu-24.04-arm
                       target: aarch64-unknown-linux-musl
-                      synology: false
-                      fetch-depth: 1
+                      spk-arch: armv8
+                      spk-name: aarch64
         runs-on: ${{ matrix.runner }}
         env:
             VERSION: ${{ needs.prepare.outputs.version }}
             ARCH: ${{ matrix.arch }}
             TARGET: ${{ matrix.target }}
-            SYNOLOGY: ${{ matrix.synology }}
+            SPK_ARCH: ${{ matrix.spk-arch }}
+            SPK_NAME: ${{ matrix.spk-name }}
         steps:
-            # Every commit on x64: DSM wants the build number of a package to grow, and takes their count.
+            # Every commit: DSM wants the build number of a package to grow, and takes their count.
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
               with:
-                  fetch-depth: ${{ matrix.fetch-depth }}
+                  fetch-depth: 0
             - name: Install musl tools and the pinned Rust
               working-directory: njmule-engine
               run: |
@@ -500,13 +501,10 @@ jobs:
             - name: Pack
               run: |
                   exe="njmule-engine/target/${TARGET}/release/njmule"
-                  mkdir -p dist
-                  if [[ "${SYNOLOGY}" == "true" ]]; then
-                      mkdir -p build/synology
-                      SPK_BUILD="$(git rev-list --count HEAD)" packaging/synology/build-spk.sh \
-                          "$exe" x86_64 build/synology
-                      mv build/synology/*.spk "dist/njmule-${VERSION}-synology-x86_64.spk"
-                  fi
+                  mkdir -p dist build/synology
+                  SPK_BUILD="$(git rev-list --count HEAD)" packaging/synology/build-spk.sh \
+                      "$exe" "${SPK_ARCH}" build/synology
+                  mv build/synology/*.spk "dist/njmule-${VERSION}-synology-${SPK_NAME}.spk"
                   # The same executable alone, for any Linux of this architecture whatever its libc (old glibc, musl).
                   name="njmule-${VERSION}-linux-${ARCH}-static"
                   mkdir -p "archive/${name}"

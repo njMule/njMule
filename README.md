@@ -67,7 +67,7 @@ minisign signature and software bill of materials; the Docker image is on the
 | 🍎 macOS 13+ (Apple silicon) | `.dmg` disk image, [Homebrew](https://github.com/njMule/homebrew-tap) | [Install on macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
 | 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, static headless `.tar.xz` | [Install on Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Install with Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
-| 🗄️ Synology DSM 7 (x86_64) | `.spk` package | [Install on Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
+| 🗄️ Synology DSM 7 (x86_64, aarch64) | `.spk` package | [Install on Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 
 Then follow the [first start](https://njmule.github.io/njMule/docs/getting-started/first-run), and
 [check your download](https://njmule.github.io/njMule/docs/getting-started/verify-downloads) if you

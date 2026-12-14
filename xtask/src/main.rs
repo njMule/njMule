@@ -318,6 +318,7 @@ fn classify_asset(name: &str) -> Option<(&'static str, &'static str)> {
         ("njmule-", "-linux-arm64.tar.xz", "linux-arm64", "tar"),
         ("njmule-", "-macos-arm64.dmg", "macos-arm64", "dmg"),
         ("njmule-", "-synology-x86_64.spk", "linux-x64", "spk"),
+        ("njmule-", "-synology-aarch64.spk", "linux-arm64", "spk"),
     ];
     for &(prefix, suffix, platform, kind) in PATTERNS {
         if let Some(middle) = name.strip_prefix(prefix).and_then(|s| s.strip_suffix(suffix))
@@ -664,6 +665,7 @@ mod tests {
         assert_eq!(classify_asset("njmule-0.5.0-linux-arm64.tar.xz"), Some(("linux-arm64", "tar")));
         assert_eq!(classify_asset("njmule-0.5.0-macos-arm64.dmg"), Some(("macos-arm64", "dmg")));
         assert_eq!(classify_asset("njmule-0.5.0-synology-x86_64.spk"), Some(("linux-x64", "spk")));
+        assert_eq!(classify_asset("njmule-0.5.0-synology-aarch64.spk"), Some(("linux-arm64", "spk")));
         assert_eq!(classify_asset("SHA256SUMS"), None);
     }
 
