@@ -20,7 +20,7 @@ reference for the exact steps; this page explains each format and how to make it
 | `.tar.xz` archive | Linux x64 and arm64 | the release workflow | `njmule`, `njmule-gui` |
 | `linux-*-static.tar.xz` | any x64 or arm64 Linux | the release workflow | the static headless executable |
 | `.dmg` disk image | macOS 13 or later, Apple silicon | `packaging/macos/` | `njmule`, `njmule-gui` in the app bundle |
-| `.spk` package | Synology DSM 7, x86_64 | `packaging/synology/build-spk.sh` | the static headless executable |
+| `.spk` package | Synology DSM 7, x86_64 and aarch64 (`armv8`) | `packaging/synology/build-spk.sh` | the static headless executable |
 | Docker image `ghcr.io/njmule/njmule` | `linux/amd64`, `linux/arm64` | `packaging/docker/Dockerfile` | the headless executable |
 
 ### How each copy was installed
@@ -207,7 +207,8 @@ packaging/synology/build-spk.sh njmule-engine/target/x86_64-unknown-linux-musl/r
 Its arguments are the executable, the architecture (`x86_64` or `armv8`) and an optional output
 folder (`build/synology` by default). DSM versions are numbers only and must grow with each package:
 the script takes the version in `VERSION` without its pre-release part and adds a build number,
-`SPK_BUILD`, by default the number of commits. The release workflow builds the x86_64 package only.
+`SPK_BUILD`, by default the number of commits. The release workflow builds both the `x86_64` and
+`aarch64` (`armv8`) packages.
 
 The package runs njMule as its own unprivileged user, keeps its settings, incomplete files and logs
 in its `var` folder, creates the shared folder `njmule` for completed downloads, asks the web
@@ -244,7 +245,7 @@ Compose file users start from ([Install with Docker](/docs/getting-started/insta
 | `windows-x64` | Windows | the engine, the desktop window and the service host; the desktop smoke test; the service installed, answering and removed; the MSI and the zip; the MSI installed for every user with the service |
 | `linux` | Ubuntu x64 and arm64 (builds in `debian:bookworm-slim`) | the engine and the desktop window (verified `<= GLIBC_2.36`); the desktop smoke test under Xvfb on Ubuntu 24.04; the deb, the rpm and the `.tar.xz` archive |
 | `flatpak` | Ubuntu x64 and arm64 | offline build inside `org.gnome.Sdk//51`, `flatpak-builder-lint`, `.flatpak` bundle export and install/run smoke test |
-| `linux-static` | Ubuntu x64 and arm64 | the static musl executables (checked with `ldd`), the static archives (`x64`, `arm64`) and on x64 the Synology `.spk` |
+| `linux-static` | Ubuntu x64 and arm64 | the static musl executables (checked with `ldd`), the static archives (`x64`, `arm64`) and the Synology `.spk` packages (`x86_64`, `aarch64`) |
 | `docker` | Ubuntu | the image for both platforms, tried, then pushed for a tag |
 | `windows-arm64` | Windows on Arm | the x64 MSI installed, run (desktop smoke test), and uninstalled, ed2k links given back |
 | `macos-arm64` | macOS | the engine and the desktop window, the signed bundle, the desktop smoke test on it, and the disk image |

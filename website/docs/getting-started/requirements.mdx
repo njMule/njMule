@@ -16,7 +16,7 @@ plan for. If your system is listed, go on with the installation page for it.
 | Linux | x64, arm64 | FlatPark (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz` archive | desktop app, command line (plus systemd user service in `.deb`/`.rpm`) |
 | Linux | x64, arm64 | static `.tar.xz` archive | headless engine and web interface only |
 | Docker | `linux/amd64`, `linux/arm64` | image `ghcr.io/njmule/njmule` | headless engine and web interface |
-| Synology DSM 7.0 or later | x86_64 | `.spk` package | headless engine and web interface |
+| Synology DSM 7.0 or later | x86_64, aarch64 (`armv8`) | `.spk` package | headless engine and web interface |
 
 A few things are not covered by these packages:
 
@@ -25,9 +25,7 @@ A few things are not covered by these packages:
 - **Windows on Arm** runs the x64 package under emulation: there is no native Windows Arm package
   yet. The release workflow installs, runs and uninstalls the x64 package on an Arm machine to check
   that it works.
-- **Synology NAS with an ARM processor**: the package is built for x86_64 models only (those with a
-  Celeron or Atom processor included).
-- **32-bit systems** are not supported.
+- **32-bit systems** (including 32-bit ARM Synology NAS models) are not supported.
 
 Every desktop package holds two programs: `njmule`, the engine, which is also the command line and
 runs headless, and `njmule-gui`, the desktop app's window, which starts the engine beside it and

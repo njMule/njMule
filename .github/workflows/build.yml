@@ -381,7 +381,7 @@ jobs:
                   njmule-engine/target/release/njmule --version
                   njmule-engine/target/release/njmule --license | grep -q "GNU GENERAL PUBLIC LICENSE"
 
-    # The static musl executables (x64 and arm64), and on x64 the Synology DSM package around it.
+    # The static musl executables and Synology DSM 7 packages (x64 and arm64).
     synology:
         name: linux static (${{ matrix.arch }})
         needs: changes
@@ -393,14 +393,15 @@ jobs:
                     - arch: x64
                       runner: ubuntu-24.04
                       target: x86_64-unknown-linux-musl
-                      synology: true
+                      spk-arch: x86_64
                     - arch: arm64
                       runner: ubuntu-24.04-arm
                       target: aarch64-unknown-linux-musl
-                      synology: false
+                      spk-arch: armv8
         runs-on: ${{ matrix.runner }}
         env:
             TARGET: ${{ matrix.target }}
+            SPK_ARCH: ${{ matrix.spk-arch }}
         steps:
             - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
             - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
@@ -439,17 +440,16 @@ jobs:
                   "$exe" --version
                   "$exe" --license | grep -q "GNU GENERAL PUBLIC LICENSE"
             - name: Pack and check the Synology package
-              if: matrix.synology
               run: |
                   mkdir -p build/synology
                   SPK_BUILD=1 packaging/synology/build-spk.sh \
-                      "njmule-engine/target/${TARGET}/release/njmule" x86_64 build/synology
+                      "njmule-engine/target/${TARGET}/release/njmule" "${SPK_ARCH}" build/synology
                   spk=$(ls build/synology/*.spk)
                   tar -tf "$spk" > "$RUNNER_TEMP/spk.txt"
                   for entry in INFO package.tgz scripts/start-stop-status conf/privilege LICENSE PACKAGE_ICON.PNG; do
                       grep -qx "$entry" "$RUNNER_TEMP/spk.txt" || { echo "$entry missing from the package" >&2; exit 1; }
                   done
-                  tar -xOf "$spk" INFO | grep -qx 'arch="x86_64"'
+                  tar -xOf "$spk" INFO | grep -qx "arch=\"${SPK_ARCH}\""
                   tar -xOf "$spk" package.tgz | tar -tJf - | grep -qx 'bin/njmule'
 
     # The self-hosted Flatpak bundle, built offline inside org.gnome.Sdk//51, linted and smoke-tested.

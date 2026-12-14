@@ -10,8 +10,8 @@ own, without administrator rights.
 ## What you need
 
 - DSM 7.0 or later;
-- a NAS with an x86_64 processor, those with a Celeron or Atom included. There is no package for
-  ARM models; if your NAS runs Docker, the [Docker image](install-docker.mdx) has an arm64 version.
+- a NAS with an x86_64 processor (including Celeron and Atom models) or a 64-bit ARM processor
+  (`armv8` / `aarch64`, such as DS223, DS423, DS124, DS218). 32-bit ARM models are not supported.
 
 ## Download
 
@@ -93,6 +93,7 @@ The downloaded files in the shared folder **njmule** always stay. See [Uninstall
 
 ## Why a static executable
 
-The executable inside the package is the static one of `njmule-<version>-linux-x64-static.tar.xz`,
-linked with musl: the C library of DSM is too old for the other Linux executables. It needs no
-library of the system. See [Install on Linux](install-linux.mdx#the-static-headless-build).
+The executable inside each package is the static build (`njmule-<version>-linux-x64-static.tar.xz`
+or `njmule-<version>-linux-arm64-static.tar.xz`), linked with musl: the C library of DSM is too old
+for the other Linux executables. It needs no library of the system. See
+[Install on Linux](install-linux.mdx#the-static-headless-build).

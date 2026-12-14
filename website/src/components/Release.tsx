@@ -38,7 +38,10 @@ const FILES = {
             'Static headless archive, arm64 (no system libraries needed)',
         ],
     },
-    synology: { spk: [(v) => `njmule-${v}-synology-x86_64.spk`, 'Package for DSM 7 on x86_64'] },
+    synology: {
+        'spk-x64': [(v) => `njmule-${v}-synology-x86_64.spk`, 'Package for DSM 7 on x86_64'],
+        'spk-arm64': [(v) => `njmule-${v}-synology-aarch64.spk`, 'Package for DSM 7 on 64-bit ARM (armv8)'],
+    },
     checks: {
         sums: [() => 'SHA256SUMS', 'SHA-256 checksums of every file'],
         signature: [() => 'SHA256SUMS.minisig', 'minisign signature of the checksums'],
