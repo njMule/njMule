@@ -753,6 +753,33 @@ impl DownloadManager {
         file.is_complete_between(0, file.size().min(PREVIEW_START)).then(|| file.data_file())
     }
 
+    /// Preview metadata for an active download (including its `.part` path, name, total size and completion flag).
+    pub fn preview_target(&self, hash: &[u8; 16]) -> Option<crate::api::download_info::PreviewTarget> {
+        let file = &self.queue.get(hash).filter(|_| self.entries.contains_key(hash))?.file;
+        Some(crate::api::download_info::PreviewTarget {
+            path: file.data_file(),
+            name: file.name().to_owned(),
+            size: file.size(),
+            complete: file.is_complete(),
+        })
+    }
+
+    /// Checks whether the inclusive byte range `[start, end]` of an active download is already written to disk;
+    /// when missing and `boost` is enabled, elevates priority for blocks overlapping that range.
+    pub fn request_seek(&mut self, hash: &[u8; 16], start: u64, end: u64, boost: bool, now: Instant) -> Option<bool> {
+        if !self.entries.contains_key(hash) {
+            return None;
+        }
+        let file = &mut self.queue.get_mut(hash)?.file;
+        if file.is_range_available(start, end) {
+            return Some(true);
+        }
+        if boost {
+            file.set_seek_range(start, end, now);
+        }
+        Some(false)
+    }
+
     /// The download of `hash`, whose checked parts other clients may download.
     pub fn find(&self, hash: &[u8; 16]) -> Option<&download_queue::Download> {
         self.queue.get(hash).filter(|_| self.entries.contains_key(hash))

@@ -965,6 +965,42 @@ paths:
   /downloads/{hash}/preview:
     parameters:
       - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: streamDownloadPreview
+      tags: [downloads]
+      summary: Streams the download's media bytes over HTTP with byte-range support for preview players.
+      parameters:
+        - name: token
+          in: query
+          required: false
+          description: Short-lived opaque stream token returned by getDownloadPreviewLink.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The complete file stream.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Requested byte range of the file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "416":
+          description: Requested byte range is outside the file size.
+        "503":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
     put:
       operationId: setDownloadPreview
       tags: [downloads]
@@ -986,6 +1022,24 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/Download"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /downloads/{hash}/preview-link:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: getDownloadPreviewLink
+      tags: [downloads]
+      summary: Mints a short-lived HTTP streaming preview URL for the download.
+      responses:
+        "200":
+          description: Scoped stream URL and token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewLink"
         "404":
           $ref: "#/components/responses/NotFound"
         default:
@@ -1503,6 +1557,61 @@ paths:
           $ref: "#/components/responses/Ok"
         "404":
           $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /shared/{hash}/preview-link:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: getSharedPreviewLink
+      tags: [uploads]
+      summary: Mints a short-lived HTTP streaming preview URL for a shared file.
+      responses:
+        "200":
+          description: Scoped stream URL and token.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PreviewLink"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /shared/{hash}/preview:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: streamSharedPreview
+      tags: [uploads]
+      summary: Streams a shared file over HTTP with byte-range support for media players.
+      parameters:
+        - name: token
+          in: query
+          required: false
+          description: Short-lived opaque stream token returned by getSharedPreviewLink.
+          schema:
+            type: string
+      responses:
+        "200":
+          description: The complete file stream.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "206":
+          description: Requested byte range of the file.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "401":
+          $ref: "#/components/responses/Error"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "416":
+          description: Requested byte range is outside the file size.
         default:
           $ref: "#/components/responses/Error"
   /shared/{hash}/name:
@@ -2717,6 +2826,20 @@ components:
       properties:
         ok:
           const: true
+    PreviewLink:
+      type: object
+      required: [path, token, expiresInSeconds]
+      properties:
+        path:
+          type: string
+          description: Relative HTTP preview stream URL carrying the scoped token.
+        token:
+          type: string
+          description: Opaque stream token bound to the caller's scope.
+        expiresInSeconds:
+          type: integer
+          minimum: 1
+          description: Idle lifetime of the stream token in seconds.
     ApiInfo:
       type: object
       required: [name, version, api]

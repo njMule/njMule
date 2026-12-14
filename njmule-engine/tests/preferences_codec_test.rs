@@ -381,6 +381,7 @@ fn should_give_every_key_as_text() {
     assert_eq!(values["gluetun.enabled"], "false");
     assert_eq!(values["gluetun.url"], "http://127.0.0.1:8000");
     assert_eq!(values["gluetun.apiKey"], "");
+    assert_eq!(values["download.seeking"], "false");
 }
 
 #[test]

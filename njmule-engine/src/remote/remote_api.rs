@@ -10,15 +10,18 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
+use axum::body::{Body as HttpBody, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Path, Query, Request, State};
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
+use futures_util::stream;
 use reqwest::Url;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::sync::{Semaphore, broadcast, watch};
 use tower::ServiceExt;
 
@@ -50,6 +53,7 @@ use crate::remote::rate_history::{self, RateHistory};
 use crate::remote::recent_log::RecentLog;
 use crate::remote::search_collector::{Asked, SearchCollector};
 use crate::remote::settings_file::{ChangeError, SettingsFile, WebChange};
+use crate::remote::stream_tokens::{self, ParsedRange, StreamTokenStore};
 use crate::remote::{api_json, api_reader, api_token, event_streams};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
@@ -82,6 +86,15 @@ pub enum Caller {
 /// the client a proxy it trusts names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Client(pub IpAddr);
+
+/// Marker inserted by `web_ui` or `control_endpoint` when a request bypassed session/bearer auth solely because it
+/// carries a `?token=` query parameter for a `/preview` stream route; the handler must verify the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamTokenOnly;
+
+/// Owning scope for newly minted stream tokens (for example the web session ID so logout revokes them).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StreamScope(pub String);
 
 /// Whether a client that sent a wrong or no token may try again now; each call counts as a failed attempt.
 pub type Guard = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
@@ -150,6 +163,18 @@ pub fn router<E: NjMuleEngine>(
     web: Option<Arc<SettingsFile>>,
     desktop: Option<Arc<dyn DesktopIntegration>>,
 ) -> Router {
+    router_with_tokens(engine, exit, closing, web, desktop, StreamTokenStore::new())
+}
+
+/// As [`router`], sharing `stream_tokens` with the hosting web server so logout can revoke a session's tokens.
+pub fn router_with_tokens<E: NjMuleEngine>(
+    engine: E,
+    exit: Option<Exit>,
+    closing: watch::Receiver<bool>,
+    web: Option<Arc<SettingsFile>>,
+    desktop: Option<Arc<dyn DesktopIntegration>>,
+    stream_tokens: StreamTokenStore,
+) -> Router {
     let searches = Searches::default();
     let log = Log::default();
     let chats = Chats::default();
@@ -167,6 +192,7 @@ pub fn router<E: NjMuleEngine>(
         .layer(Extension(Exiting(exit)))
         .layer(Extension(WebInterface(web)))
         .layer(Extension(Desktop(desktop)))
+        .layer(Extension(stream_tokens))
         .layer(Extension(Streams { open: Arc::new(Semaphore::new(event_streams::MAX_STREAMS)), closing }))
         .with_state(engine)
 }
@@ -268,6 +294,8 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/shared", get(shared_files::<E>))
         .route("/shared/{hash}/name", put(rename_shared_file::<E>))
         .route("/shared/{hash}/priority", put(set_upload_priority::<E>))
+        .route("/shared/{hash}/preview-link", get(shared_preview_link::<E>))
+        .route("/shared/{hash}/preview", get(stream_shared_preview::<E>))
         .route(
             "/shared/directories",
             get(shared_directories::<E>).post(share_directory::<E>).delete(unshare_directory::<E>),
@@ -284,7 +312,8 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/downloads/{hash}/parts", get(download_parts::<E>))
         .route("/downloads/{hash}/data", get(download_data::<E>))
         .route("/downloads/{hash}/comments", get(peer_comments::<E>))
-        .route("/downloads/{hash}/preview", put(set_download_preview::<E>))
+        .route("/downloads/{hash}/preview", get(stream_download_preview::<E>).put(set_download_preview::<E>))
+        .route("/downloads/{hash}/preview-link", get(download_preview_link::<E>))
         .route("/downloads/{hash}/autoswap", put(set_download_auto_swap::<E>))
         .route("/downloads/{hash}/swap", post(swap_sources::<E>))
         .route("/downloads/{hash}/priority", put(set_download_priority::<E>))
@@ -1906,6 +1935,203 @@ async fn download_data<E: NjMuleEngine>(
         .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "The start of the file has not come yet."))?;
     let data = std::path::absolute(&data).unwrap_or(data);
     Ok(Json(json!({"path": data.to_string_lossy()})))
+}
+
+async fn download_preview_link<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Extension(tokens): Extension<StreamTokenStore>,
+    caller: Option<Extension<Caller>>,
+    scope: Option<Extension<StreamScope>>,
+) -> Result<Json<Value>, ApiError> {
+    mint_preview_link(&engine, &hash, false, &tokens, caller.map(|c| c.0), scope.map(|s| s.0)).await
+}
+
+async fn shared_preview_link<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Extension(tokens): Extension<StreamTokenStore>,
+    caller: Option<Extension<Caller>>,
+    scope: Option<Extension<StreamScope>>,
+) -> Result<Json<Value>, ApiError> {
+    mint_preview_link(&engine, &hash, true, &tokens, caller.map(|c| c.0), scope.map(|s| s.0)).await
+}
+
+async fn mint_preview_link<E: NjMuleEngine>(
+    engine: &E,
+    raw_hash: &str,
+    shared: bool,
+    tokens: &StreamTokenStore,
+    caller: Option<Caller>,
+    scope: Option<StreamScope>,
+) -> Result<Json<Value>, ApiError> {
+    let parsed = file_hash(raw_hash)?;
+    if engine.preview_target(parsed, shared).await.is_none() {
+        return Err(ApiError::new(StatusCode::NOT_FOUND, "Unknown file."));
+    }
+    let scope_name = scope.map(|s| s.0).unwrap_or_else(|| match caller {
+        Some(Caller::Local) => "local".to_owned(),
+        _ => "api".to_owned(),
+    });
+    let token = tokens.mint(&scope_name, stream_tokens::DEFAULT_TTL);
+    let kind = if shared { "shared" } else { "downloads" };
+    let hex_hash = data_encoding::HEXLOWER.encode(&parsed);
+    let path = format!("{PREFIX}/{kind}/{hex_hash}/preview?token={token}");
+    Ok(Json(json!({
+        "path": path,
+        "token": token,
+        "expiresInSeconds": stream_tokens::DEFAULT_TTL.as_secs(),
+    })))
+}
+
+async fn stream_download_preview<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Extension(tokens): Extension<StreamTokenStore>,
+    Extension(streams): Extension<Streams>,
+    token_only: Option<Extension<StreamTokenOnly>>,
+) -> Result<Response, ApiError> {
+    stream_preview(&engine, &hash, false, &query, &headers, &tokens, streams.closing, token_only.is_some()).await
+}
+
+async fn stream_shared_preview<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+    headers: HeaderMap,
+    Extension(tokens): Extension<StreamTokenStore>,
+    Extension(streams): Extension<Streams>,
+    token_only: Option<Extension<StreamTokenOnly>>,
+) -> Result<Response, ApiError> {
+    stream_preview(&engine, &hash, true, &query, &headers, &tokens, streams.closing, token_only.is_some()).await
+}
+
+#[expect(clippy::too_many_arguments)]
+async fn stream_preview<E: NjMuleEngine>(
+    engine: &E,
+    raw_hash: &str,
+    shared: bool,
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    tokens: &StreamTokenStore,
+    mut closing: watch::Receiver<bool>,
+    require_token: bool,
+) -> Result<Response, ApiError> {
+    if require_token {
+        let presented = query.get("token").map(String::as_str).unwrap_or_default();
+        if tokens.check(presented).is_none() {
+            return Err(ApiError::new(StatusCode::UNAUTHORIZED, "Invalid or expired stream token."));
+        }
+    }
+    let parsed = file_hash(raw_hash)?;
+    let target = engine
+        .preview_target(parsed, shared)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown file."))?;
+
+    let range_header = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
+    let (start, end, is_partial) = match range_header {
+        Some(hdr) => match stream_tokens::parse_byte_range(hdr, target.size) {
+            ParsedRange::Full => (0, target.size.saturating_sub(1), false),
+            ParsedRange::Partial(r) => (r.start, r.end, true),
+            ParsedRange::Unsatisfiable => {
+                let mut response = StatusCode::RANGE_NOT_SATISFIABLE.into_response();
+                if let Ok(value) = HeaderValue::from_str(&format!("bytes */{}", target.size)) {
+                    response.headers_mut().insert(header::CONTENT_RANGE, value);
+                }
+                response.headers_mut().insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+                return Ok(response);
+            }
+        },
+        None => (0, target.size.saturating_sub(1), false),
+    };
+
+    if !shared && !target.complete && target.size > 0 {
+        let seeking = engine.preferences().download_seeking;
+        let deadline = tokio::time::Instant::now()
+            .checked_add(stream_tokens::SEEK_WAIT_TIMEOUT)
+            .unwrap_or_else(tokio::time::Instant::now);
+        loop {
+            match engine.seek_download(parsed, start, end).await {
+                Some(true) => break,
+                None => return Err(ApiError::new(StatusCode::NOT_FOUND, "Download no longer exists.")),
+                Some(false) if !seeking => {
+                    return Ok(service_unavailable("Requested byte range is not downloaded yet."));
+                }
+                Some(false) => {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Ok(service_unavailable("Timed out waiting for requested byte range to download."));
+                    }
+                    tokio::select! {
+                        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
+                        _ = closing.changed() => {
+                            if *closing.borrow() {
+                                return Ok(service_unavailable("Engine is shutting down."));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let length = if target.size == 0 { 0 } else { end.saturating_sub(start).saturating_add(1) };
+    let mime = stream_tokens::detect_mime(&target.path, &target.name);
+    let mut file = tokio::fs::File::open(&target.path)
+        .await
+        .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "File data is not readable."))?;
+    if length > 0 {
+        file.seek(SeekFrom::Start(start))
+            .await
+            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not seek file."))?;
+    }
+
+    let chunk_stream = stream::unfold((file, length), |(mut file, remaining)| async move {
+        if remaining == 0 {
+            return None;
+        }
+        let want = usize::try_from(remaining.min(64 * 1024)).unwrap_or(64 * 1024);
+        let mut buf = vec![0u8; want];
+        match file.read(&mut buf).await {
+            Ok(0) => None,
+            Ok(n) => {
+                buf.truncate(n);
+                let next_remaining = remaining.saturating_sub(u64::try_from(n).unwrap_or(u64::MAX));
+                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (file, next_remaining)))
+            }
+            Err(err) => Some((Err(err), (file, 0))),
+        }
+    });
+
+    let status = if is_partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
+    let mut builder = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, length.to_string())
+        .header(header::CACHE_CONTROL, "private, no-store")
+        .header(header::CONTENT_DISPOSITION, content_disposition(&target.name));
+    if is_partial {
+        builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{}", target.size));
+    }
+    builder
+        .body(HttpBody::from_stream(chunk_stream))
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not build stream response."))
+}
+
+fn service_unavailable(message: &str) -> Response {
+    let mut response = ApiError::new(StatusCode::SERVICE_UNAVAILABLE, message).into_response();
+    response.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from_static("5"));
+    response
+}
+
+fn content_disposition(name: &str) -> String {
+    let safe: String =
+        name.chars().map(|c| if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';') { c } else { '_' }).collect();
+    let safe = if safe.is_empty() { "file".to_owned() } else { safe };
+    format!("inline; filename=\"{safe}\"")
 }
 
 async fn peer_comments<E: NjMuleEngine>(

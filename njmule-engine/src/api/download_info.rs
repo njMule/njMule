@@ -79,6 +79,15 @@ impl DownloadPriority {
     }
 }
 
+/// File metadata used to stream a download or shared file over HTTP with Range support.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PreviewTarget {
+    pub path: std::path::PathBuf,
+    pub name: String,
+    pub size: u64,
+    pub complete: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadInfo {
     pub hash: [u8; 16],

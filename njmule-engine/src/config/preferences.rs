@@ -145,6 +145,8 @@ pub struct Preferences {
     /// Target disk load percentage (10–100) while hashing shared files; 100 runs at full speed.
     pub hashing_disk_load: u32,
     pub preview_first: bool,
+    /// Prioritize missing byte ranges requested by HTTP preview players (`Range` seeking).
+    pub download_seeking: bool,
     pub video_player: String,
     pub video_player_args: String,
     pub comment_filter: String,
@@ -249,6 +251,7 @@ impl Default for Preferences {
             share_exclude: String::new(),
             hashing_disk_load: disk_load_limiter::DEFAULT_PERCENT,
             preview_first: false,
+            download_seeking: false,
             video_player: String::new(),
             video_player_args: String::new(),
             comment_filter: DEFAULT_COMMENT_FILTER.to_owned(),

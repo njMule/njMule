@@ -19,7 +19,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::api::category::{self, Category};
-use crate::api::download_info::{DownloadInfo, DownloadPriority, DownloadStatus, SourceInfo};
+use crate::api::download_info::{DownloadInfo, DownloadPriority, DownloadStatus, PreviewTarget, SourceInfo};
 use crate::api::ed2k_link::FileLink;
 use crate::api::engine_event::EngineEvent;
 use crate::api::engine_status::EngineStatus;
@@ -209,6 +209,8 @@ pub enum Command {
     /// Moves the sources shared with other downloads to this one (`true`) or this one's to the others: how many.
     SwapSources([u8; 16], bool, oneshot::Sender<usize>),
     DownloadData([u8; 16], oneshot::Sender<Option<PathBuf>>),
+    PreviewTarget([u8; 16], bool, oneshot::Sender<Option<PreviewTarget>>),
+    SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<bool>>),
     PeerComments([u8; 16], oneshot::Sender<Vec<PeerComment>>),
     /// Downloads and uploads in detail, for diagnosing tests.
     Describe(oneshot::Sender<String>),
@@ -1124,6 +1126,34 @@ impl Network {
             }
             Command::DownloadData(hash, answer) => {
                 let _ = answer.send(self.downloads.data_file(&hash));
+            }
+            Command::PreviewTarget(hash, shared, answer) => {
+                let target = if shared {
+                    self.shared_files.get(&hash).map(|file| PreviewTarget {
+                        path: file.path.clone(),
+                        name: file.name.clone(),
+                        size: file.size,
+                        complete: true,
+                    })
+                } else {
+                    self.downloads.preview_target(&hash).or_else(|| {
+                        self.shared_files.get(&hash).map(|file| PreviewTarget {
+                            path: file.path.clone(),
+                            name: file.name.clone(),
+                            size: file.size,
+                            complete: true,
+                        })
+                    })
+                };
+                let _ = answer.send(target);
+            }
+            Command::SeekDownload(hash, start, end, answer) => {
+                let boost = self.preferences().download_seeking;
+                let ready = self
+                    .downloads
+                    .request_seek(&hash, start, end, boost, Instant::now())
+                    .or_else(|| self.shared_files.get(&hash).map(|_| true));
+                let _ = answer.send(ready);
             }
             Command::PeerComments(hash, answer) => {
                 let _ = answer.send(self.downloads.comments(&hash));

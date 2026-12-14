@@ -18,7 +18,7 @@ import { computed, h, nextTick, onActivated, onDeactivated, onUnmounted, ref, wa
 import AddLinksDialog from '../dialogs/AddLinksDialog.vue';
 import CategoriesDialog from '../dialogs/CategoriesDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
-import { completedFile, filesHere, openFile, preview, revealFile } from '../files';
+import { completedFile, copyStreamLink, filesHere, isMediaFile, openFile, preview, revealFile } from '../files';
 import { amount, duration, percent, rate, size } from '../format';
 import { t } from '../i18n';
 import { fileLinks } from '../links';
@@ -711,6 +711,12 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
                             :disabled="!here || !active || chosen[0]!.completed === 0"
                             @select="preview(platform, chosen[0]!.hash)"
                             ><Icon name="PREVIEW" />{{ t('IDS_DL_PREVIEW') }}</ContextMenuItem
+                        >
+                        <ContextMenuItem
+                            class="menu-item"
+                            :disabled="guest || chosen.length !== 1 || !isMediaFile(chosen[0]!.name)"
+                            @select="copyStreamLink('downloads', chosen[0]!.hash)"
+                            ><Icon name="LINK" />{{ t('nj.preview.copyStreamLink') }}</ContextMenuItem
                         >
                         <ContextMenuItem
                             class="menu-item"

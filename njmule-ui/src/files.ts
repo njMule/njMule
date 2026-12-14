@@ -5,7 +5,7 @@ import { answer, api, ApiError, endpoint } from './api/client';
 import { t } from './i18n';
 import { on, preferences, shared } from './model/engine';
 import { engineHere, type Platform } from './platform';
-import { message } from './toasts';
+import { message, problem } from './toasts';
 
 // The files of the downloads, opened in the programs of this computer: the data so far in the player of the options, a
 // completed file in the program of its kind or in its folder. Only the desktop app's window on the engine's own
@@ -48,6 +48,56 @@ export async function preview(platform: Platform, hash: string): Promise<void> {
         await platform.preview(player, preferences.value['preview.args'] ?? '', data.path);
     } catch (e) {
         message(e instanceof ApiError && e.status === 404 ? t('nj.preview.notYet') : (e as Error).message);
+    }
+}
+
+const MEDIA_EXTENSIONS = new Set([
+    'mp4',
+    'm4v',
+    'mkv',
+    'webm',
+    'avi',
+    'mov',
+    'wmv',
+    'mpg',
+    'mpeg',
+    'ts',
+    'm2ts',
+    'flv',
+    'ogv',
+    'mp3',
+    'flac',
+    'ogg',
+    'oga',
+    'opus',
+    'm4a',
+    'aac',
+    'wav',
+    'wma',
+]);
+
+/** Whether {@code name} has a recognised audio or video extension for HTTP preview streaming. */
+export function isMediaFile(name: string): boolean {
+    const dot = name.lastIndexOf('.');
+    if (dot < 0) {
+        return false;
+    }
+    return MEDIA_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
+}
+
+/** Mints a short-lived HTTP stream preview URL for a download or shared file and copies it to the clipboard. */
+export async function copyStreamLink(kind: 'downloads' | 'shared', hash: string): Promise<void> {
+    try {
+        const res =
+            kind === 'downloads'
+                ? await answer(api().GET('/downloads/{hash}/preview-link', { params: { path: { hash } } }))
+                : await answer(api().GET('/shared/{hash}/preview-link', { params: { path: { hash } } }));
+        const base = new URL(endpoint().url, window.location.href);
+        const full = new URL(res.path, base).toString();
+        await navigator.clipboard.writeText(full);
+        message(t('nj.preview.streamLinkCopied'));
+    } catch (e) {
+        problem((e as Error).message);
     }
 }
 
