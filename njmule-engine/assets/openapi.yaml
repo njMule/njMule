@@ -46,7 +46,7 @@ tags:
     description: Files being downloaded and their sources.
   - name: uploads
     summary: Uploads and sharing
-    description: Clients served now or waiting, and the files shared with the network.
+    description: Clients served now, waiting or met recently, and the files shared with the network.
   - name: servers
     summary: eD2K servers
   - name: kad
@@ -1395,7 +1395,7 @@ paths:
   /clients/known:
     get:
       operationId: listKnownClients
-      tags: [transfers]
+      tags: [uploads]
       summary: The clients met in the last 90 days, those met last first; never their addresses.
       responses:
         "200":
