@@ -248,7 +248,7 @@ jobs:
                       xtask
                   shared-key: engine-check
                   cache-bin: false
-            - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+            - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
               with:
                   tool: cargo-llvm-cov@0.9.1
             - name: Format, lint and test xtask
@@ -289,7 +289,7 @@ jobs:
                   channel=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
                   rustup toolchain install "$channel" --profile minimal
                   rustup default "$channel"
-            - uses: taiki-e/install-action@6b1983e84476c97f6b18dcdbcd440e2c7b9cb579 # v2.91.0
+            - uses: taiki-e/install-action@17db32337b3715288dea8304bf85edea507ed2df # v2.91.4
               with:
                   tool: cargo-about@0.9.3, cargo-cyclonedx@0.5.10
             - name: Licenses, advisories and sources of the crates
