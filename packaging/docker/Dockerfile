@@ -48,7 +48,7 @@ FROM gcr.io/distroless/base-debian13:latest@sha256:f5e95195e998742ff590b7569bae4
 
 # The user, its directories, /tmp and the notices (with musl's notice, which the static executable
 # holds), prepared on the build platform: no emulation.
-FROM --platform=${BUILDPLATFORM} busybox:1.38.0@sha256:a46257e06c82ad85242d0d38077d0a52d9896389ca60a1a59d3463db586e5fa4 AS layout
+FROM --platform=${BUILDPLATFORM} busybox:1.38.0@sha256:850f8d5ddea5167d5818f023fbbf809d9dcffc9d3c844e597e26b27b401ab7d5 AS layout
 COPY --from=distroless /etc/passwd /etc/group /out/etc/
 COPY LICENSE NOTICE THIRD-PARTY.tx[t] packaging/synology/licenses/musl-COPYRIGHT /out/doc/
 RUN echo 'njmule:x:1000:1000:njMule:/njmule:/sbin/nologin' >> /out/etc/passwd \
