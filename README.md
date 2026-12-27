@@ -38,7 +38,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 
 ## Overview
 
-njMule speaks eD2K and Kad 2, so it works with the existing eMule network: its servers, its Kad
+njMule supports eD2K and Kad 2, so it works with the existing eMule network: its servers, its Kad
 nodes and its clients. One engine runs it all:
 
 - 🖥️ **A desktop app** for Windows, macOS and Linux, in 36 languages, with light, dark and high
