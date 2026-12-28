@@ -61,7 +61,7 @@ rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "
 regex = "1.13.1"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "socks"] }
 roxmltree = "0.21.2"
-rsa = { version = "0.9.10", features = ["getrandom"] }
+rsa = { version = "0.10.0", features = ["getrandom"] }
 rust-embed = { version = "8.13.0", default-features = false }
 same-file = "1.0.6"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
