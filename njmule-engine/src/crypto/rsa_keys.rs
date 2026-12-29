@@ -6,13 +6,15 @@
 
 use std::io;
 use std::path::Path;
+use std::sync::LazyLock;
 
-use ::rsa::pkcs1::{DecodeRsaPrivateKey, DecodeRsaPublicKey};
-use ::rsa::pkcs8::{DecodePrivateKey, DecodePublicKey, EncodePrivateKey, EncodePublicKey};
+use ::rsa::pkcs1::{self, DecodeRsaPrivateKey, RsaPublicKeyRef};
+use ::rsa::pkcs8::der::{Decode, asn1::Null};
+use ::rsa::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey, SubjectPublicKeyInfoRef};
 use ::rsa::traits::PublicKeyParts;
-use ::rsa::{BigUint, RsaPrivateKey, RsaPublicKey};
-use num_bigint_dig::prime::probably_prime;
-use num_integer::Integer;
+use ::rsa::{BoxedUint, PrivateKey as RsaPrivateKey, PublicKey as RsaPublicKey};
+use crypto_bigint::{ConcatenatingMul, Gcd, Resize};
+use crypto_primes::{Flavor, is_prime};
 
 use crate::crypto::rsa::{PrivateKey, PublicKey};
 use crate::persist::atomic_files;
@@ -21,12 +23,14 @@ use crate::protocol::io::DecodeError;
 /// Largest public key a peer may send.
 pub const MAX_PUBLIC_KEY_SIZE: usize = 80;
 
+const MIN_KEY_BITS: usize = 2;
 const MAX_KEY_BITS: usize = 4096;
 const MAX_ENCODED_SIZE: usize = 4096;
 const BASE64_LINE: usize = 72;
 // The primes below this make the product a modulus may share no factor with.
 const SMALL_PRIMES_BELOW: u32 = 752;
-const PRIME_ROUNDS: usize = 20;
+
+static SMALL_PRIMES: LazyLock<BoxedUint> = LazyLock::new(small_primes);
 
 pub fn encode_public(key: &PublicKey) -> Vec<u8> {
     key.inner().to_public_key_der().map(|der| der.as_bytes().to_vec()).unwrap_or_default()
@@ -35,12 +39,16 @@ pub fn encode_public(key: &PublicKey) -> Vec<u8> {
 /// Decodes a SubjectPublicKeyInfo or a bare PKCS#1 RSAPublicKey, of a key a signature check can use.
 pub fn decode_public(der: &[u8]) -> Result<PublicKey, DecodeError> {
     check_size(der)?;
-    // The crate refuses moduli over 4,096 bits, exponents over 2^33 - 1 and even ones.
-    let key = RsaPublicKey::from_public_key_der(der)
-        .or_else(|_| RsaPublicKey::from_pkcs1_der(der))
+    let pkcs1_key = decode_spki_public(der)
+        .or_else(|_| RsaPublicKeyRef::from_der(der))
+        .map_err(|e| DecodeError::new(format!("malformed RSA key: {e}")))?;
+    let n = uint_from_be_bytes(pkcs1_key.modulus.as_bytes())?;
+    let e = uint_from_be_bytes(pkcs1_key.public_exponent.as_bytes())?;
+    // Peer network keys are 384 bits (below `PublicKey::MIN_SIZE`), so pass explicit bounds.
+    let key = RsaPublicKey::new_with_size_limits(n, e, MIN_KEY_BITS..=MAX_KEY_BITS)
         .map_err(|e| DecodeError::new(format!("malformed RSA key: {e}")))?;
     // What the signature check refuses besides: moduli that are prime or have small factors.
-    if probably_prime(key.n(), PRIME_ROUNDS) || !key.n().gcd(&small_primes()).eq(&BigUint::from(1u32)) {
+    if is_prime(Flavor::Any, key.n().as_ref()) || key.n().gcd_vartime(&SMALL_PRIMES).as_ref() != &BoxedUint::one() {
         return Err(DecodeError::new("implausible RSA public key"));
     }
     Ok(PublicKey::of(key))
@@ -56,7 +64,7 @@ pub fn decode_private(der: &[u8]) -> Result<PrivateKey, DecodeError> {
     let key = RsaPrivateKey::from_pkcs8_der(der)
         .or_else(|_| RsaPrivateKey::from_pkcs1_der(der))
         .map_err(|e| DecodeError::new(format!("malformed RSA key: {e}")))?;
-    if key.n().bits() > MAX_KEY_BITS {
+    if key.n().bit_width() as usize > MAX_KEY_BITS {
         return Err(DecodeError::new("implausible RSA private key"));
     }
     Ok(PrivateKey::of(key))
@@ -90,11 +98,34 @@ fn check_size(der: &[u8]) -> Result<(), DecodeError> {
     Ok(())
 }
 
+fn decode_spki_public(der: &[u8]) -> Result<RsaPublicKeyRef<'_>, ::rsa::pkcs8::der::Error> {
+    let spki = SubjectPublicKeyInfoRef::from_der(der)?;
+    if spki.algorithm.oid != pkcs1::ALGORITHM_OID || spki.algorithm.parameters_any().ok() != Some(Null.into()) {
+        return Err(::rsa::pkcs8::der::ErrorKind::Value { tag: ::rsa::pkcs8::der::Tag::ObjectIdentifier }.into());
+    }
+    let bytes = spki
+        .subject_public_key
+        .as_bytes()
+        .ok_or(::rsa::pkcs8::der::ErrorKind::Value { tag: ::rsa::pkcs8::der::Tag::BitString })?;
+    RsaPublicKeyRef::from_der(bytes)
+}
+
+fn uint_from_be_bytes(bytes: &[u8]) -> Result<BoxedUint, DecodeError> {
+    let bits = u32::try_from(bytes.len())
+        .ok()
+        .and_then(|len| len.checked_mul(8))
+        .ok_or_else(|| DecodeError::new("malformed RSA key"))?;
+    BoxedUint::from_be_slice(bytes, bits).map_err(|_| DecodeError::new("malformed RSA key"))
+}
+
 // The product of the odd primes below SMALL_PRIMES_BELOW.
-fn small_primes() -> BigUint {
+fn small_primes() -> BoxedUint {
     (3..SMALL_PRIMES_BELOW)
         .step_by(2)
         .filter(|n| (3..*n).step_by(2).take_while(|d| d.saturating_mul(*d) <= *n).all(|d| n.checked_rem(d) != Some(0)))
-        .map(BigUint::from)
-        .product()
+        .fold(BoxedUint::one(), |acc, p| {
+            let next = acc.concatenating_mul(&BoxedUint::from(p));
+            let bits = next.bit_width_vartime().max(1);
+            next.resize_unchecked(bits)
+        })
 }

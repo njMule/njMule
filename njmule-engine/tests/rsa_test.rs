@@ -51,11 +51,14 @@ fn length(length: usize) -> Vec<u8> {
     }
 }
 
-// A private key above 4,096 bits made at once from two Mersenne primes, 2^2203 - 1 and 2^2281 - 1.
-fn private_key_of_4484_bits() -> Vec<u8> {
+// A private key above 4,096 bits made at once from two balanced 2,203-bit primes, 2^2203 - 1 and 2^2203 - 2511.
+fn private_key_of_4406_bits() -> Vec<u8> {
+    use ::rsa::BoxedUint;
     use ::rsa::pkcs8::EncodePrivateKey;
-    let mersenne = |exponent: usize| (::rsa::BigUint::from(1u32) << exponent) - ::rsa::BigUint::from(1u32);
-    let key = ::rsa::RsaPrivateKey::from_p_q(mersenne(2203), mersenne(2281), ::rsa::BigUint::from(65_537u32)).unwrap();
+    let base = BoxedUint::one_with_precision(2204).shl_vartime(2203).unwrap();
+    let p = base.wrapping_sub(BoxedUint::one());
+    let q = base.wrapping_sub(BoxedUint::from(2511u32));
+    let key = ::rsa::PrivateKey::from_p_q(p, q, BoxedUint::from(65_537u32)).unwrap();
     key.to_pkcs8_der().unwrap().as_bytes().to_vec()
 }
 
@@ -183,8 +186,8 @@ fn should_reject_keys_that_are_not_rsa() {
 
 #[test]
 fn should_reject_public_keys_the_signature_check_cannot_use() {
-    use num_bigint_dig::RandPrime;
-    let prime = ::rsa::rand_core::OsRng.gen_prime(384).to_bytes_be();
+    let prime = crypto_primes::random_prime::<::rsa::BoxedUint, _>(&mut rand::rng(), crypto_primes::Flavor::Any, 384)
+        .to_be_bytes_trimmed_vartime();
     let modulus = KEY.public_key().modulus();
     let unusable: [(&[u8], &[u8]); 4] =
         [(&modulus, &[0x01, 0x00, 0x00]), (&[15], &[0x01, 0x00, 0x01]), (&prime, &[0x01, 0x00, 0x01]), (&[1], &[3])];
@@ -221,7 +224,7 @@ fn should_reject_public_keys_beyond_the_size_limits() {
 
 #[test]
 fn should_reject_private_keys_above_4096_bits() {
-    let error = rsa_keys::decode_private(&private_key_of_4484_bits()).unwrap_err();
+    let error = rsa_keys::decode_private(&private_key_of_4406_bits()).unwrap_err();
 
     assert_eq!(error.to_string(), "implausible RSA private key");
 }
