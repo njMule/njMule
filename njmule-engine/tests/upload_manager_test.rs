@@ -369,6 +369,7 @@ impl Uploads {
             offset: Arc::default(),
             settings: Arc::new(Mutex::new(Settings {
                 max_upload_kibps: 0,
+                upload_capacity_kibps: 0,
                 max_slots: 0,
                 slot_speed_kibps: 0,
                 queue_size: 100,
@@ -422,6 +423,7 @@ impl Uploads {
     fn given_the_settings(&self, max_upload_kibps: u32, queue_size: usize) {
         *self.settings.lock().unwrap() = Settings {
             max_upload_kibps,
+            upload_capacity_kibps: 0,
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size,
@@ -436,6 +438,7 @@ impl Uploads {
         let friend_slot = Some([seed; 16]);
         *self.settings.lock().unwrap() = Settings {
             max_upload_kibps,
+            upload_capacity_kibps: 0,
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size,
@@ -2765,6 +2768,7 @@ impl SteppedUploads {
         let credits = Credits::load(dir.path(), Box::new(|| 0));
         let settings = Settings {
             max_upload_kibps,
+            upload_capacity_kibps: 0,
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size: 100,
@@ -2818,6 +2822,11 @@ impl SteppedUploads {
         self.manager.set_settings(self.settings);
     }
 
+    fn given_the_upload_capacity(&mut self, upload_capacity_kibps: u32) {
+        self.settings.upload_capacity_kibps = upload_capacity_kibps;
+        self.manager.set_settings(self.settings);
+    }
+
     fn given_slot_controls(&mut self, max_slots: usize, slot_speed_kibps: u32) {
         self.settings.max_slots = max_slots;
         self.settings.slot_speed_kibps = slot_speed_kibps;
@@ -2825,12 +2834,74 @@ impl SteppedUploads {
     }
 
     async fn when_clients_ask_for_uploads(&mut self, count: u8) {
+        self.when_clients_in_range_ask_for_uploads(1..=count).await;
+    }
+
+    async fn when_clients_in_range_ask_for_uploads(&mut self, seeds: std::ops::RangeInclusive<u8>) {
         let file = self.file.as_ref().unwrap().hash;
-        for seed in 1..=count {
+        for seed in seeds {
             self.connect_client(seed, 0x0100_0000 + u32::from(seed)).await;
             self.deliver_to_manager(seed, client_messages::for_file(client::STARTUPLOADREQ, &file));
             let _ = self.read_client_packet(seed).await;
         }
+    }
+
+    async fn when_the_client_requests_pipelined_blocks_without_ticking(&mut self, seed: u8, count: u64) {
+        let file = self.file.as_ref().unwrap().hash;
+        let ranges: Vec<Range> =
+            (0..count).map(|i| Range { start: i * ed2k::EMBLOCKSIZE, end: (i + 1) * ed2k::EMBLOCKSIZE }).collect();
+        self.deliver_to_manager(seed, blocks(file, &ranges));
+        let find = self.finder();
+        for _ in 0..count {
+            let read = tokio::time::timeout(WAIT, self.reads.recv()).await.expect("pipelined block read").unwrap();
+            self.manager.block_read(read, &find, self.now);
+            self.drain_client_data(seed).await;
+        }
+    }
+
+    async fn when_a_single_tick_drains_the_first_block_with_a_second_pending(&mut self, seed: u8) -> bool {
+        let file = self.file.as_ref().unwrap().hash;
+        let ranges = [Range { start: 0, end: 20_480 }, Range { start: 20_480, end: 40_960 }];
+        self.deliver_to_manager(seed, blocks(file, &ranges));
+        let first = tokio::time::timeout(WAIT, self.reads.recv()).await.expect("first block read").unwrap();
+        let find = self.finder();
+        self.manager.block_read(first, &find, self.now);
+        // One tick refills enough budget to drain the remaining packets of the first block and must start reading the
+        // second block in the same tick.
+        self.now += upload_manager::TICK;
+        self.manager.tick(self.settings, &find, self.now);
+        tokio::time::timeout(Duration::from_secs(2), self.reads.recv()).await.is_ok_and(|read| read.is_some())
+    }
+
+    async fn given_a_fast_client_established_high_rate(&mut self, seed: u8, blocks_count: u64) {
+        self.given_a_client_with_a_slot(seed).await;
+        let file = self.file.as_ref().unwrap().hash;
+        let find = self.finder();
+        // Send blocks over one completed second so the 5-second RateMeter reports a rate well above the low capacity.
+        self.now += Duration::from_secs(1);
+        for index in 0..blocks_count {
+            let start = index * ed2k::EMBLOCKSIZE;
+            let end = start + ed2k::EMBLOCKSIZE;
+            self.deliver_to_manager(seed, blocks(file, &[Range { start, end }]));
+            let read = tokio::time::timeout(WAIT, self.reads.recv()).await.expect("fast block read").unwrap();
+            self.manager.block_read(read, &find, self.now);
+            self.drain_client_data(seed).await;
+        }
+        // Advance past the current second so the completed bucket enters the average.
+        self.now += Duration::from_secs(1);
+    }
+
+    fn then_the_client_received_exact_bytes(&self, seed: u8, expected: u64) {
+        let got = *self.received_per_client.get(&seed).unwrap_or(&0);
+        assert_eq!(got, expected, "bytes delivered to client {seed}");
+    }
+
+    fn then_open_slots_exceed(&self, minimum: usize) {
+        assert!(
+            self.manager.slot_count() > minimum,
+            "expected more than {minimum} open upload slots, got {}",
+            self.manager.slot_count()
+        );
     }
 
     fn then_open_and_waiting_counts_are(&self, slots: usize, waiting: usize) {
@@ -3159,4 +3230,66 @@ async fn should_enforce_the_overall_upload_limit_above_the_sum_of_per_slot_speed
     uploads.when_clients_request_blocks_and_ticks_pass(&[1, 2], MAX_BLOCK, 40).await;
 
     uploads.then_total_bytes_sent_stay_within_the_limit(40, 4);
+}
+
+#[tokio::test]
+async fn should_size_automatic_slots_from_upload_capacity_when_unlimited() {
+    for (capacity_kibps, clients, expected_slots) in [(1_024, 45u8, 40), (610_352, 30u8, 30)] {
+        let mut uploads = SteppedUploads::new(0);
+        uploads.given_an_incompressible_shared_file("capacity.zip", ed2k::EMBLOCKSIZE as usize);
+        uploads.given_the_upload_capacity(capacity_kibps);
+
+        uploads.when_clients_ask_for_uploads(clients).await;
+
+        uploads.then_open_and_waiting_counts_are(expected_slots, usize::from(clients) - expected_slots);
+    }
+}
+
+#[tokio::test]
+async fn should_size_per_slot_speed_from_upload_capacity_when_unlimited() {
+    let mut uploads = SteppedUploads::new(0);
+    uploads.given_an_incompressible_shared_file("capacity-per-slot.zip", ed2k::EMBLOCKSIZE as usize);
+    uploads.given_the_upload_capacity(1_024);
+    uploads.given_slot_controls(0, 50);
+
+    uploads.when_clients_ask_for_uploads(25).await;
+
+    // 1024 / 50 = 20 slots instead of stalling at UNLIMITED_SLOTS (10).
+    uploads.then_open_and_waiting_counts_are(20, 5);
+}
+
+#[tokio::test]
+async fn should_scale_automatic_slots_with_measured_rate_above_upload_capacity() {
+    let mut uploads = SteppedUploads::new(0);
+    uploads.given_an_incompressible_shared_file("measured.zip", (16 * ed2k::EMBLOCKSIZE) as usize);
+    // Low configured capacity (100 KiB/s -> 10 slots), but live throughput pushes the average above 500 KiB/s.
+    uploads.given_the_upload_capacity(100);
+    uploads.given_a_fast_client_established_high_rate(1, 16).await;
+
+    uploads.when_clients_in_range_ask_for_uploads(2..=20).await;
+
+    uploads.then_open_slots_exceed(upload_manager::UNLIMITED_SLOTS);
+}
+
+#[tokio::test]
+async fn should_pipeline_pending_blocks_within_a_single_tick() {
+    let mut uploads = SteppedUploads::new(0);
+    uploads.given_an_incompressible_shared_file("fast.zip", (3 * ed2k::EMBLOCKSIZE) as usize);
+    uploads.given_a_client_with_a_slot(1).await;
+
+    uploads.when_the_client_requests_pipelined_blocks_without_ticking(1, 3).await;
+
+    uploads.then_the_client_received_exact_bytes(1, 3 * ed2k::EMBLOCKSIZE);
+}
+
+#[tokio::test]
+async fn should_start_reading_next_block_in_the_same_tick_that_drains_the_slot_buffer() {
+    // 250 KiB/s = 25 KiB per 100 ms tick; initial budget is 0 so the first 20 KiB block sits in slot.out until tick().
+    let mut uploads = SteppedUploads::new(250);
+    uploads.given_an_incompressible_shared_file("drain.zip", 64 * 1024);
+    uploads.given_a_client_with_a_slot(1).await;
+
+    let started = uploads.when_a_single_tick_drains_the_first_block_with_a_second_pending(1).await;
+
+    assert!(started, "next pending block should start reading on the tick that empties slot.out");
 }

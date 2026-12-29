@@ -226,6 +226,7 @@ impl ManagerFixture {
         let now = Instant::now();
         let settings = Settings {
             max_upload_kibps: 10,
+            upload_capacity_kibps: 0,
             max_slots: 2,
             slot_speed_kibps: 0,
             queue_size: 100,

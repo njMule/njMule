@@ -3408,6 +3408,7 @@ fn now_seconds() -> u64 {
 fn upload_settings(preferences: &Preferences, friend_slot: Option<[u8; 16]>) -> upload_manager::Settings {
     upload_manager::Settings {
         max_upload_kibps: preferences.max_upload_kibps,
+        upload_capacity_kibps: preferences.upload_capacity_kibps,
         max_slots: usize::try_from(preferences.max_upload_slots).unwrap_or(usize::MAX),
         slot_speed_kibps: preferences.upload_slot_speed_kibps,
         queue_size: usize::try_from(preferences.upload_queue_size).unwrap_or(usize::MAX),
