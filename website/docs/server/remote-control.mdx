@@ -171,6 +171,38 @@ Each event's `event` field is its name and its `data` is JSON. An idle stream se
 is cut off: read the state again and reconnect. At most eight streams are open at once, and each
 open page of the web interface holds one.
 
+## Integrations
+
+Besides `/api/v1`, the web interface can host two opt-in integration endpoints (both off by default
+under **Options → [Extended](../settings/extended.mdx)** and authenticated against the same
+`api-token` in constant time, sharing the failed-login rate limiter).
+
+### Sonarr / Radarr bridge
+
+Turn on **Enable Sonarr / Radarr bridge** (`arr.enabled=true`) to use njMule directly as both an
+indexer and a download client in Sonarr and Radarr over eD2K/Kad (without BitTorrent):
+
+- **Download client (qBittorrent v2 subset)**: point Sonarr/Radarr at `http://<host>:4711` with
+  your `api-token` as the password. Endpoints under `/api/v2/*` represent eD2K downloads using
+  40-hex zero-padded MD4 info hashes and synthetic magnet URIs.
+- **Indexer (Torznab)**: add a custom Torznab indexer at `http://<host>:4711/torznab/api` with your
+  `api-token` as the API key. Searches run live against eD2K/Kad and wait `arr.searchWaitSeconds`
+  (default 15 s) before returning the RSS XML feed.
+
+### Model Context Protocol (MCP)
+
+Turn on **Enable MCP server (POST /mcp)** (`mcp.enabled=true`) to expose a stateless Streamable
+HTTP JSON-RPC 2.0 MCP endpoint at `http://<host>:4711/mcp`:
+
+- Authenticate with `Authorization: Bearer <api-token>` or `X-API-Key: <api-token>`. Cross-site
+  browser `Origin` headers are rejected against DNS rebinding.
+- Exposes 17 tools covering status, paginated lists (downloads, uploads, shared files, servers),
+  server/Kad connectivity, search (`search_start` / `search_results`) and download control.
+  Destructive actions (`cancel_download`, `clear_completed_downloads`) require explicit
+  `confirm: true`.
+- For desktop AI clients that spawn a local stdio MCP server, run `njmule --mcp-bridge` (or with
+  `--remote-url http://<host>:4711/api/v1` and `NJMULE_API_TOKEN` set).
+
 ## Related pages
 
 - [Command line](./cli.mdx)

@@ -241,6 +241,7 @@ Right-click the downloads chosen. The commands that do not apply are greyed out,
 | **Cancel download** | Cancels the download after a question, deleting what was downloaded; see [Cancelling](#cancelling-and-undo). |
 | **Details** | Shows the [details pane](#the-details-pane). |
 | **Preview** | Opens what is downloaded so far in your video player; see [Preview](#preview). |
+| **Copy stream link** | Copies a scoped HTTP byte-range preview URL (`?token=…`, valid for 6 hours of inactivity, revoked on logout) to open in VLC, mpv or a browser from any computer; disabled for non-media files or guests. |
 | **Open Folder** | For a completed download: opens its folder, the file selected (in the desktop app on njMule's computer). |
 | **Comments...** | Your comment and rating of the file, and those of others; see [Comments](#comments-and-ratings). |
 | **Priority** ▸ | **Low**, **Normal**, **High** or **Auto**. Higher priorities ask for sources and start transfers first; **Auto** gives rare files a higher one. |
@@ -277,6 +278,13 @@ without one njMule says **Choose a video player in the settings first**. Until t
 file has arrived, it says **The start of the file has not arrived yet: try the preview again later**.
 **Try to download preview chunks first** makes a preview possible sooner; the option of the same name
 in Directories applies it to every download that can be previewed.
+
+For remote playback (for example from a NAS or Docker container), **Copy stream link** mints a
+time-limited stream token (6 hours idle TTL, max 16 per session, revoked on logout) and copies an
+HTTP byte-range URL (`200`/`206 Partial Content`) you can paste directly into VLC or mpv. Turn on
+**Prioritize missing bytes when seeking HTTP preview** (`download.seeking` in
+[Directories](../settings/directories.mdx#preview)) to prioritise blocks requested by a seek and
+wait up to 60 seconds for them to arrive.
 
 ### Comments and ratings
 
