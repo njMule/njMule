@@ -98,6 +98,12 @@ All notable changes to this project are documented here. The format follows
 - MiniMule now counts the completed downloads currently in the transfers list (resetting to 0 when
   completed downloads are cleared, and falling back to the session count only when **Auto clear
   completed downloads** is enabled) (#473).
+- Excessive memory usage and unresponsiveness with large shared file libraries (30,000+ files):
+  `known2_64.met` AICH block hashes are now indexed by file offset on disk, appended incrementally,
+  and loaded on demand instead of being kept wholly in RAM; `SharedFiles` avoids duplicating part
+  hashes per path, streams `known.met` on save, and eliminates an O(N²) scan when redating known
+  records; Kad keyword-cache invalidation is coalesced during hashing batches, and `GET /shared`
+  serializes directly without building an intermediate JSON value tree (#450).
 
 ## [0.9.0] - 2026-12-13
 
