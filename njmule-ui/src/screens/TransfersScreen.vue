@@ -18,6 +18,7 @@ import { computed, h, nextTick, onActivated, onDeactivated, onUnmounted, ref, wa
 import AddLinksDialog from '../dialogs/AddLinksDialog.vue';
 import CategoriesDialog from '../dialogs/CategoriesDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
+import { CONFIDENCE_META, confidenceRank, confidenceReasonsText, hasConfidenceBadge } from '../confidence';
 import { completedFile, copyStreamLink, filesHere, isMediaFile, openFile, preview, revealFile } from '../files';
 import { amount, duration, percent, rate, size } from '../format';
 import { t } from '../i18n';
@@ -477,6 +478,29 @@ const columns: ColumnDef<any, Download, any>[] = [
                 h(Icon, { name: state.icon }),
                 h('span', { class: 'ellipsis' }, t(state.key)),
             ]);
+        },
+    },
+    {
+        id: 'confidence',
+        header: t('nj.confidence.column'),
+        accessorFn: (d: Download) => d.confidence ?? 'clean',
+        size: 118,
+        minSize: 96,
+        sortFn: (a: any, b: any) =>
+            confidenceRank((a.original as Download).confidence) - confidenceRank((b.original as Download).confidence),
+        cell: ({ row }: any) => {
+            const d = row.original as Download;
+            const level = d.confidence;
+            if (!hasConfidenceBadge(level)) {
+                return '';
+            }
+            const meta = CONFIDENCE_META[level!];
+            const tip = confidenceReasonsText(level, d.confidenceReasons, d.containerVerdict, false, t);
+            const chip = h('span', { class: ['state-chip', meta.tone] }, [
+                h(Icon, { name: meta.icon }),
+                h('span', { class: 'ellipsis' }, t(meta.key)),
+            ]);
+            return tip === '' ? chip : h(Tip, { text: tip }, () => chip);
         },
     },
     {

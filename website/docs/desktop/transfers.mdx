@@ -60,6 +60,7 @@ Above the list:
 | **Speed** | The rate it downloads at now, or `—`. |
 | **Sources** | The sources sending now out of those known, as `6/48`; `—` once complete. |
 | **Status** | The state, on a chip with its own icon. |
+| **Confidence** | Warning-only assessment from container magic-byte sniffing, peer ratings, seen-file history and optional `FakeFileFilter.dat` rules, shown with an icon, text label and explanatory tooltip. |
 | **Remaining** | The time left at the current speed, then how much is missing, as `9:34 mins (102.1 MB)`; `—` for the time while nothing arrives. |
 | **Completed** | How much is downloaded (hidden at first). |
 | **Priority** | The download priority; an automatic one shows what it acts as, as **Auto [Hi]** (hidden at first). |
@@ -167,7 +168,9 @@ On the left is the download itself:
 - **The part map**, the whole file drawn from start to end, with its [legend](#the-part-map).
 - A note when you need to act: **No source has this file right now: njMule keeps asking the servers
   and Kad.**, **The disk is full: free some space and the download goes on by itself.**, or **The file could not be
-  written: resume to try again.**
+  written: resume to try again.** When container sniffing or fake-file heuristics flag a download
+  (for example an executable disguised under a video extension), an additional warning note lists
+  the detected reasons without stopping the transfer automatically.
 - Two buttons for what the state asks: **Pause** and **Stop** while it downloads or waits, **Pause**
   and **Add Sources...** with no source, **Resume** and **Stop** while paused, **Resume** once
   stopped, **Resume** and **Open Incoming Folder** after an error, **Pause** and **Open Incoming

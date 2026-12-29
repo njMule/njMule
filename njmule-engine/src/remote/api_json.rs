@@ -36,6 +36,7 @@ use crate::api::upload_info::{BanInfo, UploadInfo};
 use crate::config::bind_interface::Candidate;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule, time_text};
+use crate::files::container_sniffer::ContainerVerdict;
 use crate::files::file_types;
 use crate::files::part_file::PartMap;
 use crate::persist::preferences_codec;
@@ -44,6 +45,7 @@ use crate::remote::desktop_integration::Settings as DesktopSettings;
 use crate::remote::rate_history::Rate;
 use crate::remote::recent_log::Entry;
 use crate::remote::settings_file::WebView;
+use crate::search::fake_file_detector::Assessment;
 
 // The passwords the preferences hold, which never leave.
 const SECRETS: [&str; 3] = ["notify.smtpPassword", "proxy.password", "gluetun.apiKey"];
@@ -527,6 +529,27 @@ pub fn download(info: &DownloadInfo, with_parts: bool) -> Value {
     data
 }
 
+/// A download enriched with warning-only fake-file assessment and sniffed container verdict.
+pub fn download_assessed(
+    info: &DownloadInfo,
+    with_parts: bool,
+    assessment: &Assessment,
+    container_verdict: ContainerVerdict,
+) -> Value {
+    let mut data = download(info, with_parts);
+    if let Some(fields) = data.as_object_mut() {
+        fields.insert("confidence".to_owned(), json!(assessment.confidence.name()));
+        let reasons: Vec<&str> = assessment.reasons.iter().map(|r| r.code()).collect();
+        if !reasons.is_empty() {
+            fields.insert("confidenceReasons".to_owned(), json!(reasons));
+        }
+        if container_verdict != ContainerVerdict::Unknown {
+            fields.insert("containerVerdict".to_owned(), json!(container_verdict.name()));
+        }
+    }
+    data
+}
+
 /// The map of a download's parts.
 pub fn download_parts(info: &DownloadInfo) -> Value {
     json!({"hash": hash(&info.hash), "parts": parts(&info.parts)})
@@ -581,6 +604,22 @@ pub fn found(result: &SearchResult, known: Option<&str>) -> Value {
     let mut out = search_result(result);
     if let (Some(known), Some(fields)) = (known, out.as_object_mut()) {
         fields.insert("known".to_owned(), json!(known));
+    }
+    out
+}
+
+/// A search result enriched with warning-only fake-file assessment and seen-before indicator.
+pub fn found_assessed(result: &SearchResult, known: Option<&str>, assessment: &Assessment, seen_before: bool) -> Value {
+    let mut out = found(result, known);
+    if let Some(fields) = out.as_object_mut() {
+        fields.insert("confidence".to_owned(), json!(assessment.confidence.name()));
+        let reasons: Vec<&str> = assessment.reasons.iter().map(|r| r.code()).collect();
+        if !reasons.is_empty() {
+            fields.insert("confidenceReasons".to_owned(), json!(reasons));
+        }
+        if seen_before {
+            fields.insert("seenBefore".to_owned(), json!(true));
+        }
     }
     out
 }

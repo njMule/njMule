@@ -1230,6 +1230,22 @@ impl Engine {
         self.ask(|reply| Command::RateSpam(results, reply)).await.unwrap_or_default()
     }
 
+    /// Evaluates search results for fake-file heuristics and previously seen hashes.
+    pub async fn assess_search_results(
+        &self,
+        results: Vec<SearchResult>,
+    ) -> Vec<(crate::search::fake_file_detector::Assessment, bool)> {
+        self.ask(|reply| Command::AssessSearchResults(results, reply)).await.unwrap_or_default()
+    }
+
+    /// Evaluates downloads for fake-file heuristics and container sniffing.
+    pub async fn assess_downloads(
+        &self,
+        downloads: Vec<DownloadInfo>,
+    ) -> Vec<(crate::search::fake_file_detector::Assessment, crate::files::container_sniffer::ContainerVerdict)> {
+        self.ask(|reply| Command::AssessDownloads(downloads, reply)).await.unwrap_or_default()
+    }
+
     /// Marks results as spam, or as not spam, and keeps the marks; answers them all.
     pub async fn mark_spam(&self, results: Vec<SearchResult>, is_spam: bool) -> SpamMarks {
         self.ask(|reply| Command::MarkSpam(results, is_spam, reply)).await.unwrap_or_default()
@@ -1740,6 +1756,25 @@ impl NjMuleEngine for Engine {
 
     fn rate_spam(&self, results: Vec<SearchResult>) -> impl Future<Output = Vec<SearchResult>> + Send {
         Engine::rate_spam(self, results)
+    }
+
+    fn assess_search_results(
+        &self,
+        results: Vec<SearchResult>,
+    ) -> impl Future<Output = Vec<(crate::search::fake_file_detector::Assessment, bool)>> + Send {
+        Engine::assess_search_results(self, results)
+    }
+
+    fn assess_downloads(
+        &self,
+        downloads: Vec<DownloadInfo>,
+    ) -> impl Future<
+        Output = Vec<(
+            crate::search::fake_file_detector::Assessment,
+            crate::files::container_sniffer::ContainerVerdict,
+        )>,
+    > + Send {
+        Engine::assess_downloads(self, downloads)
     }
 
     fn mark_spam(&self, results: Vec<SearchResult>, is_spam: bool) -> impl Future<Output = SpamMarks> + Send {

@@ -1557,7 +1557,18 @@ async fn search_results<E: NjMuleEngine>(
     // A search the server holds more results of waits for them to be asked: nothing comes until then.
     let running = collected(&searches).running(id) && !more;
     let known = Known::now(&engine).await;
-    let results: Vec<Value> = rated.iter().map(|result| api_json::found(result, known.of(&result.hash))).collect();
+    let assessments = engine.assess_search_results(rated.clone()).await;
+    let results: Vec<Value> = rated
+        .iter()
+        .enumerate()
+        .map(|(i, result)| {
+            if let Some((assessment, seen_before)) = assessments.get(i) {
+                api_json::found_assessed(result, known.of(&result.hash), assessment, *seen_before)
+            } else {
+                api_json::found(result, known.of(&result.hash))
+            }
+        })
+        .collect();
     Ok(Json(json!({"id": id, "running": running, "more": more, "results": results})))
 }
 
@@ -1757,7 +1768,20 @@ async fn downloads<E: NjMuleEngine>(
     Query(query): Query<BTreeMap<String, String>>,
 ) -> Json<Value> {
     let with_parts = query.get("include").is_some_and(|include| include == "parts");
-    Json(Value::Array(engine.downloads().await.iter().map(|info| api_json::download(info, with_parts)).collect()))
+    let list = engine.downloads().await;
+    let assessments = engine.assess_downloads(list.clone()).await;
+    Json(Value::Array(
+        list.iter()
+            .enumerate()
+            .map(|(i, info)| {
+                if let Some((assessment, verdict)) = assessments.get(i) {
+                    api_json::download_assessed(info, with_parts, assessment, *verdict)
+                } else {
+                    api_json::download(info, with_parts)
+                }
+            })
+            .collect(),
+    ))
 }
 
 async fn sources<E: NjMuleEngine>(State(engine): State<E>) -> Json<Value> {
@@ -1789,7 +1813,12 @@ async fn cancel_download<E: NjMuleEngine>(
 
 async fn download<E: NjMuleEngine>(State(engine): State<E>, Path(hash): Path<String>) -> Result<Json<Value>, ApiError> {
     let info = known_download(&engine, file_hash(&hash)?).await?;
-    Ok(Json(api_json::download(&info, false)))
+    let assessments = engine.assess_downloads(vec![info.clone()]).await;
+    let json_val = match assessments.first() {
+        Some((assessment, verdict)) => api_json::download_assessed(&info, false, assessment, *verdict),
+        None => api_json::download(&info, false),
+    };
+    Ok(Json(json_val))
 }
 
 async fn download_parts<E: NjMuleEngine>(
