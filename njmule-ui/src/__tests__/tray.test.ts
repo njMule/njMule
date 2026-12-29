@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
-import type { Connection, RateSample, Status } from '../model/engine';
-import { glanceOf, stateKey, stateLine, tooltipOf, type Glance } from '../tray';
+import type { Connection, Download, RateSample, Status } from '../model/engine';
+import { completedOf, glanceOf, stateKey, stateLine, tooltipOf, type Glance } from '../tray';
 
 const words = (key: string) => `<${key}>`;
 const rate = (bytesPerSecond: number) => `${bytesPerSecond} B/s`;
@@ -19,6 +19,10 @@ function status(down: number, up: number, free?: number): Status {
 describe('njMule at a glance for the notification area', () => {
     let glance: Glance;
     let text = '';
+    let listed: Pick<Download, 'status'>[] = [];
+    let sessionCompleted = 0;
+    let autoClear = false;
+    let shownCompleted = 0;
 
     it('should keep the last half minute of the rates', () => {
         whenTheGlanceIsTaken(status(10, 5), samples(45));
@@ -59,12 +63,36 @@ describe('njMule at a glance for the notification area', () => {
         thenTheWordsAre('njMule - <IDS_PW_CON_DOWNLBL>: 10 B/s | <IDS_PW_CON_UPLBL>: 5 B/s');
     });
 
+    it('should count only completed downloads on the list when auto-clear is off', () => {
+        givenDownloads(['downloading', 'complete', 'paused', 'complete'], 5, false);
+        whenMiniMuleCountsCompletedDownloads();
+        thenMiniMuleShowsCompleted(2);
+    });
+
+    it('should reset to zero once completed downloads are cleared from the list', () => {
+        givenDownloads(['downloading', 'paused'], 3, false);
+        whenMiniMuleCountsCompletedDownloads();
+        thenMiniMuleShowsCompleted(0);
+    });
+
+    it('should count session completions when auto-clear is on', () => {
+        givenDownloads(['downloading'], 4, true);
+        whenMiniMuleCountsCompletedDownloads();
+        thenMiniMuleShowsCompleted(4);
+    });
+
     function samples(count: number): RateSample[] {
         return Array.from({ length: count }, (_, i) => ({ down: i, up: i }));
     }
 
     function givenAGlance(connection: Connection, online: boolean): void {
         glance = glanceOf(connection, online, status(10, 5), 0, []);
+    }
+
+    function givenDownloads(statuses: Download['status'][], completedInSession: number, clearAutomatically: boolean) {
+        listed = statuses.map((s) => ({ status: s }));
+        sessionCompleted = completedInSession;
+        autoClear = clearAutomatically;
     }
 
     function whenTheGlanceIsTaken(s: Status, rates: RateSample[]): void {
@@ -83,6 +111,10 @@ describe('njMule at a glance for the notification area', () => {
         text = tooltipOf(glance, words, rate);
     }
 
+    function whenMiniMuleCountsCompletedDownloads(): void {
+        shownCompleted = completedOf(listed, sessionCompleted, autoClear);
+    }
+
     function thenItDraws(count: number, oldest: number): void {
         expect(glance.rates).toHaveLength(count);
         expect(glance.rates[0]?.down).toBe(oldest);
@@ -94,5 +126,9 @@ describe('njMule at a glance for the notification area', () => {
 
     function thenTheWordsAre(expected: string): void {
         expect(text).toBe(expected);
+    }
+
+    function thenMiniMuleShowsCompleted(expected: number): void {
+        expect(shownCompleted).toBe(expected);
     }
 });
