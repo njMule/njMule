@@ -42,9 +42,10 @@ network.
   asked for one at a time (A4AF), and sources are asked again over UDP to spare connections.
 - **Download control**: priorities (Low, Normal, High or Auto), pause, stop and resume, a cancel
   that asks first and can be undone for a few seconds, new downloads paused and the next one started
-  when one ends, preview of the first and last parts in your video player, renaming, and tidy file
-  names. Downloads that receive nothing for a number of days can be deleted by themselves (off by
-  default).
+  when one ends, preview of the first and last parts in your video player, HTTP byte-range preview
+  streaming (with optional download seeking), endgame slow-source trimming, behavioural transfer
+  guards, renaming, and tidy file names. Downloads that receive nothing for a number of days can be
+  deleted by themselves (off by default).
 - **Uploads** through a queue scored by waiting time, credits and file priority (with waiting
   times preserved across restarts and brief disconnections), with secure identification, so that
   your credits with other clients stay yours; bans for clients that ask too often.
@@ -59,8 +60,9 @@ The serverless network, alongside eD2K or alone.
 - A routing table of contacts, keyword and source lookups, and the publishing of your shared files
   and of their comments and ratings (notes).
 - Firewall checks of the TCP and the UDP port, and **Recheck Firewall** on request.
-- Firewalled clients reached through *buddies* and callbacks; firewalled yourself, njMule finds a
-  buddy so that others can still reach you.
+- Firewalled clients reached through *buddies* and callbacks; firewalled yourself, njMule dials
+  multiple buddy offers in parallel and remembers recent offers in `kadbuddies.dat`, while open
+  nodes can serve multiple firewalled peers simultaneously with per-buddy relay budgets.
 - Joining from the contacts shipped with njMule, from a `nodes.dat` file or address, from a client
   you know, or through the eD2K clients you meet.
 - An estimate of the users and files of the network, beside those of the servers.
@@ -77,7 +79,8 @@ More in [Network](desktop/network.mdx) and [Servers and Kad](network/servers-and
 
 - **Shared folders**, with their subfolders if you want, watched so that new and changed files are
   shared within seconds; the incoming folder is always shared. Shared files are hashed once and
-  remembered.
+  remembered, with an optional per-volume **hashing disk load limit** to avoid saturating HDDs or
+  NAS drives.
 - **Safe by default**: njMule asks before sharing a whole drive, your user folder or a system folder,
   lets you exclude files by name or glob pattern across every shared folder, and never shares
   private folders, its own configuration, backup and temporary files, or the files other programs
@@ -165,10 +168,12 @@ More in [Web interface](web/overview.mdx), [Security](web/security.mdx),
 
 - **IPv6** alongside IPv4, for clients and sources.
 - **Connections through routers** between two firewalled clients, over QUIC or uTP.
-- **Port forwarding** with UPnP, NAT-PMP or PCP, and a **port test** that tells whether others can
-  reach you.
-- **Proxies**: SOCKS 4 and 5, with or without credentials, and HTTP CONNECT; with SOCKS 5 the UDP of
-  Kad, clients and servers goes through the proxy too.
+- **Port forwarding** with UPnP, NAT-PMP or PCP, optional **Gluetun VPN port sync** for Docker
+  sidecar setups, an automatic **reachability watch** while firewalled, and a **port test** that
+  tells whether others can reach you.
+- **Proxies**: SOCKS 4 and 5, with or without credentials, HTTP CONNECT, and optional **DNS over
+  HTTPS (RFC 8484)** through the proxy to prevent local DNS leaks; with SOCKS 5 the UDP of Kad,
+  clients and servers goes through the proxy too.
 - **A network interface to bind to**, such as a VPN: njMule stays offline while it is gone and comes
   back by itself.
 - **IP filter**: `ipfilter.dat`, PeerGuardian and P2B lists, updated from up to 16 addresses, with a
@@ -211,6 +216,9 @@ More in [Statistics](desktop/statistics.mdx).
   `njmule --remote`.
 - **Remote-control API** in JSON, with the engine's events as a stream, described by an OpenAPI
   document.
+- **Self-hosting integrations** (opt-in): a **Sonarr/Radarr bridge** (qBittorrent v2 download client
+  and Torznab indexer over eD2K/Kad) and a **Model Context Protocol (MCP) server** (`POST /mcp` and
+  `njmule --mcp-bridge`).
 
 More in [Scheduler](settings/scheduler.mdx), [Programs run on events](settings/events.mdx),
 [Notifications](settings/notifications.mdx), [Command line](server/cli.mdx) and

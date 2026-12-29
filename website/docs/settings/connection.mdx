@@ -52,6 +52,7 @@ may take a few minutes; with Kad off, UDP is not tested.
 | **Use the Kad network** | On | Uses Kad. Turning it on starts Kad at once; turning it off stops it. Key `net.kad.enabled`. Also in the web interface. |
 | **Autoconnect on startup** | On | Connects to a known eD2K server and starts Kad when njMule starts, for the networks that are on. Key `net.autoConnect`. Also in the web interface. |
 | **Reconnect on loss** | On | Connects to a server again when the connection to the server is lost. Key `net.reconnect`. Also in the web interface. |
+| **Recheck reachability automatically while firewalled** | Off | While LowID or firewalled on Kad, schedules progressive reachability rechecks (2, 10, 30 and 60 minutes) and promotes an eD2K session to HighID when live evidence shows the ports are open (Kad opening, public inbound IPv4 peers or a passing port test). Key `net.reachabilityWatch`. Also in the web interface. |
 | **Protocol obfuscation** | **Requested** | How njMule hides its eD2K and Kad traffic from simple inspection: **Disabled**, **Supported**, **Requested** or **Required**; see [Obfuscation modes](#obfuscation-modes). Applies at once. Key `security.obfuscation`: `DISABLED`, `SUPPORTED`, `REQUESTED` or `REQUIRED`. Also in the web interface. |
 | **Network interface** | **Any** | The network interface every connection goes through. *Connections go only through this interface. If it goes away, for example when a VPN drops, njMule stays offline until it is back.* See [Network interface](#network-interface). Waits for **Apply and reconnect**. Key `net.bindInterface`. Also in the web interface. |
 
@@ -87,6 +88,7 @@ the interface's name, its display name, or one of its IPv4 addresses; empty mean
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Max. connections** | `500` | Connections open at once at most, incoming ones included. A whole number from 1 to 10,000. Key `net.maxConnections`. Also in the web interface. |
+| **Max. Kad buddies served** | `0` (automatic) | How many firewalled Kad nodes this open node may serve as a buddy at once (at most one per IP, with a 64 KiB/min relay budget per buddy). `0` chooses 4–128 automatically by upload capacity, capped at one tenth of **Max. connections**. Key `kad.maxServedBuddies`. Also in the web interface. |
 | **Max. new connections / 5 secs.** | `20` | Incoming connections taken in five seconds at most. A whole number from 1 to 1,000. Key `net.newConnectionsPer5s`. Also in the web interface. |
 | **Max. Sources/File** | `400` | Sources kept for one download at most. A whole number from 1 to 10,000. Key `download.maxSourcesPerFile`. Also in the web interface. |
 | **Queue size** | `5000` | Clients waiting in your upload queue at most. A whole number from 100 to 100,000. Key `upload.queueSize`. Also in the web interface. |
@@ -94,3 +96,17 @@ the interface's name, its display name, or one of its IPv4 addresses; empty mean
 
 A [scheduler](scheduler.mdx) rule can change **Max. connections** and **Max. Sources/File** at the
 times you choose.
+
+## Gluetun VPN port sync
+
+When njMule shares a VPN container's network namespace with a Gluetun sidecar, it can poll Gluetun's
+control server every 60 seconds and keep its TCP and UDP ports in sync with the VPN's forwarded port.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Sync forwarded port from Gluetun** | Off | Polls Gluetun's `/v1/portforward` (falling back to `/v1/openvpn/portforwarded` on 404), VPN status and public IP, rebinding TCP and UDP automatically when the assigned port changes and triggering reachability checks. Key `gluetun.enabled`. Also in the web interface. |
+| **Gluetun control server URL** | `http://127.0.0.1:8000` | Base `http` or `https` URL of the Gluetun control server. Can be overridden with `NJMULE_GLUETUN_URL`. Key `gluetun.url`. Also in the web interface. |
+| **Gluetun API key** | empty | Optional `X-API-Key` secret for the Gluetun control server. Stored as a secret and never returned by the remote-control API; can be overridden via `NJMULE_GLUETUN_API_KEY`, `NJMULE_GLUETUN_API_KEY_FILE` or `/run/secrets/njmule_gluetun_api_key`. Key `gluetun.apiKey`. Also in the web interface. |
+
+See [Docker: Gluetun VPN port sync](../getting-started/install-docker.mdx#gluetun-vpn-port-sync) for
+a sidecar setup example.

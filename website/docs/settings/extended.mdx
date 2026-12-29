@@ -35,3 +35,18 @@ folder. They leave out the files njMule rebuilds by itself, such as the AICH has
 index, and the settings of the desktop app, which are kept in a folder of their own. Unless this
 option is 0, njMule also backs the configuration up before a new version of itself first uses it.
 [Backups](../data/backups.mdx) tells how to restore one.
+
+## Sonarr / Radarr bridge
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Enable Sonarr / Radarr bridge** | Off | Exposes an opt-in qBittorrent Web API v2 subset (`/api/v2/*`) backed by the eD2K download queue and a Torznab indexer (`/torznab/api`) backed by live eD2K/Kad searches on the web interface, authenticated with the REST API token. Key `arr.enabled`. Also in the web interface. |
+| **Search wait (seconds)** | `15` | How long the Torznab indexer waits for live eD2K/Kad search results before returning the RSS feed (3–60 seconds). Key `arr.searchWaitSeconds`. Also in the web interface. |
+
+## Model Context Protocol (MCP)
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Enable MCP server (POST /mcp)** | Off | Exposes a stateless Streamable HTTP JSON-RPC 2.0 MCP endpoint at `POST /mcp` on the web interface, authenticated with the REST API token (`Authorization: Bearer` or `X-API-Key`) and protected against cross-site DNS rebinding. Also usable over stdio via `njmule --mcp-bridge`. Key `mcp.enabled`. Also in the web interface. |
+
+See [Remote control](../server/remote-control.mdx#integrations) for usage examples of both bridges.
