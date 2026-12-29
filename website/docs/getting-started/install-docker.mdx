@@ -156,6 +156,23 @@ network: to let njMule ask the router itself, run the container with `--network 
 `-p` options are not needed). If you change the ports in the options, publish the new ones unchanged,
 such as `-p 5000:5000/tcp`. See [Ports and firewalls](../network/ports.mdx).
 
+### Gluetun VPN port sync
+
+If you run njMule behind a [Gluetun](https://github.com/qdm12/gluetun) VPN container
+(`network_mode: "service:gluetun"`), enable **Sync forwarded port from Gluetun** in
+**Options → [Connection](../settings/connection.mdx#gluetun-vpn-port-sync)** (or set
+`gluetun.enabled=true` in `njmule.properties`). njMule polls Gluetun's control server every 60
+seconds and automatically rebinds both its TCP and UDP ports whenever the VPN assigns a new
+forwarded port.
+
+You can supply the control server URL and API key via Docker environment variables or secrets
+without storing the key in `njmule.properties`:
+
+- `NJMULE_GLUETUN_URL`: overrides `gluetun.url` (defaults to `http://127.0.0.1:8000`).
+- `NJMULE_GLUETUN_API_KEY`: sets the `X-API-Key` header directly.
+- `NJMULE_GLUETUN_API_KEY_FILE`: reads the key from the first line of the given file; if unset,
+  njMule automatically checks `/run/secrets/njmule_gluetun_api_key`.
+
 ## Web interface options
 
 Options after the image name replace the default ones, so repeat those you keep:

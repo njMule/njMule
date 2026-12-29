@@ -155,7 +155,8 @@ See [Web interface](../web/overview.mdx), [Security](../web/security.mdx) and
 | Option | What it does |
 |---|---|
 | `--remote <command>...` | Runs a command in the njMule running on this configuration through its API; `--remote help` lists the commands |
-| `--remote-url <url>` | The API of another njMule, as `http://192.0.2.10:4711/api/v1`: with `--remote` the command runs there. Without it `njmule` refuses it: `njmule-gui --remote-url <url>` shows that njMule in the desktop app's window |
+| `--remote-url <url>` | The API of another njMule, as `http://192.0.2.10:4711/api/v1`: with `--remote` or `--mcp-bridge` the command runs there. Without them `njmule` refuses it: `njmule-gui --remote-url <url>` shows that njMule in the desktop app's window |
+| `--mcp-bridge` | Bridges newline-delimited JSON-RPC 2.0 MCP messages between stdin/stdout and a running njMule's `POST /mcp` endpoint (using `--remote-url` + `NJMULE_API_TOKEN`, or the local profile's web port and `api-token`) |
 | `--api-token` | Prints the API token, making one if there is none |
 | `--new-api-token` | Replaces the API token, prints the new one and exits; the old one stops working |
 
@@ -216,6 +217,8 @@ njMule refuses, with a usage error, options that would be silently ignored toget
   `--webui-guest-password-file` and `--webui-no-guest` need `--webui-password`,
   `--webui-password-file` or `--service=install`; the last two not together.
 - `--service` comes alone, besides `--log-level` and, for `install`, the web interface options.
+- `--mcp-bridge` combines only with `--config-dir`, `--remote-url` and `--log-level`, and never
+  with links.
 
 ## Exit codes
 
@@ -231,7 +234,8 @@ njMule refuses, with a usage error, options that would be silently ignored toget
 
 | Variable | What it does |
 |---|---|
-| `NJMULE_API_TOKEN` | The API token of the other njMule, for `--remote-url` (and for `njmule-gui --remote-url`, before the token of a connection it remembers) |
+| `NJMULE_API_TOKEN` | The API token of the other njMule, for `--remote-url` (with `--remote`, `--mcp-bridge`, or `njmule-gui --remote-url`, before the token of a connection it remembers) |
+| `NJMULE_GLUETUN_URL`, `NJMULE_GLUETUN_API_KEY`, `NJMULE_GLUETUN_API_KEY_FILE` | Override the Gluetun control server URL and `X-API-Key` when [Gluetun VPN port sync](../getting-started/install-docker.mdx#gluetun-vpn-port-sync) is enabled (falls back to `/run/secrets/njmule_gluetun_api_key`) |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Linux: where the configuration, data, logs and cache go, when set to an absolute path (`njmule` is the folder inside each) |
 | `XDG_DOWNLOAD_DIR` | Linux: the folder in which the completed downloads' folder `njMule` is made; otherwise the one of `~/.config/user-dirs.dirs`, else `~/Downloads` |
 | `NJMULE_INSTALL_KIND` | Set by the Docker image (`docker`), so that the update check tells to pull a new image; leave it alone |

@@ -80,6 +80,11 @@ by the server makes Kad check its firewall again, and one seen by Kad makes njMu
 server again, so that both know where to reach you. The log says so, for example `Our public
 address changed from 198.51.100.7 to 203.0.113.42: Kad checks its firewall again`.
 
+If you turn on **Recheck reachability automatically while firewalled** (`net.reachabilityWatch`,
+off by default in [Connection options](../settings/connection.mdx#network)), njMule also runs
+progressive reachability rechecks (2, 10, 30 and 60 minutes) while LowID or Kad firewalled and
+automatically promotes your eD2K session to HighID when live evidence shows your ports opened.
+
 ## The network cards
 
 The top of **Network** holds three cards, each with what to do next:
@@ -88,7 +93,7 @@ The top of **Network** holds three cards, each with what to do next:
 |---|---|---|
 | **eD2K** | Reachable or not (HighID or LowID), the server, its users and files | **Connect** / **Disconnect**, **Choose another server…** |
 | **Kad** | Reachable or not (open or firewalled), the contacts, the UDP state | **Connect** / **Disconnect**, **Recheck Firewall** |
-| **Ports** | `TCP 4662 · UDP 4672` (UDP while Kad runs), what the router answered through **UPnP**, your IPv6 address when you have one, whether **NAT traversal** is on | **Test Ports**, **Options** |
+| **Ports** | `TCP 4662 · UDP 4672` (UDP while Kad runs), what the router answered through **UPnP**, Gluetun VPN port-sync status when enabled, your IPv6 address when you have one, whether **NAT traversal** is on | **Test Ports**, **Options** |
 
 <Screenshot
     id="servers"
@@ -266,6 +271,9 @@ when you have one, is reachable without NAT.
   DSM firewall yourself. See [Synology](../getting-started/install-synology.mdx).
 - **Network interface**: when njMule is bound to a VPN, the ports must be open at the VPN, not in
   your home router. See [Binding to an interface](./bind-interface.mdx#port-forwarding-with-a-vpn).
+  When running alongside a Gluetun VPN container, turn on **Gluetun VPN port sync** in
+  [Connection options](../settings/connection.mdx#gluetun-vpn-port-sync) so njMule follows dynamic
+  VPN port assignments automatically.
 
 ## Related pages
 

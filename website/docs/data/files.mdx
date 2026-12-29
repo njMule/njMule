@@ -21,7 +21,7 @@ will be overwritten.
 
 | File | Holds | Format |
 |---|---|---|
-| `njmule.properties` | Every preference of the engine, one `key=value` per line, sorted. A value that is not valid falls back to its default with a warning in the log; keys this version does not know are kept. It also holds the proxy and SMTP passwords as typed, so it is readable by its owner only on Linux and macOS, its backup `njmule.properties.bak` too. | njMule |
+| `njmule.properties` | Every preference of the engine, one `key=value` per line, sorted. A value that is not valid falls back to its default with a warning in the log; keys this version does not know are kept. It also holds secrets (proxy, SMTP and Gluetun API key) as typed, so it is readable by its owner only on Linux and macOS, its backup `njmule.properties.bak` too. | njMule |
 | `webui.properties` | The [web interface](../web/overview.mdx): on or off, port, other computers allowed, the password and guest password (as hashes only), the remote-control API, the host names and trusted proxies. Readable by its owner only on Linux and macOS. | njMule |
 | `scheduler.properties` | The rules of the [scheduler](../settings/scheduler.mdx). | njMule |
 | `categories.properties` | The download [categories](../desktop/categories.mdx): name, incoming folder, tint, priority, file name patterns. | njMule |
@@ -37,6 +37,7 @@ will be overwritten.
 | `ipfilter.dat` | The [IP filter](../network/ip-filter.mdx), joined from its lists. | eMule |
 | `key_index.dat`, `src_index.dat`, `load_index.dat` | The Kad index: keywords and sources other nodes published to you, and the load of the nodes of your keywords. Saved when Kad stops and every half hour, read back only as far as still alive. | eMule |
 | `notes_index.dat` | The file comments and ratings other nodes published to you on Kad. | njMule, in the format of `src_index.dat` |
+| `kadbuddies.dat` | Recent Kad buddy offers and your last firewall verdict, so a firewalled node can contact known buddies right away on reconnect. | njMule |
 
 ### Identity
 

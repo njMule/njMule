@@ -81,8 +81,12 @@ Kad UDP goes straight to the network: an HTTP proxy carries TCP only
 - **Incoming connections.** Other clients connect to your own ports, never through the proxy.
   Servers see the proxy's address and check that one for a HighID, so you will usually get a
   LowID (see [Ports](./ports.mdx#highid-and-lowid)).
-- **Name lookups.** The names of servers and of web lists are looked up by your computer, then
-  the proxy is asked to connect.
+- **Name lookups (unless DNS over HTTPS is on).** By default, auxiliary host names (such as
+  dynamic eD2K servers or ed2k link source hosts) are looked up by your computer before the proxy
+  connects. Turn on **Resolve host names via DNS over HTTPS** (`proxy.dohEnabled` in
+  [Proxy options](../settings/proxy.mdx)) to route those lookups through the proxy using RFC 8484
+  DNS over HTTPS (defaulting to `https://1.1.1.1/dns-query`), preventing local DNS leaks while
+  keeping `.local`, `.lan` and `localhost` names on the system resolver.
 - **Port forwarding.** UPnP, NAT-PMP and PCP talk to your own router on the local network.
 - **NAT traversal** is off with a proxy, since other clients would see the proxy's address (see
   [NAT traversal](./nat-traversal.mdx)).

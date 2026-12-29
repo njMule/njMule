@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-import type { Connection, RateSample, Status } from './model/engine';
+import type { Connection, Download, RateSample, Status } from './model/engine';
 
 // njMule at a glance for the notification area: the icon's tooltip, its menu and MiniMule. The window tells it the
 // shell at each change; the small windows show it as they open, and MiniMule every second while it is open.
@@ -16,12 +16,27 @@ export interface Glance {
     online: boolean;
     down: number;
     up: number;
-    /** The downloads completed since njMule started. */
+    /** The completed downloads shown by MiniMule: those still on the list, or this session's when auto-clear is on. */
     completed: number;
     /** The free space where the downloads go, in bytes; null while unknown. */
     free: number | null;
     /** The rates of the last half minute, the newest last. */
     rates: RateSample[];
+}
+
+/**
+ * The completed downloads MiniMule shows: those still on the downloads list, or the ones finished in this session
+ * when completed downloads are cleared automatically.
+ */
+export function completedOf(
+    downloads: readonly Pick<Download, 'status'>[],
+    sessionCompleted: number,
+    autoClear: boolean,
+): number {
+    if (autoClear) {
+        return sessionCompleted;
+    }
+    return downloads.filter((d) => d.status === 'complete').length;
 }
 
 /** The glance of the engine's state: {@code online} on either network, the rates kept so far. */

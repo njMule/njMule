@@ -75,6 +75,7 @@ and counts again.
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Try to download preview chunks first** | Off | Every download that can be played fetches its first and last parts first, so that it can be previewed early. One download can do the same from its own menu. Key `download.previewFirst`. Also in the web interface. |
+| **Prioritize missing bytes when seeking HTTP preview** | Off | When an external player or browser seeks into an unfinished download via the HTTP preview stream, temporarily raises the priority of the requested blocks in the part file and waits up to 60 seconds before returning `503 Service Unavailable`. Key `download.seeking`. Also in the web interface. |
 | **Video Player** | empty | The program **Preview** opens a download with, typed or chosen with **Browse...**, then its arguments in the small field beside it. njMule starts the program with the arguments, apart by spaces, then the path of the data downloaded so far, without a shell. Keys `preview.player` and `preview.args`. Also in the web interface, typed only; **Preview** starts the player only in the desktop app on the computer njMule runs on. |
 
 An argument of the player cannot hold a space. With no player set, **Preview** says so.
@@ -85,3 +86,4 @@ An argument of the player cannot hold a space. With no player set, **Preview** s
 | --- | --- | --- |
 | **See My Shared Files/Directories** | **Nobody** | Who may see the list of your shared files when they ask for it: **Everybody**, **Friends** or **Nobody**. Your files are shared whatever you choose; this is only about the list. Key `share.visibleTo`: `EVERYBODY`, `FRIENDS` or `NOBODY`. Also in the web interface. |
 | **Exclude from sharing** | empty | File names or patterns to leave out of sharing across every shared folder (including Incoming), one per line: `*` matches any characters and `?` matches one, ignoring case; a leading dot such as `.srt` matches `*.srt`; `#` starts a comment. Matching files are neither hashed nor shared, and changing the list rescans at once. At most 4,096 characters. Key `share.exclude`. Also in the web interface. |
+| **Hashing disk load limit (%)** | `100` | Caps the share of blocking disk read time used per storage volume while hashing shared files (10–100%), inserting proportional pauses so indexing large libraries on HDDs or NAS volumes does not saturate the disk. `100` disables throttling. Key `files.hashingDiskLoad`. Also in the web interface. |
