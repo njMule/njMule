@@ -193,6 +193,14 @@ pub struct Preferences {
     pub gluetun_api_key: String,
     /// Serves the Model Context Protocol endpoint (`POST /mcp`) on the web interface.
     pub mcp_enabled: bool,
+    /// Global PowerShare mode (`OFF`, `AUTO`, `ON`).
+    pub power_share: crate::upload::power_share::PowerShareGlobal,
+    /// Maximum percentage of upload slots PowerShare may occupy while normal peers wait (10-95).
+    pub power_share_slot_percent: u32,
+    /// Number of complete copies uploaded before automatic PowerShare stops (`0` = unlimited).
+    pub power_share_stop_copies: u32,
+    /// Optional keyword filter for automatic PowerShare (comma, pipe or newline separated).
+    pub power_share_keywords: String,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -280,6 +288,10 @@ impl Default for Preferences {
             gluetun_url: crate::upnp::gluetun_port_sync::DEFAULT_URL.to_owned(),
             gluetun_api_key: String::new(),
             mcp_enabled: false,
+            power_share: crate::upload::power_share::PowerShareGlobal::Off,
+            power_share_slot_percent: crate::upload::power_share::DEFAULT_SLOT_PERCENT,
+            power_share_stop_copies: crate::upload::power_share::DEFAULT_STOP_COPIES,
+            power_share_keywords: String::new(),
         }
     }
 }
@@ -373,6 +385,20 @@ impl Preferences {
         self.gluetun_api_key = strip(&self.gluetun_api_key).to_owned();
         if self.gluetun_enabled || !self.gluetun_url.is_empty() {
             crate::upnp::gluetun_port_sync::validate_url(&self.gluetun_url)?;
+        }
+        range(
+            "powerShareSlotPercent",
+            self.power_share_slot_percent,
+            crate::upload::power_share::MIN_SLOT_PERCENT,
+            crate::upload::power_share::MAX_SLOT_PERCENT,
+        )?;
+        range("powerShareStopCopies", self.power_share_stop_copies, 0, crate::upload::power_share::MAX_STOP_COPIES)?;
+        self.power_share_keywords = strip(&self.power_share_keywords).to_owned();
+        if too_long(&self.power_share_keywords, crate::upload::power_share::MAX_KEYWORDS_LEN) {
+            return Err(format!(
+                "powerShareKeywords must be at most {} characters",
+                crate::upload::power_share::MAX_KEYWORDS_LEN
+            ));
         }
         Ok(self)
     }

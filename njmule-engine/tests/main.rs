@@ -244,6 +244,7 @@ mod peer_transfer_test;
 mod port_check_test;
 mod port_forwarding_test;
 mod ports_engine_test;
+mod power_share_test;
 mod preferences_codec_test;
 mod preferences_ip_filter_lists_test;
 mod preferences_test;

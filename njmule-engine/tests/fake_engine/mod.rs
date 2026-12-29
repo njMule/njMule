@@ -465,6 +465,15 @@ impl NjMuleEngine for FakeEngine {
         false
     }
 
+    async fn set_power_share(
+        &self,
+        hash: [u8; 16],
+        mode: njmule_engine::upload::power_share::PowerShareFileMode,
+    ) -> bool {
+        self.with(|fake| fake.calls.push(format!("powerShare {} {}", hex::encode(hash), mode.name())));
+        false
+    }
+
     async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.add_download_in(link, None, paused).await
     }

@@ -679,12 +679,16 @@ pub fn search_result(result: &SearchResult) -> Value {
 /// Direct-serializable view of a [`SharedFileInfo`] for `GET /shared`, avoiding an intermediate `serde_json::Value`
 /// tree for large shared libraries.
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SharedFileJson<'a> {
     hash: String,
     name: &'a str,
     size: u64,
     path: String,
     priority: &'static str,
+    power_share: &'static str,
+    power_share_active: bool,
+    complete_sources: Option<u32>,
     link: String,
     statistics: SharedStatisticsJson,
 }
@@ -708,6 +712,9 @@ pub fn shared_file_json(file: &SharedFileInfo) -> SharedFileJson<'_> {
         size: file.size,
         path: file.path.display().to_string(),
         priority: file.priority.name(),
+        power_share: file.power_share.name(),
+        power_share_active: file.power_share_active,
+        complete_sources: file.complete_sources,
         link: file.link().to_uri(),
         statistics: SharedStatisticsJson {
             requests: statistics.requests,
@@ -728,6 +735,9 @@ pub fn shared_file(file: &SharedFileInfo) -> Value {
         "size": file.size,
         "path": file.path.display().to_string(),
         "priority": file.priority.name(),
+        "powerShare": file.power_share.name(),
+        "powerShareActive": file.power_share_active,
+        "completeSources": file.complete_sources,
         "link": file.link().to_uri(),
         "statistics": {
             "requests": statistics.requests,

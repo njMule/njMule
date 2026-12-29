@@ -188,6 +188,9 @@ pub fn shared() -> SharedFileInfo {
         size: 5000,
         path: PathBuf::from("shared").join("talk.bin"),
         priority: UploadPriority::VeryLow,
+        power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
+        power_share_active: false,
+        complete_sources: None,
         statistics: Statistics {
             requests: 4,
             accepted: 2,

@@ -194,6 +194,8 @@ pub enum Command {
     RenameSharedFile([u8; 16], String, oneshot::Sender<Result<bool, String>>),
     /// Sets the upload priority of a shared file; false for a file not shared.
     SetUploadPriority([u8; 16], UploadPriority, oneshot::Sender<bool>),
+    /// Sets the per-file PowerShare mode of a shared file; false for a file not shared.
+    SetPowerShare([u8; 16], crate::upload::power_share::PowerShareFileMode, oneshot::Sender<bool>),
     /// The folders shared alone, then those shared with their subfolders.
     SharedDirectories(oneshot::Sender<Vec<SharedDirectory>>),
     /// Shares a folder, with its subfolders or alone; why not for a private one.
@@ -581,7 +583,7 @@ pub async fn start(
     // A scan at the start shares the files known from before at once, the others once hashed.
     let mut shared_files = SharedFiles::load(&dirs.config);
     shared_files.set_exclude(ShareExcludeFilter::parse(&applied.share_exclude).unwrap_or_default());
-    let shares = SharesSide::new(ticks_in.clone(), preferences.hashing_disk_load);
+    let shares = SharesSide::new(ticks_in.clone(), preferences.hashing_disk_load, &dirs.config);
     let (links_in, links) = mpsc::unbounded_channel();
     let (peers_in, peers) = mpsc::unbounded_channel();
     let (disk_in, disk) = mpsc::unbounded_channel();
@@ -771,6 +773,7 @@ pub async fn start(
         probe_ipv6: switches.ipv6,
     };
     network.shares.wire(&mut network.uploads);
+    network.refresh_power_share();
     network.uploads.set_comments(network.comments_of());
     network.uploads.set_wait_times(wait_times);
     network.uploads.defer_credits_save();
@@ -1076,6 +1079,9 @@ impl Network {
             }
             Command::SetUploadPriority(hash, priority, answer) => {
                 let _ = answer.send(self.set_upload_priority(&hash, priority));
+            }
+            Command::SetPowerShare(hash, mode, answer) => {
+                let _ = answer.send(self.set_power_share(&hash, mode));
             }
             Command::SharedDirectories(answer) => {
                 let _ = answer.send(self.shared_directories());
@@ -1816,6 +1822,13 @@ impl Network {
         if was.reachability_watch != self.applied.reachability_watch {
             self.reachability.set_enabled(self.applied.reachability_watch);
         }
+        if was.power_share != self.applied.power_share
+            || was.power_share_slot_percent != self.applied.power_share_slot_percent
+            || was.power_share_stop_copies != self.applied.power_share_stop_copies
+            || was.power_share_keywords != self.applied.power_share_keywords
+        {
+            self.refresh_power_share();
+        }
     }
 
     // Moves the TCP listener to the new port, then reconnects the server so it sees the new port.
@@ -2141,6 +2154,9 @@ impl Network {
                     let now_unix = unix_now();
                     for result in &changed {
                         self.seen_files.record(result.hash, &result.name, result.size, now_unix);
+                        if let Some(complete) = result.complete_sources {
+                            self.note_server_complete_sources(result.hash, complete);
+                        }
                     }
                     self.publish(EngineEvent::SearchResults { search, results: changed });
                 }

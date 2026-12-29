@@ -23,6 +23,7 @@ use crate::config::update_channel::UpdateChannel;
 use crate::config::update_install_time::UpdateInstallTime;
 use crate::config::update_mode::UpdateMode;
 use crate::persist::{atomic_files, property_lines};
+use crate::upload::power_share::PowerShareGlobal;
 use crate::util::white_space::strip;
 
 pub const FILE_NAME: &str = "njmule.properties";
@@ -184,6 +185,10 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             |p, v| p.manual_servers_high_priority = v,
         ),
         bool_key("mcp.enabled", |p| p.mcp_enabled, |p, v| p.mcp_enabled = v),
+        name_key("upload.powerShare", |p| p.power_share.name(), |p, v: PowerShareGlobal| p.power_share = v),
+        int_key("upload.powerShareSlotPercent", |p| p.power_share_slot_percent, |p, v| p.power_share_slot_percent = v),
+        int_key("upload.powerShareStopCopies", |p| p.power_share_stop_copies, |p, v| p.power_share_stop_copies = v),
+        text_key("upload.powerShareKeywords", |p| p.power_share_keywords.clone(), |p, v| p.power_share_keywords = v),
     ];
     for event in Event::ALL {
         let name = format!("events.{}", event.id());
