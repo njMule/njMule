@@ -30,7 +30,7 @@ use njmule_engine::api::kad_note::KadNote;
 use njmule_engine::api::kad_search_info::KadSearchInfo;
 use njmule_engine::api::known_client::KnownClient;
 use njmule_engine::api::list_source::{ListError, ListSource};
-use njmule_engine::api::nj_mule_engine::{NjMuleEngine, Subscription};
+use njmule_engine::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
 use njmule_engine::api::notification_result::NotificationResult;
 use njmule_engine::api::peer_comment::PeerComment;
 use njmule_engine::api::peer_info::{Identification, PeerInfo};
@@ -773,7 +773,7 @@ impl NjMuleEngine for ScriptedEngine {
     fn set_upload_priority(&self, hash: [u8; 16], priority: UploadPriority) -> impl Future<Output = bool> + Send {
         self.base.set_upload_priority(hash, priority)
     }
-    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.add_download_in(link, None, paused).await
     }
     async fn add_download_in(
@@ -781,7 +781,7 @@ impl NjMuleEngine for ScriptedEngine {
         link: FileLink,
         _category: Option<u32>,
         _paused: Option<bool>,
-    ) -> Result<DownloadInfo, String> {
+    ) -> Result<DownloadInfo, AddDownloadError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(format!("addDownload[{}]", link.name));
         match s.download_mode {

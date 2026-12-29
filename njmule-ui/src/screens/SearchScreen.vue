@@ -854,9 +854,13 @@ async function download(results: Result[]): Promise<void> {
     }
     const files = new Map<string, Result>();
     for (const r of results) {
-        if (!files.has(r.hash)) {
+        const state = known(r);
+        if (state !== 'downloading' && state !== 'shared' && !files.has(r.hash)) {
             files.set(r.hash, r);
         }
+    }
+    if (files.size === 0) {
+        return;
     }
     for (const r of files.values()) {
         try {
@@ -1405,7 +1409,7 @@ onUnmounted(() => {
                     >· {{ size(chosen[0]!.size) }} · {{ t('IDS_DL_SOURCES') }}: {{ chosen[0]!.sources }}</span
                 >
                 <span class="spacer" />
-                <button v-if="!guest" class="button" @click="download(chosen)">
+                <button v-if="!guest" class="button" :disabled="!canDownload" @click="download(chosen)">
                     <Icon name="DOWNLOAD" />{{ t('IDS_DOWNLOAD') }}
                 </button>
                 <Tip :text="t('nj.copyLink')">

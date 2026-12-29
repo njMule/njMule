@@ -32,6 +32,7 @@ use crate::api::kad_note::KadNote;
 use crate::api::kad_search_info::KadSearchInfo;
 use crate::api::known_client::KnownClient;
 use crate::api::log_line::Level as LogLevel;
+use crate::api::nj_mule_engine::AddDownloadError;
 use crate::api::peer_comment::PeerComment;
 use crate::api::peer_info::{Identification as PeerIdentification, PeerInfo};
 use crate::api::port_test::PortTest;
@@ -191,7 +192,7 @@ pub enum Command {
     /// Shares a folder, with its subfolders or alone; why not for a private one.
     ShareDirectory(PathBuf, bool, oneshot::Sender<Result<(), String>>),
     UnshareDirectory(PathBuf, oneshot::Sender<Result<(), String>>),
-    AddDownload(Box<FileLink>, Option<u32>, Option<bool>, oneshot::Sender<Result<DownloadInfo, String>>),
+    AddDownload(Box<FileLink>, Option<u32>, Option<bool>, oneshot::Sender<Result<DownloadInfo, AddDownloadError>>),
     Downloads(oneshot::Sender<Vec<DownloadInfo>>),
     Sources(oneshot::Sender<Vec<SourceInfo>>),
     /// The clients we upload to, then those waiting for their slot, the next one first.
@@ -1011,22 +1012,31 @@ impl Network {
                 let _ = answer.send(self.unshare_directory(&dir));
             }
             Command::AddDownload(link, category, paused, answer) => {
-                let ours = self.shared.our_hello();
-                let fresh = self.downloads.download(&link.hash).is_none();
-                let added = self.downloads.add_in(&link, category, &self.settings(), &ours).map_err(|e| e.to_string());
-                let paused = paused.unwrap_or_else(|| self.preferences().add_downloads_paused);
-                let added = match added {
-                    Ok(info) if fresh && paused => {
-                        self.downloads.pause(&info.hash, &ours);
-                        Ok(self.downloads.download(&info.hash).unwrap_or(info))
+                if let Some(shared) = self.shared_files.get(&link.hash) {
+                    let name = shared.name.clone();
+                    self.user_log(LogLevel::Warning, format!("Already shared: {name}"));
+                    let _ = answer.send(Err(AddDownloadError::AlreadyShared(name)));
+                } else {
+                    let ours = self.shared.our_hello();
+                    let fresh = self.downloads.download(&link.hash).is_none();
+                    let added = self
+                        .downloads
+                        .add_in(&link, category, &self.settings(), &ours)
+                        .map_err(|e| AddDownloadError::Failed(e.to_string()));
+                    let paused = paused.unwrap_or_else(|| self.preferences().add_downloads_paused);
+                    let added = match added {
+                        Ok(info) if fresh && paused => {
+                            self.downloads.pause(&info.hash, &ours);
+                            Ok(self.downloads.download(&info.hash).unwrap_or(info))
+                        }
+                        other => other,
+                    };
+                    if let Ok(info) = &added {
+                        self.user_log(LogLevel::Info, format!("Downloading {}", info.name));
                     }
-                    other => other,
-                };
-                if let Ok(info) = &added {
-                    self.user_log(LogLevel::Info, format!("Downloading {}", info.name));
+                    self.after_downloads();
+                    let _ = answer.send(added);
                 }
-                self.after_downloads();
-                let _ = answer.send(added);
             }
             Command::Downloads(answer) => {
                 let mut all = self.downloads.downloads();

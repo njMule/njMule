@@ -30,7 +30,7 @@ use njmule_engine::api::kad_note::KadNote;
 use njmule_engine::api::kad_search_info::KadSearchInfo;
 use njmule_engine::api::known_client::KnownClient;
 use njmule_engine::api::list_source::{ListError, ListSource};
-use njmule_engine::api::nj_mule_engine::{NjMuleEngine, Subscription};
+use njmule_engine::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
 use njmule_engine::api::nj_mule_info;
 use njmule_engine::api::notification_result::NotificationResult;
 use njmule_engine::api::peer_comment::PeerComment;
@@ -67,6 +67,7 @@ pub struct Fake {
     // The calls that change any download they are asked for.
     pub changing: Vec<&'static str>,
     pub adding: bool,
+    pub shared_hashes: HashSet<[u8; 16]>,
     pub renaming: bool,
     pub pausing: Option<[u8; 16]>,
     pub data: Option<PathBuf>,
@@ -464,7 +465,7 @@ impl NjMuleEngine for FakeEngine {
         false
     }
 
-    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.add_download_in(link, None, paused).await
     }
 
@@ -473,10 +474,13 @@ impl NjMuleEngine for FakeEngine {
         link: FileLink,
         category: Option<u32>,
         paused: Option<bool>,
-    ) -> Result<DownloadInfo, String> {
+    ) -> Result<DownloadInfo, AddDownloadError> {
         self.with(|fake| {
             if !fake.adding {
-                return Err("not faked".to_owned());
+                return Err(AddDownloadError::Failed("not faked".to_owned()));
+            }
+            if fake.shared_hashes.contains(&link.hash) {
+                return Err(AddDownloadError::AlreadyShared(link.name));
             }
             let in_cat = category.map(|category| format!(" category {category}")).unwrap_or_default();
             let asked = paused.map(|paused| format!(" paused {paused}")).unwrap_or_default();

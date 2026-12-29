@@ -27,7 +27,7 @@ use njmule_engine::api::friend::Friend;
 use njmule_engine::api::import_options::ImportOptions;
 use njmule_engine::api::list_source::{ListError, ListSource};
 use njmule_engine::api::log_line::Level;
-use njmule_engine::api::nj_mule_engine::Subscription;
+use njmule_engine::api::nj_mule_engine::{AddDownloadError, Subscription};
 use njmule_engine::api::search_result::SearchResult;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::schedule::{DayOfWeek, Rule, Schedule};
@@ -96,6 +96,16 @@ async fn should_mark_spam_through_the_engine() {
     api.when_the_search_result_is_marked_as_spam([0xb2; 16], "spam.exe").await;
 
     api.then_the_spam_is(&[[0xb2; 16]]).await;
+}
+
+#[tokio::test]
+async fn should_refuse_adding_a_download_for_a_file_that_is_already_shared() {
+    let mut api = EngineApi::new();
+    let link = api.given_a_shared_file_in_incoming("shared.bin", b"already on disk").await;
+
+    let outcome = api.when_the_link_is_added_as_download(link).await;
+
+    api.then_it_is_refused_as_already_shared(outcome, "shared.bin").await;
 }
 
 #[tokio::test]
@@ -568,6 +578,39 @@ impl EngineApi {
 
     async fn given_a_running_engine(&mut self) {
         self.start("").await;
+    }
+
+    async fn given_a_shared_file_in_incoming(&mut self, name: &str, data: &[u8]) -> FileLink {
+        let dirs = self.profile_with("");
+        fs::create_dir_all(&dirs.downloads).unwrap();
+        fs::write(dirs.downloads.join(name), data).unwrap();
+        self.engine = Some(Engine::start(dirs).await.unwrap());
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let shared = within(self.engine().shared_files()).await;
+            if let Some(file) = shared.into_iter().find(|f| f.name == name) {
+                return FileLink::new(file.name, file.size, file.hash, None, Vec::new(), Vec::new(), Vec::new())
+                    .unwrap();
+            }
+            assert!(Instant::now() < deadline, "{name} was never shared");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn when_the_link_is_added_as_download(
+        &self,
+        link: FileLink,
+    ) -> Result<njmule_engine::api::download_info::DownloadInfo, AddDownloadError> {
+        within(self.engine().add_download(link, None)).await
+    }
+
+    async fn then_it_is_refused_as_already_shared(
+        &self,
+        outcome: Result<njmule_engine::api::download_info::DownloadInfo, AddDownloadError>,
+        name: &str,
+    ) {
+        assert_eq!(outcome, Err(AddDownloadError::AlreadyShared(name.to_owned())));
+        assert!(within(self.engine().downloads()).await.is_empty());
     }
 
     async fn given_a_running_engine_without_the_spam_filter(&mut self) {

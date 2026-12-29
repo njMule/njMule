@@ -329,7 +329,7 @@ async fn call_tool<E: NjMuleEngine>(server: &McpServer<E>, name: &str, args: &Va
             let paused = args.get("paused").and_then(Value::as_bool);
             match server.engine.add_download_in(file_link, category, paused).await {
                 Ok(info) => tool_ok(api_json::download(&info, false)),
-                Err(e) => tool_err(&e),
+                Err(e) => tool_err(&e.to_string()),
             }
         }
         "pause_download" => match parse_hash_arg(args) {

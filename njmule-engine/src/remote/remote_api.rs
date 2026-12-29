@@ -13,7 +13,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::{Body as HttpBody, Bytes};
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Path, Query, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
@@ -35,7 +35,7 @@ use crate::api::file_names;
 use crate::api::friend::Friend;
 use crate::api::import_options::ImportOptions;
 use crate::api::list_source::{ListError, ListSource};
-use crate::api::nj_mule_engine::NjMuleEngine;
+use crate::api::nj_mule_engine::{AddDownloadError, NjMuleEngine};
 use crate::api::shared_directory::{self, SharedDirectory};
 use crate::api::update_status::{Install, UpdateStatus};
 use crate::api::upload_priority::UploadPriority;
@@ -152,6 +152,30 @@ const GUEST_EVENTS: [&str; 6] = ["started", "stopping", "server", "search", "dow
 pub const VERSION: u32 = 1;
 /// Where the API is served.
 pub const PREFIX: &str = "/api/v1";
+
+/// Mounts the API router under [`PREFIX`], accepting both `/api/v1` and `/api/v1/` as the root path.
+pub fn mount(calls: Router) -> Router {
+    let root = calls.clone();
+    Router::new()
+        .route(
+            &format!("{PREFIX}/"),
+            axum::routing::any(move |mut request: Request| {
+                let root = root.clone();
+                async move {
+                    let target = match request.uri().query() {
+                        Some(query) => format!("/?{query}").parse().unwrap_or_else(|_| Uri::from_static("/")),
+                        None => Uri::from_static("/"),
+                    };
+                    *request.uri_mut() = target;
+                    match root.oneshot(request).await {
+                        Ok(response) => response,
+                        Err(never) => match never {},
+                    }
+                }
+            }),
+        )
+        .nest(PREFIX, calls)
+}
 
 /// The calls, relative to the API's base path; `closing` says when the API closes, which ends the event streams, `web`
 /// holds the web interface's settings when the host has one, and `desktop` holds the system's link and autostart
@@ -1619,10 +1643,10 @@ async fn download_search_result<E: NjMuleEngine>(
     let category = optional_number(&body, "category")?;
     let result = collected(&searches).result(id, &hash).ok_or_else(gone)?;
     let link = result.link().map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, e.to_string()))?;
-    let info = engine
-        .add_download_in(link, category, None)
-        .await
-        .map_err(|reason| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason))?;
+    let info = engine.add_download_in(link, category, None).await.map_err(|err| match err {
+        AddDownloadError::AlreadyShared(name) => ApiError::new(StatusCode::CONFLICT, format!("Already shared: {name}")),
+        AddDownloadError::Failed(reason) => ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason),
+    })?;
     Ok((StatusCode::CREATED, Json(api_json::download(&info, false))).into_response())
 }
 
@@ -1747,11 +1771,13 @@ async fn add_downloads<E: NjMuleEngine>(State(engine): State<E>, Body(body): Bod
     };
     let mut added = Vec::with_capacity(links.len());
     for link in links {
-        let info = engine
-            .add_download_in(link, category, paused)
-            .await
-            .map_err(|reason| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason))?;
-        added.push(api_json::download(&info, false));
+        match engine.add_download_in(link, category, paused).await {
+            Ok(info) => added.push(api_json::download(&info, false)),
+            Err(AddDownloadError::AlreadyShared(_)) => {}
+            Err(AddDownloadError::Failed(reason)) => {
+                return Err(ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason));
+            }
+        }
     }
     Ok((StatusCode::CREATED, Json(Value::Array(added))).into_response())
 }

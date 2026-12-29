@@ -5,6 +5,7 @@
 //! future runs on the engine's side and answers once it is done.
 
 use std::collections::BTreeMap;
+use std::fmt;
 use std::io;
 use std::net::{SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
@@ -57,6 +58,26 @@ pub struct Subscription {
     pub missed: Vec<EngineEvent>,
     pub live: broadcast::Receiver<EngineEvent>,
 }
+
+/// Why a download could not be added.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AddDownloadError {
+    /// A file with the same eD2K hash is already shared locally.
+    AlreadyShared(String),
+    /// The download could not be created or the engine is stopping.
+    Failed(String),
+}
+
+impl fmt::Display for AddDownloadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::AlreadyShared(name) => write!(f, "Already shared: {name}"),
+            Self::Failed(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for AddDownloadError {}
 
 pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     fn preferences(&self) -> Preferences;
@@ -228,7 +249,7 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
         &self,
         link: FileLink,
         paused: Option<bool>,
-    ) -> impl Future<Output = Result<DownloadInfo, String>> + Send;
+    ) -> impl Future<Output = Result<DownloadInfo, AddDownloadError>> + Send;
 
     /// As [`NjMuleEngine::add_download`], placing a new download in `category` when given instead of matching by name.
     fn add_download_in(
@@ -236,7 +257,7 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
         link: FileLink,
         category: Option<u32>,
         paused: Option<bool>,
-    ) -> impl Future<Output = Result<DownloadInfo, String>> + Send;
+    ) -> impl Future<Output = Result<DownloadInfo, AddDownloadError>> + Send;
 
     /// The downloads, the completed ones last.
     fn downloads(&self) -> impl Future<Output = Vec<DownloadInfo>> + Send;

@@ -26,6 +26,17 @@ describe('the version details copied from About', () => {
         thenTheyAre('njMule 0.1.2');
     });
 
+    it('should omit empty system fields as in a minimal container', () => {
+        givenTheEngine({
+            name: 'njMule',
+            version: '0.9.0',
+            api: 1,
+            system: { name: '', version: '', arch: 'x86_64' },
+        });
+        whenTheDetailsAreCopied();
+        thenTheyAre('njMule 0.9.0 · x86_64');
+    });
+
     function givenTheEngine(told: Schemas['ApiInfo']): void {
         info = told;
     }

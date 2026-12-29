@@ -43,7 +43,7 @@ use njmule_engine::api::kad_search_info::{KadSearchInfo, Kind as KadSearchKind};
 use njmule_engine::api::known_client::KnownClient;
 use njmule_engine::api::list_source::{ListError, ListSource};
 use njmule_engine::api::log_line::{Level, LogLine};
-use njmule_engine::api::nj_mule_engine::{NjMuleEngine, Subscription};
+use njmule_engine::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
 use njmule_engine::api::notification_result::NotificationResult;
 use njmule_engine::api::peer_comment::PeerComment;
 use njmule_engine::api::peer_info::PeerInfo;
@@ -418,7 +418,7 @@ impl NjMuleEngine for DemoEngine {
         self.real.set_upload_priority(hash, priority).await
     }
 
-    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.real.add_download(link, paused).await
     }
 
@@ -427,7 +427,7 @@ impl NjMuleEngine for DemoEngine {
         link: FileLink,
         category: Option<u32>,
         paused: Option<bool>,
-    ) -> Result<DownloadInfo, String> {
+    ) -> Result<DownloadInfo, AddDownloadError> {
         self.real.add_download_in(link, category, paused).await
     }
 

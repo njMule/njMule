@@ -38,7 +38,7 @@ use njmule_engine::api::kad_note::KadNote;
 use njmule_engine::api::kad_search_info::KadSearchInfo;
 use njmule_engine::api::known_client::KnownClient;
 use njmule_engine::api::list_source::{ListError, ListSource};
-use njmule_engine::api::nj_mule_engine::{NjMuleEngine, Subscription};
+use njmule_engine::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
 use njmule_engine::api::notification_result::NotificationResult;
 use njmule_engine::api::peer_comment::PeerComment;
 use njmule_engine::api::peer_info::PeerInfo;
@@ -664,8 +664,8 @@ impl NjMuleEngine for SampleEngine {
         self.obliging
     }
 
-    async fn add_download(&self, _link: FileLink, _paused: Option<bool>) -> Result<DownloadInfo, String> {
-        self.done(api_samples::download())
+    async fn add_download(&self, _link: FileLink, _paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
+        self.done(api_samples::download()).map_err(AddDownloadError::Failed)
     }
 
     async fn add_download_in(
@@ -673,8 +673,8 @@ impl NjMuleEngine for SampleEngine {
         _link: FileLink,
         _category: Option<u32>,
         _paused: Option<bool>,
-    ) -> Result<DownloadInfo, String> {
-        self.done(api_samples::download())
+    ) -> Result<DownloadInfo, AddDownloadError> {
+        self.done(api_samples::download()).map_err(AddDownloadError::Failed)
     }
 
     async fn downloads(&self) -> Vec<DownloadInfo> {

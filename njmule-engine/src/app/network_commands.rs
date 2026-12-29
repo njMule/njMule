@@ -16,7 +16,7 @@ use crate::api::ed2k_link::FileLink;
 use crate::api::engine_event::EngineEvent;
 use crate::api::kad_info::{Buddy, KadInfo};
 use crate::api::list_source::ListSource;
-use crate::api::nj_mule_engine::NjMuleEngine;
+use crate::api::nj_mule_engine::{AddDownloadError, NjMuleEngine};
 use crate::api::peer_info::Identification;
 use crate::app::launch_options::{EmuleImport, NetworkTasks};
 use crate::engine::network::ConnectError;
@@ -271,7 +271,14 @@ impl<E: NjMuleEngine, W1: Write, W2: Write> Runner<'_, E, W1, W2> {
     async fn download(&mut self, links: &[FileLink]) -> Result<i32, String> {
         let mut running: IndexMap<[u8; 16], DownloadInfo> = IndexMap::new();
         for link in links {
-            let info = self.engine.add_download(link.clone(), None).await?;
+            let info = match self.engine.add_download(link.clone(), None).await {
+                Ok(info) => info,
+                Err(AddDownloadError::AlreadyShared(name)) => {
+                    let _ = writeln!(self.out, "Already shared: {name}");
+                    continue;
+                }
+                Err(AddDownloadError::Failed(reason)) => return Err(reason),
+            };
             let noun = if info.sources == 1 { " source)" } else { " sources)" };
             let _ = writeln!(self.out, "Downloading {} ({}, {}{noun}", info.name, size(info.size), info.sources);
             running.insert(info.hash, info);
