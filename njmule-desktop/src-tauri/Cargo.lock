@@ -2099,7 +2099,7 @@ dependencies = [
  "rustc-hash",
  "serde",
  "tokio",
- "zbus 6.7.0",
+ "zbus 6.8.0",
 ]
 
 [[package]]
