@@ -65,7 +65,7 @@ pub const PURGE_AFTER: Duration = Duration::from_secs(3600);
 pub const MAX_WAITING_PER_IP: usize = 3;
 pub const MIN_SLOTS: usize = 2;
 pub const MAX_SLOTS: usize = 100;
-/// Slots open at once without an upload limit.
+/// Fallback slots open at once when neither an upload limit nor an upload capacity is configured.
 pub const UNLIMITED_SLOTS: usize = 10;
 /// How often the queue is served.
 pub const TICK: Duration = Duration::from_millis(100);
@@ -86,13 +86,15 @@ const RATE_SECONDS: usize = 5;
 const HEADER: u64 = 6;
 const MIN_COMPRESSIBLE: u64 = 32;
 
-/// What the uploads need from the preferences: the upload limit, 0 for none, optional maximum simultaneous slots and
-/// per-slot speed cap (0 for automatic), how many clients may wait, whether queue waiting times are saved across
-/// restarts and brief disconnections, whether the clients we call are reached obfuscated when they take it, and the
-/// friend served before anyone else.
+/// What the uploads need from the preferences: the upload limit, 0 for none, the line's upload capacity used to size
+/// automatic slots when no upload limit is set, optional maximum simultaneous slots and per-slot speed cap (0 for
+/// automatic), how many clients may wait, whether queue waiting times are saved across restarts and brief
+/// disconnections, whether the clients we call are reached obfuscated when they take it, and the friend served before
+/// anyone else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
     pub max_upload_kibps: u32,
+    pub upload_capacity_kibps: u32,
     pub max_slots: usize,
     pub slot_speed_kibps: u32,
     pub queue_size: usize,
@@ -826,6 +828,8 @@ impl UploadManager {
                 self.remember_client(&client, true, now);
             }
         }
+        // Spend the refreshed tick budget first so slots whose buffer drains start reading the next block in this tick.
+        self.send(now);
         let waiting = !self.waiting.is_empty();
         let friend = self.settings.friend_slot;
         let mut requeued = Vec::new();
@@ -877,7 +881,6 @@ impl UploadManager {
             // An answer older than the longest wait no longer holds anyone back.
             self.sources_answered.retain(|_, at| now.saturating_duration_since(*at) < SX_INTERVAL);
         }
-        self.send(now);
         self.fill_slots(now);
         let save_at = *self.next_credits_save.get_or_insert(now.checked_add(CREDITS_SAVE).unwrap_or(now));
         if now >= save_at {
@@ -928,6 +931,7 @@ impl UploadManager {
         slot.out.extend(split_payload(packets, length, completed));
         // At once: waiting for the next tick would cap each slot at a block a tick, whatever the line.
         self.send(now);
+        self.read(at, find, now);
     }
 
     // The client asks for an upload of `file`: a slot when one is free and nobody waits, else a place in the queue.
@@ -969,7 +973,7 @@ impl UploadManager {
         if let Some(client) = self.waiting.get(&user_hash) {
             let needs_restore = trusted && !client.wait_restored;
             let restored = if needs_restore { self.restore_wait(&user_hash, ip, true) } else { None };
-            if let Some(client) = self.waiting.get_mut(&user_hash) {
+            let next_connect = if let Some(client) = self.waiting.get_mut(&user_hash) {
                 client.last_ask = now;
                 client.link = Some(link);
                 client.file = file;
@@ -980,13 +984,16 @@ impl UploadManager {
                         client.carried_wait = client.carried_wait.saturating_add(saved).min(wait_times::MAX_WAITED);
                     }
                 }
-                if client.next_connect && self.can_open_slot(true) {
-                    if let Some(client) = self.waiting.shift_remove(&user_hash) {
-                        self.open(client, link, now);
-                    }
-                } else {
-                    self.tell_rank(link, &user_hash, now);
+                client.next_connect
+            } else {
+                false
+            };
+            if next_connect && self.can_open_slot(true, now) {
+                if let Some(client) = self.waiting.shift_remove(&user_hash) {
+                    self.open(client, link, now);
                 }
+            } else {
+                self.tell_rank(link, &user_hash, now);
             }
             return;
         }
@@ -1000,7 +1007,7 @@ impl UploadManager {
         let crypt = session.peer().misc_options2() & hello::MISC2_SUPPORTS_CRYPT != 0;
         let (udp_port, udp_version) = (session.peer().udp_port(), session.peer().udp_version());
         let peer_hello = session.peer().clone();
-        let immediate_slot = self.waiting.is_empty() && self.can_open_slot(false);
+        let immediate_slot = self.waiting.is_empty() && self.can_open_slot(false, now);
         let (carried_wait, wait_restored) = if immediate_slot {
             (Duration::ZERO, true)
         } else if trusted {
@@ -1298,6 +1305,7 @@ impl UploadManager {
                 }
                 if session.link().send_data(item.packet) {
                     slot.sent = slot.sent.saturating_add(item.payload);
+                    slot.idle_since = now;
                     if let Some(sent) = item.completed_block {
                         self.repeat_chunks.note_sent(
                             slot.client.user_hash,
@@ -1353,7 +1361,7 @@ impl UploadManager {
     // The best client we can reach gets the slot; a LowID that is not connected cannot be called, so when it would have
     // been the best it gets a slot when it asks again. A HighID that is not connected is called.
     fn fill_slots(&mut self, now: Instant) {
-        while !self.waiting.is_empty() && self.can_open_slot(false) {
+        while !self.waiting.is_empty() && self.can_open_slot(false, now) {
             let scoring = Scoring::new(self, now);
             let mut best: Option<([u8; 16], f64)> = None;
             let mut away: Option<([u8; 16], f64)> = None;
@@ -1434,7 +1442,7 @@ impl UploadManager {
     }
 
     // Clients being called count as slots; `extra` lets one more open for a firewalled client whose turn came.
-    fn can_open_slot(&self, extra: bool) -> bool {
+    fn can_open_slot(&mut self, extra: bool, now: Instant) -> bool {
         let calling = self.waiting.values().filter(|client| client.connecting).count();
         let open = self.slots.len().saturating_add(calling);
         let extra = usize::from(extra);
@@ -1446,11 +1454,16 @@ impl UploadManager {
         let limit = u64::from(self.settings.max_upload_kibps);
         let slot_speed = u64::from(self.settings.slot_speed_kibps);
         let bonus = if configured_cap { 0 } else { extra };
+        let measured_kibps = self.rate(now).checked_div(1_024).unwrap_or(0);
+        let target_kibps =
+            if limit > 0 { limit } else { u64::from(self.settings.upload_capacity_kibps).max(measured_kibps) };
         if slot_speed > 0 {
-            let allowed = if limit == 0 {
-                if configured_cap { hard_cap } else { UNLIMITED_SLOTS.saturating_add(bonus) }
+            let allowed = if limit == 0 && configured_cap {
+                hard_cap
+            } else if target_kibps == 0 {
+                UNLIMITED_SLOTS.saturating_add(bonus)
             } else {
-                usize::try_from(limit.checked_div(slot_speed).unwrap_or(0))
+                usize::try_from(target_kibps.checked_div(slot_speed).unwrap_or(0))
                     .unwrap_or(usize::MAX)
                     .max(1)
                     .saturating_add(bonus)
@@ -1460,14 +1473,16 @@ impl UploadManager {
         if open < MIN_SLOTS {
             return true;
         }
-        if limit == 0 {
-            let target = if configured_cap { hard_cap } else { UNLIMITED_SLOTS.saturating_add(bonus) };
-            return open < target;
+        if limit == 0 && configured_cap {
+            return open < hard_cap;
+        }
+        if target_kibps == 0 {
+            return open < UNLIMITED_SLOTS.saturating_add(bonus);
         }
         let open_now = u64::try_from(open).unwrap_or(u64::MAX);
         let per_slot = if open <= 3 { 3_072 } else { open_now.saturating_mul(1_024).min(25_600) };
-        let allowed =
-            usize::try_from(limit.saturating_mul(1_024).checked_div(per_slot).unwrap_or(0)).unwrap_or(usize::MAX);
+        let allowed = usize::try_from(target_kibps.saturating_mul(1_024).checked_div(per_slot).unwrap_or(0))
+            .unwrap_or(usize::MAX);
         open < allowed.max(MIN_SLOTS).saturating_add(bonus).min(hard_cap)
     }
 

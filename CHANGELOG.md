@@ -95,6 +95,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Automatic upload slot control with no explicit upload limit (`limits.uploadKiBps = 0`) now sizes
+  slots from the configured upload line capacity and live upload rate (up to 100 slots) instead of
+  capping at 10 slots, and upload slots now pipeline pending block reads immediately instead of
+  stalling for a 100 ms tick between blocks (#471).
 - MiniMule now counts the completed downloads currently in the transfers list (resetting to 0 when
   completed downloads are cleared, and falling back to the session count only when **Auto clear
   completed downloads** is enabled) (#473).

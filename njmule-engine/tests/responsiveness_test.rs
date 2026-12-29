@@ -307,6 +307,7 @@ impl DeferredCredits {
         let credits = Credits::load(dir.path(), Box::new(|| 1_700_000_000));
         let settings = Settings {
             max_upload_kibps: 0,
+            upload_capacity_kibps: 0,
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size: 100,
@@ -366,6 +367,7 @@ impl DeferredCredits {
     fn when_the_credits_save_interval_elapses(&mut self) {
         let settings = Settings {
             max_upload_kibps: 0,
+            upload_capacity_kibps: 0,
             max_slots: 0,
             slot_speed_kibps: 0,
             queue_size: 100,
