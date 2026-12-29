@@ -93,6 +93,12 @@ All notable changes to this project are documented here. The format follows
   from contacts disappearing, keeping routing-table contacts alive and undoing unanswered checks
   started during the silence until network traffic returns.
 
+### Fixed
+
+- MiniMule now counts the completed downloads currently in the transfers list (resetting to 0 when
+  completed downloads are cleared, and falling back to the session count only when **Auto clear
+  completed downloads** is enabled) (#473).
+
 ## [0.9.0] - 2026-12-13
 
 ### Added
