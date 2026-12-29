@@ -222,33 +222,101 @@ pub enum AfterHash {
     Missing,
 }
 
+/// Result of writing a [`KnownSnapshot`] to disk, carrying any updated `known2_64.met` byte offsets.
+#[derive(Debug, Default)]
+pub struct SavedTrees {
+    /// Whether `known2_64.met` was rewritten from scratch rather than appended.
+    pub compacted: bool,
+    /// Updated `known2_64.met` index entries (all entries when `compacted`, only appended entries otherwise).
+    pub entries: Vec<known2_met::IndexEntry>,
+}
+
+#[derive(Debug)]
+enum TreesWrite {
+    None,
+    Append(Vec<Arc<known2_met::Entry>>),
+    Compact { source: Option<PathBuf>, kept: Vec<known2_met::IndexEntry>, added: Vec<Arc<known2_met::Entry>> },
+}
+
 /// Snapshot of `known.met` and (when changed) `known2_64.met`, ready to be written off the engine's task.
 #[derive(Debug)]
 pub struct KnownSnapshot {
     config: PathBuf,
     records: Vec<KnownFile>,
-    trees: Option<Vec<Arc<known2_met::Entry>>>,
+    trees: TreesWrite,
 }
 
 impl KnownSnapshot {
     pub fn has_trees(&self) -> bool {
-        self.trees.is_some()
+        !matches!(self.trees, TreesWrite::None)
     }
 
-    pub fn write(self) -> io::Result<()> {
-        let data = known_met::write(&self.records).map_err(io::Error::other)?;
-        atomic_files::write(&self.config.join(KNOWN_FILE_NAME), &data)?;
-        if let Some(trees) = self.trees {
-            atomic_files::write_with(&self.config.join(KNOWN2_FILE_NAME), true, false, |out| {
-                known2_met::write_to(out, trees.iter().map(Arc::as_ref))
-            })?;
+    pub fn needs_compact(&self) -> bool {
+        matches!(self.trees, TreesWrite::Compact { .. })
+    }
+
+    pub fn write(self) -> io::Result<SavedTrees> {
+        atomic_files::write_with(&self.config.join(KNOWN_FILE_NAME), true, false, |out| {
+            known_met::write_to(out, &self.records)
+        })?;
+        match self.trees {
+            TreesWrite::None => Ok(SavedTrees::default()),
+            TreesWrite::Append(pending) => {
+                if pending.is_empty() {
+                    return Ok(SavedTrees::default());
+                }
+                let path = self.config.join(KNOWN2_FILE_NAME);
+                if path.exists() {
+                    let mut file = fs::OpenOptions::new().read(true).write(true).open(&path)?;
+                    let entries = known2_met::append_to(&mut file, pending.iter().map(Arc::as_ref))?;
+                    Ok(SavedTrees { compacted: false, entries })
+                } else {
+                    let mut entries = Vec::new();
+                    atomic_files::write_with(&path, true, false, |out| {
+                        entries =
+                            known2_met::compact_to(None::<&mut fs::File>, out, &[], pending.iter().map(Arc::as_ref))?;
+                        Ok(())
+                    })?;
+                    Ok(SavedTrees { compacted: true, entries })
+                }
+            }
+            TreesWrite::Compact { source, kept, added } => {
+                let mut src = match source {
+                    Some(path) if !kept.is_empty() => Some(fs::File::open(&path)?),
+                    _ => None,
+                };
+                let mut entries = Vec::new();
+                atomic_files::write_with(&self.config.join(KNOWN2_FILE_NAME), true, false, |out| {
+                    entries = known2_met::compact_to(src.as_mut(), out, &kept, added.iter().map(Arc::as_ref))?;
+                    Ok(())
+                })?;
+                Ok(SavedTrees { compacted: true, entries })
+            }
         }
-        Ok(())
     }
 }
 
 // A known file by name, size and modification time.
 type Key = (String, u64, u32);
+
+// Lightweight per-path metadata; part hashes stay only on `files` and `known`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SharedPath {
+    hash: [u8; 16],
+    name: String,
+    size: u64,
+    mtime: u32,
+}
+
+impl SharedPath {
+    fn of(file: &SharedFile) -> Self {
+        Self { hash: file.hash, name: file.name.clone(), size: file.size, mtime: file.mtime }
+    }
+
+    fn key(&self) -> Key {
+        (self.name.clone(), self.size, self.mtime)
+    }
+}
 
 #[derive(Debug, Default)]
 pub struct SharedFiles {
@@ -257,20 +325,25 @@ pub struct SharedFiles {
     incoming: Vec<PathBuf>,
     private: Vec<PathBuf>,
     exclude: ShareExcludeFilter,
-    // By hash, the copy shared; by path, every copy.
+    // By hash, the copy shared; by path, lightweight metadata for every copy.
     files: IndexMap<[u8; 16], SharedFile>,
-    by_path: IndexMap<PathBuf, SharedFile>,
-    // Files hashed before.
+    by_path: IndexMap<PathBuf, SharedPath>,
+    // Files hashed before, with a compact hash -> mtimes index so redating stays O(1).
     known: IndexMap<Key, KnownFile>,
+    known_mtimes_by_hash: HashMap<[u8; 16], Vec<u32>>,
     hashing: HashSet<PathBuf>,
     // The asks, slots and bytes of the shared files in this run.
     counts: HashMap<[u8; 16], Counts>,
-    // The AICH trees, by master hash; those built, the least recently asked for first: building one hashes all its
-    // block hashes again.
-    aich: IndexMap<[u8; 20], Arc<known2_met::Entry>>,
+    // AICH trees indexed on disk in `aich_source` (master hash -> byte offset and block count), plus newly hashed
+    // trees waiting to be flushed and trees currently in flight during a background save.
+    aich_disk: IndexMap<[u8; 20], known2_met::IndexEntry>,
+    aich_source: PathBuf,
+    aich_pending: IndexMap<[u8; 20], Arc<known2_met::Entry>>,
+    aich_in_flight: IndexMap<[u8; 20], Arc<known2_met::Entry>>,
+    // Recently built AICH trees (LRU), for the files clients ask recovery data of now.
     built: IndexMap<[u8; 20], Option<Arc<AichTree>>>,
-    // Whether the trees changed since known2_64.met was written; it is not written again otherwise.
-    trees_changed: bool,
+    // Whether `known2_64.met` must be rewritten (compacted) on the next save rather than appended.
+    trees_need_compact: bool,
     // Finished downloads hashed again for their own tree; and those that finished while a scan was hashing their file,
     // maybe before it was whole.
     awaiting_tree: HashMap<PathBuf, Finished>,
@@ -383,18 +456,65 @@ fn read_folders(file: &Path) -> Vec<PathBuf> {
     }
 }
 
+// Scans `known2_64.met` (or its backup when damaged) for entry offsets without loading block hashes into RAM.
+fn load_aich_index(file: &Path) -> (IndexMap<[u8; 20], known2_met::IndexEntry>, PathBuf, bool) {
+    let bak = atomic_files::bak_path(file);
+    let mut failure = None;
+    if file.exists() {
+        match fs::File::open(file).and_then(|mut f| known2_met::index_from(&mut f)) {
+            Ok(entries) => {
+                let map = entries.into_iter().map(|entry| (entry.master_hash, entry)).collect();
+                return (map, file.to_path_buf(), false);
+            }
+            Err(e) => {
+                tracing::warn!("Cannot read {}, trying its backup: {e}", file.display());
+                failure = Some(e);
+            }
+        }
+    }
+    if bak.exists() {
+        match fs::File::open(&bak).and_then(|mut f| known2_met::index_from(&mut f)) {
+            Ok(entries) => {
+                tracing::warn!("Recovered {} from its backup", file.display());
+                let map = entries.into_iter().map(|entry| (entry.master_hash, entry)).collect();
+                return (map, bak, true);
+            }
+            Err(e) => {
+                failure = failure.or(Some(e));
+            }
+        }
+    }
+    if let Some(e) = failure {
+        tracing::warn!("Cannot read {}; what can be read of it is kept: {e}", file.display());
+        let best = [bak, file.to_path_buf()]
+            .into_iter()
+            .filter_map(|candidate| {
+                let mut f = fs::File::open(&candidate).ok()?;
+                Some((known2_met::salvage_index_from(&mut f), candidate))
+            })
+            .max_by_key(|(entries, _)| entries.len());
+        if let Some((entries, source)) = best {
+            let map = entries.into_iter().map(|entry| (entry.master_hash, entry)).collect();
+            return (map, source, true);
+        }
+        return (IndexMap::new(), file.to_path_buf(), true);
+    }
+    (IndexMap::new(), file.to_path_buf(), false)
+}
+
 impl SharedFiles {
     /// The files hashed before, from `known.met` in `config`; a scan says which are shared.
     pub fn load(config: &Path) -> Self {
         let mut shared = Self { config: config.to_path_buf(), ..Self::default() };
-        let (trees, damaged_trees) = load(&config.join(KNOWN2_FILE_NAME), known2_met::read, known2_met::salvage);
-        shared.aich = trees.into_iter().map(|entry| (entry.master_hash, Arc::new(entry))).collect();
-        shared.trees_changed = damaged_trees;
+        let (aich_disk, aich_source, damaged_trees) = load_aich_index(&config.join(KNOWN2_FILE_NAME));
+        shared.aich_disk = aich_disk;
+        shared.aich_source = aich_source;
+        shared.trees_need_compact = damaged_trees;
         let (records, damaged_known) = load(&config.join(KNOWN_FILE_NAME), known_met::read, known_met::salvage);
         let mut skipped = 0usize;
         for known in records {
             if let Some(key) = usable_key(&known) {
-                shared.known.insert(key, known);
+                shared.insert_known(key, known);
             } else {
                 skipped = skipped.saturating_add(1);
             }
@@ -404,10 +524,10 @@ impl SharedFiles {
             tracing::debug!(
                 "Loaded {} known files ({skipped} unusable skipped) and {} AICH trees",
                 shared.known.len(),
-                shared.aich.len(),
+                shared.aich_disk.len(),
             );
-        } else if !shared.known.is_empty() || !shared.aich.is_empty() {
-            tracing::debug!("Loaded {} known files and {} AICH trees", shared.known.len(), shared.aich.len());
+        } else if !shared.known.is_empty() || !shared.aich_disk.is_empty() {
+            tracing::debug!("Loaded {} known files and {} AICH trees", shared.known.len(), shared.aich_disk.len());
         }
         shared
     }
@@ -429,16 +549,15 @@ impl SharedFiles {
             let Some(key) = usable_key(file) else {
                 continue;
             };
-            if let indexmap::map::Entry::Vacant(vacant) = self.known.entry(key) {
-                vacant.insert(file.clone());
-                added = added.saturating_add(1);
+            if !self.known.contains_key(&key) {
                 wanted.extend(file.aich_hash());
+                self.insert_known(key, file.clone());
+                added = added.saturating_add(1);
             }
         }
         for tree in trees {
-            if wanted.contains(&tree.master_hash) && !self.aich.contains_key(&tree.master_hash) {
-                self.aich.insert(tree.master_hash, Arc::new(tree.clone()));
-                self.trees_changed = true;
+            if wanted.contains(&tree.master_hash) && !self.has_aich(&tree.master_hash) {
+                self.aich_pending.insert(tree.master_hash, Arc::new(tree.clone()));
             }
         }
         if added > 0 {
@@ -460,7 +579,7 @@ impl SharedFiles {
     }
 
     /// Takes a snapshot of `known.met` and (when changed) `known2_64.met` to write off the engine's task, clearing
-    /// the dirty flags. Call [`Self::restore_unsaved`] if the background write fails.
+    /// the dirty flags. Call [`Self::commit_saved`] on success or [`Self::restore_unsaved`] if the write fails.
     pub fn take_save(&mut self) -> KnownSnapshot {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
         let mut needed = HashSet::new();
@@ -484,23 +603,59 @@ impl SharedFiles {
             }
             records.push(record.clone());
         }
-        let before = self.aich.len();
-        self.aich.retain(|master, _| needed.contains(master));
-        if self.aich.len() != before {
+        let disk_before = self.aich_disk.len();
+        self.aich_disk.retain(|master, _| needed.contains(master));
+        if self.aich_disk.len() != disk_before {
             self.built.retain(|master, _| needed.contains(master));
-            self.trees_changed = true;
+            self.trees_need_compact = true;
         }
-        let trees = self.trees_changed.then(|| self.aich.values().cloned().collect());
+        self.aich_pending.retain(|master, _| needed.contains(master));
+        let trees = if self.trees_need_compact {
+            let mut added = Vec::with_capacity(self.aich_pending.len());
+            for (master, entry) in self.aich_pending.drain(..) {
+                added.push(Arc::clone(&entry));
+                self.aich_in_flight.insert(master, entry);
+            }
+            let kept: Vec<known2_met::IndexEntry> = self.aich_disk.values().copied().collect();
+            let source = (!kept.is_empty()).then(|| self.aich_source.clone());
+            self.trees_need_compact = false;
+            TreesWrite::Compact { source, kept, added }
+        } else if !self.aich_pending.is_empty() {
+            let mut pending = Vec::with_capacity(self.aich_pending.len());
+            for (master, entry) in self.aich_pending.drain(..) {
+                pending.push(Arc::clone(&entry));
+                self.aich_in_flight.insert(master, entry);
+            }
+            TreesWrite::Append(pending)
+        } else {
+            TreesWrite::None
+        };
         self.unsaved = false;
-        self.trees_changed = false;
         KnownSnapshot { config: self.config.clone(), records, trees }
     }
 
+    /// Commits the `known2_64.met` offsets produced by [`KnownSnapshot::write`] and releases the in-flight AICH entries
+    /// from memory.
+    pub fn commit_saved(&mut self, saved: SavedTrees) {
+        if saved.compacted {
+            self.aich_disk = saved.entries.into_iter().map(|entry| (entry.master_hash, entry)).collect();
+            self.aich_source = self.config.join(KNOWN2_FILE_NAME);
+        } else {
+            for entry in saved.entries {
+                self.aich_disk.insert(entry.master_hash, entry);
+            }
+        }
+        self.aich_in_flight.clear();
+    }
+
     /// Marks the known files dirty again when a background write of [`KnownSnapshot`] failed.
-    pub fn restore_unsaved(&mut self, trees: bool) {
+    pub fn restore_unsaved(&mut self, need_compact: bool) {
         self.unsaved = true;
-        if trees {
-            self.trees_changed = true;
+        if need_compact {
+            self.trees_need_compact = true;
+        }
+        for (master, entry) in self.aich_in_flight.drain(..) {
+            self.aich_pending.entry(master).or_insert(entry);
         }
     }
 
@@ -510,21 +665,49 @@ impl SharedFiles {
     /// needed only to share it. Then too the records of the files no longer shared go, when they are not remembered.
     pub fn save(&mut self) -> io::Result<()> {
         let snapshot = self.take_save();
-        let had_trees = snapshot.has_trees();
-        snapshot.write().inspect_err(|_| self.restore_unsaved(had_trees))
+        let need_compact = snapshot.needs_compact();
+        match snapshot.write() {
+            Ok(saved) => {
+                self.commit_saved(saved);
+                Ok(())
+            }
+            Err(e) => {
+                self.restore_unsaved(need_compact);
+                Err(e)
+            }
+        }
     }
 
-    /// The AICH tree of the file shared with `hash`, when its block hashes are kept; built once for the requests that
-    /// follow.
+    /// The AICH tree of the file shared with `hash`, when its block hashes are kept; loaded on demand from
+    /// `known2_64.met` and cached for the requests that follow.
     pub fn aich_tree(&mut self, hash: &[u8; 16]) -> Option<Arc<AichTree>> {
         let file = self.files.get(hash)?;
-        let entry = self.aich.get(&file.aich_hash?)?;
-        let master = entry.master_hash;
+        let master = file.aich_hash?;
+        let size = file.size;
         if let Some(built) = self.built.shift_remove(&master) {
             self.built.insert(master, built.clone());
             return built;
         }
-        let tree = match AichTree::from_block_hashes(file.size, entry.block_hashes.clone()) {
+        let block_hashes = if let Some(entry) =
+            self.aich_pending.get(&master).or_else(|| self.aich_in_flight.get(&master))
+        {
+            entry.block_hashes.clone()
+        } else if let Some(&index) = self.aich_disk.get(&master) {
+            match fs::File::open(&self.aich_source).and_then(|mut f| known2_met::read_entry_at(&mut f, index.offset)) {
+                Ok(entry) if entry.master_hash == master => entry.block_hashes,
+                Ok(_) => {
+                    tracing::debug!("Mismatched AICH master hash in {} for {}", self.aich_source.display(), file.name);
+                    return None;
+                }
+                Err(e) => {
+                    tracing::debug!("Cannot read AICH hashes for {}: {e}", file.name);
+                    return None;
+                }
+            }
+        } else {
+            return None;
+        };
+        let tree = match AichTree::from_block_hashes(size, block_hashes) {
             Ok(tree) if tree.master_hash() == master => Some(Arc::new(tree)),
             Ok(_) => None,
             Err(e) => {
@@ -537,6 +720,12 @@ impl SharedFiles {
             self.built.shift_remove_index(0);
         }
         tree
+    }
+
+    fn has_aich(&self, master: &[u8; 20]) -> bool {
+        self.aich_disk.contains_key(master)
+            || self.aich_pending.contains_key(master)
+            || self.aich_in_flight.contains_key(master)
     }
 
     /// The AICH recovery data of `part` of the file shared with `hash`, when we have its tree with `master`.
@@ -660,9 +849,9 @@ impl SharedFiles {
                 Looked::Oversized(_) => {}
             }
         }
-        let gone: Vec<SharedFile> = self.by_path.values().filter(|file| !seen.contains(&file.path)).cloned().collect();
-        for file in gone {
-            self.unshare(&file, &mut changes);
+        let gone: Vec<PathBuf> = self.by_path.keys().filter(|path| !seen.contains(*path)).cloned().collect();
+        for path in gone {
+            self.unshare_path(&path, &mut changes);
         }
         changes
     }
@@ -683,7 +872,7 @@ impl SharedFiles {
                 part_hashes: record.part_hashes.clone(),
                 aich_hash: record.aich_hash(),
             };
-            let has_tree = file.aich_hash.is_some_and(|aich| self.aich.contains_key(&aich));
+            let has_tree = file.aich_hash.is_some_and(|aich| self.has_aich(&aich));
             self.share(file, None, changes);
             // Without its AICH tree, lost, dropped while the file was not shared or never built, it is hashed again.
             if has_tree {
@@ -949,7 +1138,7 @@ impl SharedFiles {
         let key = file.key();
         let mut record = self.known.get(&key).cloned().unwrap_or_else(|| file.record());
         set_int(&mut record, file_tag::ULPRIORITY, priority.code());
-        self.known.insert(key, record);
+        self.insert_known(key, record);
         self.unsaved = true;
         true
     }
@@ -975,11 +1164,10 @@ impl SharedFiles {
         move_file(&file.path, &target).map_err(RenameError::Failed)?;
         let mtime = fs::metadata(&target).map_or(file.mtime, |metadata| mtime(&metadata));
         let renamed = SharedFile { path: target, name, mtime, ..file.clone() };
-        let record = self.known.shift_remove(&file.key());
-        self.known
-            .insert(renamed.key(), record.map_or_else(|| renamed.record(), |known| with_name(known, &renamed)));
+        let record = self.remove_known(&file.key());
+        self.insert_known(renamed.key(), record.map_or_else(|| renamed.record(), |known| with_name(known, &renamed)));
         let mut changes = Changes::default();
-        self.unshare(&file, &mut changes);
+        self.unshare_path(&file.path, &mut changes);
         self.share(renamed.clone(), None, &mut changes);
         self.unsaved = true;
         Ok(Some((renamed, changes)))
@@ -1004,10 +1192,10 @@ impl SharedFiles {
     }
 
     fn share(&mut self, file: SharedFile, tree: Option<known2_met::Entry>, changes: &mut Changes) {
-        if let Some(old) = self.by_path.insert(file.path.clone(), file.clone())
+        if let Some(old) = self.by_path.insert(file.path.clone(), SharedPath::of(&file))
             && old.hash != file.hash
         {
-            self.forget(&old, changes);
+            self.forget(&file.path, &old, changes);
         }
         let fresh = !self.files.contains_key(&file.hash);
         self.files.insert(file.hash, file.clone());
@@ -1015,22 +1203,30 @@ impl SharedFiles {
         match self.known.get(&key) {
             None => {
                 let record = self.take_older_date(&file).map_or_else(|| file.record(), |older| redated(older, &file));
-                self.known.insert(key, record);
+                self.insert_known(key, record);
                 self.unsaved = true;
             }
             Some(known) if file.aich_hash.is_some() && known.aich_hash() != file.aich_hash => {
                 // A finished download comes with its AICH hash; its other tags stay.
                 let record = with_aich(known.clone(), file.aich_hash);
-                self.known.insert(key, record);
+                self.insert_known(key, record);
                 self.unsaved = true;
             }
             Some(_) => {}
         }
         if let Some(tree) = tree {
             self.built.shift_remove(&tree.master_hash);
-            self.aich.insert(tree.master_hash, Arc::new(tree));
-            self.trees_changed = true;
-            self.unsaved = true;
+            let same_on_disk = self
+                .aich_disk
+                .get(&tree.master_hash)
+                .is_some_and(|existing| usize::try_from(existing.count).ok() == Some(tree.block_hashes.len()));
+            if !same_on_disk {
+                if self.aich_disk.shift_remove(&tree.master_hash).is_some() {
+                    self.trees_need_compact = true;
+                }
+                self.aich_pending.insert(tree.master_hash, Arc::new(tree));
+                self.unsaved = true;
+            }
         }
         if fresh {
             tracing::debug!("Sharing {}", file.path.display());
@@ -1038,23 +1234,32 @@ impl SharedFiles {
         }
     }
 
-    fn unshare(&mut self, file: &SharedFile, changes: &mut Changes) {
-        self.by_path.shift_remove(&file.path);
-        self.forget(file, changes);
+    fn unshare_path(&mut self, path: &Path, changes: &mut Changes) {
+        if let Some(old) = self.by_path.shift_remove(path) {
+            self.forget(path, &old, changes);
+        }
     }
 
     // A path that went or changed: its content stays shared from another copy, if there is one.
-    fn forget(&mut self, old: &SharedFile, changes: &mut Changes) {
-        if self.files.get(&old.hash) != Some(old) {
+    fn forget(&mut self, old_path: &Path, old: &SharedPath, changes: &mut Changes) {
+        if !self.files.get(&old.hash).is_some_and(|current| current.path == old_path) {
             return;
         }
-        if let Some(other) = self.by_path.values().find(|other| other.hash == old.hash && other.path != old.path) {
-            self.files.insert(old.hash, other.clone());
+        if self.by_path.len() >= self.files.len()
+            && let Some((other_path, other)) =
+                self.by_path.iter().find(|(path, entry)| entry.hash == old.hash && path.as_path() != old_path)
+            && let Some(current) = self.files.get_mut(&old.hash)
+        {
+            current.path = other_path.clone();
+            current.name = other.name.clone();
+            current.size = other.size;
+            current.mtime = other.mtime;
             return;
         }
-        self.files.shift_remove(&old.hash);
-        tracing::debug!("No longer sharing {}", old.path.display());
-        changes.sharing.push(Sharing::Unshared(old.clone()));
+        if let Some(removed) = self.files.shift_remove(&old.hash) {
+            tracing::debug!("No longer sharing {}", removed.path.display());
+            changes.sharing.push(Sharing::Unshared(removed));
+        }
     }
 
     // The record of a file by name, size and date. FAT keeps dates to 2 s and in local time, so a copy there or a
@@ -1076,9 +1281,9 @@ impl SharedFiles {
                 if near == key || !self.known.get(&near).is_some_and(|record| !self.is_in_use(&near, record)) {
                     continue;
                 }
-                let record = self.known.shift_remove(&near)?;
+                let record = self.remove_known(&near)?;
                 let moved = KnownFile { mtime, ..record };
-                self.known.insert(key, moved.clone());
+                self.insert_known(key, moved.clone());
                 self.unsaved = true;
                 return Some(moved);
             }
@@ -1091,20 +1296,49 @@ impl SharedFiles {
         self.files.get(&record.file_hash).is_some_and(|shared| shared.key() == *key)
     }
 
+    fn is_key_shared(&self, key: &Key, hash: &[u8; 16]) -> bool {
+        if self.files.get(hash).is_some_and(|shared| shared.key() == *key) {
+            return true;
+        }
+        self.by_path.len() > self.files.len()
+            && self.by_path.values().any(|shared| shared.hash == *hash && shared.key() == *key)
+    }
+
     // The record of the same name, size and content under another date: the file before it was touched, whose record
     // would otherwise stay for good. One that a copy shared now uses stays.
     fn take_older_date(&mut self, file: &SharedFile) -> Option<KnownFile> {
-        let older = self
-            .known
-            .iter()
-            .find(|((name, size, _), record)| {
-                *name == file.name
-                    && *size == file.size
-                    && record.file_hash == file.hash
-                    && !self.by_path.values().any(|shared| shared.key() == (name.clone(), *size, record.mtime))
-            })
-            .map(|(key, _)| key.clone())?;
-        self.known.shift_remove(&older)
+        let older = self.known_mtimes_by_hash.get(&file.hash)?.iter().copied().find_map(|old_mtime| {
+            let key = (file.name.clone(), file.size, old_mtime);
+            let matches = self.known.get(&key).is_some_and(|record| record.file_hash == file.hash);
+            (matches && !self.is_key_shared(&key, &file.hash)).then_some(key)
+        })?;
+        self.remove_known(&older)
+    }
+
+    fn insert_known(&mut self, key: Key, record: KnownFile) {
+        let hash = record.file_hash;
+        let mtime = record.mtime;
+        if let Some(previous) = self.known.insert(key, record) {
+            self.untrack_known_mtime(&previous.file_hash, previous.mtime);
+        }
+        self.known_mtimes_by_hash.entry(hash).or_default().push(mtime);
+    }
+
+    fn remove_known(&mut self, key: &Key) -> Option<KnownFile> {
+        let removed = self.known.shift_remove(key)?;
+        self.untrack_known_mtime(&removed.file_hash, removed.mtime);
+        Some(removed)
+    }
+
+    fn untrack_known_mtime(&mut self, hash: &[u8; 16], mtime: u32) {
+        if let Some(mtimes) = self.known_mtimes_by_hash.get_mut(hash) {
+            if let Some(pos) = mtimes.iter().position(|&m| m == mtime) {
+                mtimes.swap_remove(pos);
+            }
+            if mtimes.is_empty() {
+                self.known_mtimes_by_hash.remove(hash);
+            }
+        }
     }
 }
 

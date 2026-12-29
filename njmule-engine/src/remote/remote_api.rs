@@ -1716,8 +1716,13 @@ async fn more_results<E: NjMuleEngine>(
     }
 }
 
-async fn shared_files<E: NjMuleEngine>(State(engine): State<E>) -> Json<Value> {
-    Json(Value::Array(engine.shared_files().await.iter().map(api_json::shared_file).collect()))
+async fn shared_files<E: NjMuleEngine>(State(engine): State<E>) -> impl IntoResponse {
+    let files = engine.shared_files().await;
+    let body: Vec<api_json::SharedFileJson<'_>> = files.iter().map(api_json::shared_file_json).collect();
+    (
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        serde_json::to_vec(&body).unwrap_or_else(|_| b"[]".to_vec()),
+    )
 }
 
 /// Adds the downloads of `links` (one link or a list), in `category` and paused when asked.

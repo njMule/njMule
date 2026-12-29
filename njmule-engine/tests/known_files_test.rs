@@ -170,6 +170,43 @@ fn should_log_loaded_counts_and_why_files_are_queued_for_hashing() {
     lab.then_the_debug_log_contains("missing AICH tree");
 }
 
+#[test]
+fn should_append_new_aich_trees_to_known2_without_rewriting_existing_entries() {
+    let mut lab = Lab::new();
+    lab.given_the_incoming_directory_holds(&["a.bin"]);
+    lab.given_the_files_are_shared_and_recorded();
+    lab.given_the_known2_index_is_noted();
+
+    lab.when_another_file_is_added_shared_and_saved("b.bin");
+
+    lab.then_known2_keeps_the_earlier_offset_of("a.bin");
+    lab.then_known2_holds_only_the_trees_of(&["a.bin", "b.bin"]);
+    lab.then_the_aich_trees_load_on_demand_after_reopening(&["a.bin", "b.bin"]);
+}
+
+#[test]
+fn should_keep_in_flight_aich_trees_available_and_restore_them_if_a_save_fails() {
+    let mut lab = Lab::new();
+    lab.given_the_incoming_directory_holds(&["a.bin"]);
+    lab.given_the_files_are_shared_without_saving();
+
+    lab.when_a_background_save_fails_and_is_retried();
+
+    lab.then_the_aich_tree_was_available_while_in_flight();
+    lab.then_known2_holds_only_the_trees_of(&["a.bin"]);
+}
+
+#[test]
+fn should_stream_known_met_identically_to_buffered_write() {
+    let mut lab = Lab::new();
+    lab.given_the_incoming_directory_holds(&["a.bin", "b.bin"]);
+    lab.given_known_met_records(&["a.bin", "b.bin"]);
+
+    lab.when_known_met_is_written_both_ways();
+
+    lab.then_both_known_met_encodings_are_identical();
+}
+
 struct Lab {
     dir: tempfile::TempDir,
     config: PathBuf,
@@ -183,6 +220,10 @@ struct Lab {
     finished: Option<Finished>,
     last_changes: Changes,
     debug_log: String,
+    noted_offsets: HashMap<[u8; 20], u64>,
+    in_flight_tree_available: bool,
+    buffered_known_met: Vec<u8>,
+    streamed_known_met: Vec<u8>,
 }
 
 impl Lab {
@@ -205,6 +246,10 @@ impl Lab {
             finished: None,
             last_changes: Changes::default(),
             debug_log: String::new(),
+            noted_offsets: HashMap::new(),
+            in_flight_tree_available: false,
+            buffered_known_met: Vec::new(),
+            streamed_known_met: Vec::new(),
         }
     }
 
@@ -341,6 +386,40 @@ impl Lab {
         fs::write(&file, bytes(450_000, 99)).unwrap();
     }
 
+    fn given_the_known2_index_is_noted(&mut self) {
+        let mut file = fs::File::open(self.config.join(shared_files::KNOWN2_FILE_NAME)).unwrap();
+        self.noted_offsets =
+            known2_met::index_from(&mut file).unwrap().into_iter().map(|e| (e.master_hash, e.offset)).collect();
+    }
+
+    fn given_the_files_are_shared_without_saving(&mut self) {
+        self.open_and_scan();
+    }
+
+    fn when_another_file_is_added_shared_and_saved(&mut self, name: &str) {
+        let file = self.incoming.join(name);
+        fs::write(&file, bytes(400_000, 77)).unwrap();
+        self.hashes.insert(name.to_owned(), file_hasher::hash_file(&file).unwrap());
+        self.scan();
+        self.close();
+    }
+
+    fn when_a_background_save_fails_and_is_retried(&mut self) {
+        let hash = self.hashes["a.bin"].ed2k.file_hash();
+        let shares = self.shares.as_mut().unwrap();
+        let snapshot = shares.take_save();
+        let need_compact = snapshot.needs_compact();
+        self.in_flight_tree_available = shares.aich_tree(&hash).is_some();
+        drop(snapshot);
+        shares.restore_unsaved(need_compact);
+        shares.save().unwrap();
+    }
+
+    fn when_known_met_is_written_both_ways(&mut self) {
+        self.buffered_known_met = known_met::write(&self.records).unwrap();
+        known_met::write_to(&mut self.streamed_known_met, &self.records).unwrap();
+    }
+
     fn when_the_shares_are_loaded(&mut self) {
         self.load();
     }
@@ -469,6 +548,32 @@ impl Lab {
 
     fn then_the_debug_log_contains(&self, snippet: &str) {
         assert!(self.debug_log.contains(snippet), "missing {snippet:?} in:\n{}", self.debug_log);
+    }
+
+    fn then_known2_keeps_the_earlier_offset_of(&self, name: &str) {
+        let master = self.hashes[name].aich.as_ref().unwrap().master_hash();
+        let mut file = fs::File::open(self.config.join(shared_files::KNOWN2_FILE_NAME)).unwrap();
+        let offsets: HashMap<[u8; 20], u64> =
+            known2_met::index_from(&mut file).unwrap().into_iter().map(|e| (e.master_hash, e.offset)).collect();
+        assert_eq!(offsets.get(&master), self.noted_offsets.get(&master));
+    }
+
+    fn then_the_aich_trees_load_on_demand_after_reopening(&mut self, names: &[&str]) {
+        self.open_and_scan();
+        for name in names {
+            let hash = self.hashes[*name].ed2k.file_hash();
+            let expected = self.hashes[*name].aich.as_ref().unwrap().master_hash();
+            let loaded = self.shares.as_mut().unwrap().aich_tree(&hash).unwrap();
+            assert_eq!(loaded.master_hash(), expected);
+        }
+    }
+
+    fn then_the_aich_tree_was_available_while_in_flight(&self) {
+        assert!(self.in_flight_tree_available);
+    }
+
+    fn then_both_known_met_encodings_are_identical(&self) {
+        assert_eq!(self.streamed_known_met, self.buffered_known_met);
     }
 
     fn load(&mut self) {

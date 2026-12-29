@@ -24,7 +24,7 @@ use crate::api::upload_priority::UploadPriority;
 use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::share_exclude::ShareExcludeFilter;
-use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, Sharing};
+use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, SavedTrees, Sharing};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
 use crate::upload::upload_manager::{FileCounts, UploadManager};
@@ -51,9 +51,11 @@ pub(super) struct SharesSide {
     // When the folders last changed, a scan follows a moment later; the rescans every ten minutes go on meanwhile.
     changed_scan: Option<Instant>,
     // Background write of `known.met` / `known2_64.met` in flight, serialized so only one runs at a time.
-    saving: Option<JoinHandle<()>>,
+    saving: Option<JoinHandle<(Option<SavedTrees>, bool)>>,
     // Earliest time to checkpoint while a hashing batch is running; cleared once hashing finishes.
     next_hashing_save: Option<Instant>,
+    // Whether shared files changed during an active hashing batch and Kad's cache still needs invalidation.
+    kad_shares_dirty: bool,
     // The folders read, watched for changes; none where the system watches nothing.
     watch: Option<Arc<Mutex<Watch>>>,
     // The incoming and private folders of the last scan, whose change asks for another.
@@ -185,6 +187,7 @@ impl SharesSide {
             changed_scan: None,
             saving: None,
             next_hashing_save: None,
+            kad_shares_dirty: false,
             watch,
             folders: (Vec::new(), Vec::new()),
             priorities: Arc::default(),
@@ -328,6 +331,9 @@ impl Network {
         self.shares_changed(changes);
         if self.shared_files.hashing_count() == 0 {
             self.shares.next_hashing_save = None;
+            if std::mem::take(&mut self.shares.kad_shares_dirty) {
+                self.kad_shares_changed();
+            }
             if self.shares.batch_hashed > 0 || self.shares.batch_failed > 0 {
                 if self.shares.batch_failed == 0 {
                     if self.shares.batch_hashed == 1 {
@@ -358,36 +364,53 @@ impl Network {
         }
     }
 
-    pub(super) fn shares_saved(&mut self, failed: bool, had_trees: bool) {
-        self.shares.saving = None;
-        if failed {
-            self.shared_files.restore_unsaved(had_trees);
-        } else if self.shared_files.is_unsaved() && self.shared_files.hashing_count() == 0 {
-            self.save_shares_async();
+    pub(super) async fn finish_shares_save(&mut self) {
+        if let Some(saving) = self.shares.saving.take()
+            && let Ok((saved, need_compact)) = saving.await
+        {
+            self.apply_shares_saved(saved, need_compact);
+        }
+    }
+
+    fn apply_shares_saved(&mut self, saved: Option<SavedTrees>, need_compact: bool) {
+        match saved {
+            Some(saved) => {
+                self.shared_files.commit_saved(saved);
+                if self.shared_files.is_unsaved() && self.shared_files.hashing_count() == 0 {
+                    self.save_shares_async();
+                }
+            }
+            None => self.shared_files.restore_unsaved(need_compact),
         }
     }
 
     /// Waits for any in-flight background write of `known.met` / `known2_64.met` before the final shutdown save.
     pub(super) async fn wait_shares_save(&mut self) {
-        if let Some(saving) = self.shares.saving.take() {
-            let _ = saving.await;
+        if let Some(saving) = self.shares.saving.take()
+            && let Ok((saved, need_compact)) = saving.await
+        {
+            match saved {
+                Some(saved) => self.shared_files.commit_saved(saved),
+                None => self.shared_files.restore_unsaved(need_compact),
+            }
         }
     }
 
     fn save_shares_async(&mut self) {
         self.take_counts();
         let snapshot = self.shared_files.take_save();
-        let had_trees = snapshot.has_trees();
+        let need_compact = snapshot.needs_compact();
         let ticks = self.ticks.clone();
         self.shares.saving = Some(tokio::task::spawn_blocking(move || {
-            let failed = match snapshot.write() {
-                Ok(()) => false,
+            let saved = match snapshot.write() {
+                Ok(saved) => Some(saved),
                 Err(e) => {
                     tracing::warn!("Cannot save the known files: {e}");
-                    true
+                    None
                 }
             };
-            let _ = ticks.send(Tick::SharesSaved { failed, had_trees });
+            let _ = ticks.send(Tick::SharesSaved);
+            (saved, need_compact)
         }));
     }
 
@@ -417,6 +440,9 @@ impl Network {
             self.save_shares_async();
         } else if self.shares.next_hashing_save.is_none_or(|due| now >= due) {
             self.shares.next_hashing_save = Some(later(HASHING_SAVE_INTERVAL));
+            if std::mem::take(&mut self.shares.kad_shares_dirty) {
+                self.kad_shares_changed();
+            }
             self.save_shares_async();
         }
     }
@@ -503,7 +529,11 @@ impl Network {
 
     pub(super) fn shares_changed(&mut self, changes: Changes) {
         if !changes.sharing.is_empty() {
-            self.kad_shares_changed();
+            if self.shared_files.hashing_count() > 0 {
+                self.shares.kad_shares_dirty = true;
+            } else {
+                self.kad_shares_changed();
+            }
         }
         if changes.sharing.iter().any(|sharing| matches!(sharing, Sharing::Shared(_))) {
             self.publisher.changed(None);

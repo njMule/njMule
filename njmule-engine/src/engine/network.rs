@@ -316,7 +316,7 @@ enum Tick {
     Hashing(Found),
     Hashed(Found, Result<FileHashes, String>, AfterHash),
     // Background write of `known.met` / `known2_64.met` finished.
-    SharesSaved { failed: bool, had_trees: bool },
+    SharesSaved,
     // Background write of `clients.met` finished.
     CreditsSaved { failed: bool },
     // Background write of `upload_wait_times.dat` finished.
@@ -1524,7 +1524,7 @@ impl Network {
             }
             Tick::Hashing(found) => self.shares_hashing(found),
             Tick::Hashed(found, hashes, after) => self.shares_hashed(found, hashes, after),
-            Tick::SharesSaved { failed, had_trees } => self.shares_saved(failed, had_trees),
+            Tick::SharesSaved => self.finish_shares_save().await,
             Tick::CreditsSaved { failed } => {
                 self.credits_saving = None;
                 if failed {

@@ -4,6 +4,8 @@
 //! Shared and once-shared files, `known.met`: `<0x0E|0x0F><u32 count>` then `<mtime u32><hash set><u32 tag
 //! count><tags>` per file; 0x0F allows 64-bit sizes.
 
+use std::io::{self, Write};
+
 use crate::files::hash::ed2k::{self, MAX_FILE_SIZE, OLD_MAX_FILE_SIZE};
 use crate::persist::format::met_codecs;
 use crate::protocol::io::{DecodeError, EncodeError, PacketReader, PacketWriter};
@@ -112,4 +114,21 @@ pub fn write(files: &[KnownFile]) -> Result<Vec<u8>, EncodeError> {
         met_codecs::write_tags(&mut out, &file.tags)?;
     }
     Ok(out.into_byte_array())
+}
+
+/// Streams `known.met` directly to `out`, one record at a time, avoiding a single large allocation.
+pub fn write_to(out: &mut (impl Write + ?Sized), files: &[KnownFile]) -> io::Result<()> {
+    let large = files.iter().any(|file| file.size().unwrap_or(0) > OLD_MAX_FILE_SIZE);
+    let count =
+        u32::try_from(files.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "too many known files"))?;
+    out.write_all(&[if large { HEADER_64BIT } else { HEADER }])?;
+    out.write_all(&count.to_le_bytes())?;
+    for file in files {
+        let mut record = PacketWriter::new();
+        record.u32(file.mtime);
+        met_codecs::write_hash_set(&mut record, &file.file_hash, &file.part_hashes).map_err(io::Error::other)?;
+        met_codecs::write_tags(&mut record, &file.tags).map_err(io::Error::other)?;
+        out.write_all(&record.into_byte_array())?;
+    }
+    Ok(())
 }

@@ -3,6 +3,7 @@
 
 //! The JSON of the remote-control API, field for field as `openapi.yaml` describes it.
 
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
 
@@ -636,6 +637,50 @@ pub fn search_result(result: &SearchResult) -> Value {
 }
 
 /// A shared file: what it is, where it lies and how much it was asked for.
+/// Direct-serializable view of a [`SharedFileInfo`] for `GET /shared`, avoiding an intermediate `serde_json::Value`
+/// tree for large shared libraries.
+#[derive(Serialize)]
+pub struct SharedFileJson<'a> {
+    hash: String,
+    name: &'a str,
+    size: u64,
+    path: String,
+    priority: &'static str,
+    link: String,
+    statistics: SharedStatisticsJson,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SharedStatisticsJson {
+    requests: u64,
+    accepted: u64,
+    transferred: u64,
+    total_requests: u64,
+    total_accepted: u64,
+    total_transferred: u64,
+}
+
+pub fn shared_file_json(file: &SharedFileInfo) -> SharedFileJson<'_> {
+    let statistics = &file.statistics;
+    SharedFileJson {
+        hash: hash(&file.hash),
+        name: &file.name,
+        size: file.size,
+        path: file.path.display().to_string(),
+        priority: file.priority.name(),
+        link: file.link().to_uri(),
+        statistics: SharedStatisticsJson {
+            requests: statistics.requests,
+            accepted: statistics.accepted,
+            transferred: statistics.transferred,
+            total_requests: statistics.total_requests,
+            total_accepted: statistics.total_accepted,
+            total_transferred: statistics.total_transferred,
+        },
+    }
+}
+
 pub fn shared_file(file: &SharedFileInfo) -> Value {
     let statistics = &file.statistics;
     json!({
