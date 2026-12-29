@@ -3,10 +3,10 @@
 
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
-import { watch } from 'vue';
-import { completedCount, connection, follow, rates, status } from '../model/engine';
+import { computed, watch } from 'vue';
+import { completedCount, connection, downloads, follow, preferences, rates, status } from '../model/engine';
 import { inDesktopShell, type TrayChoice } from '../platform';
-import { glanceOf, type Glance } from '../tray';
+import { completedOf, glanceOf, type Glance } from '../tray';
 
 // The shell around the small windows of the notification area's icon: it opens them where they belong and hands on
 // what the main window tells of njMule and what is chosen in them. In a browser they show as a preview, reading the
@@ -44,9 +44,13 @@ const shell: PopupHost = {
     notify: (text) => void invoke('notify', { text }),
 };
 
+const miniMuleCompleted = computed(() =>
+    completedOf(downloads.value, completedCount.value, preferences.value['download.autoClearCompleted'] === 'true'),
+);
+
 function current(): Glance {
     const online = connection.value === 'connected' || status.value?.kad?.connected === true;
-    return glanceOf(connection.value, online, status.value, completedCount.value, rates.value);
+    return glanceOf(connection.value, online, status.value, miniMuleCompleted.value, rates.value);
 }
 
 // A page of its own in a browser, to look at the views: it reads the engine as the window does, and acts on nothing.
@@ -54,7 +58,7 @@ const preview: PopupHost = {
     glance: async () => current(),
     onGlance: (handler) => {
         follow();
-        watch([connection, status, completedCount, rates], () => handler(current()));
+        watch([connection, status, miniMuleCompleted, rates], () => handler(current()));
     },
     onShow: (handler) => handler(),
     ready: () => {},

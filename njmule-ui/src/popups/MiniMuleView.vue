@@ -13,8 +13,8 @@ import Icon from '../ui/Icon.vue';
 import type { PopupHost } from './host';
 
 // A small window over the others with njMule at a glance — connected, the rates with their last half minute, the
-// downloads finished in this run and the free space where they go — and buttons to the incoming folder, the options
-// and the main window. A click on the notification area's icon opens it; it stays until closed or the window returns.
+// completed downloads and the free space where they go — and buttons to the incoming folder, the options and the main
+// window. A click on the notification area's icon opens it; it stays until closed or the window returns.
 
 const props = defineProps<{ host: PopupHost }>();
 

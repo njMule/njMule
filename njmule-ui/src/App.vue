@@ -52,9 +52,9 @@ import AboutDialog from './dialogs/AboutDialog.vue';
 import UpdateDialog from './dialogs/UpdateDialog.vue';
 import { checkNow, followUpdates } from './updates';
 import { watchClipboard } from './clipboard';
-import { completedCount, rates } from './model/engine';
+import { completedCount, downloads, rates } from './model/engine';
 import { desktopSettings, readDesktopSettings, setDesktopOption } from './desktop-options';
-import { glanceOf, stateLine, tooltipOf } from './tray';
+import { completedOf, glanceOf, stateLine, tooltipOf } from './tray';
 
 // The window's content: the sidebar of places, the top bar with the screen's title, the field to search or paste links,
 // the rates and the networks, the current screen, the status strip, and messages floating over it all.
@@ -377,10 +377,13 @@ function quitByKey(): void {
 }
 
 // The tray's icon, its menu and MiniMule tell njMule's state and rates, the downloads completed and the free space.
+const miniMuleCompleted = computed(() =>
+    completedOf(downloads.value, completedCount.value, preferences.value['download.autoClearCompleted'] === 'true'),
+);
 watch(
-    [connection, status, () => words.value.up, completedCount, rates],
+    [connection, status, () => words.value.up, miniMuleCompleted, rates],
     () => {
-        const glance = glanceOf(connection.value, words.value.up, status.value, completedCount.value, rates.value);
+        const glance = glanceOf(connection.value, words.value.up, status.value, miniMuleCompleted.value, rates.value);
         props.platform.trayState({
             tooltip: tooltipOf(glance, t, rate),
             glance,

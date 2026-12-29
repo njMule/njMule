@@ -13,14 +13,14 @@
 # jobs as the build context "binary", a directory with amd64/njmule and arm64/njmule, and builds
 # both platforms of the image from them.
 
-FROM node:26.15.0-slim@sha256:d1bc497dd8ceb2b022365a924f667bca16d1cfe64079911ede70f426a8346818 AS ui
+FROM node:26.15.1-slim@sha256:a74d637856659a6f5bb7e8e815a0c9c0be1901711ae0d0279c1e8a53e8d0c27e AS ui
 WORKDIR /src
 COPY njmule-engine/assets/openapi.yaml njmule-engine/assets/openapi.yaml
 COPY njmule-ui/ njmule-ui/
 WORKDIR /src/njmule-ui
 RUN npm ci && npm run build && npm run translations && npm run flags && npm run compress
 
-FROM rust:1.100.1@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS build
+FROM rust:1.100.1@sha256:d8efef4176c256ac3b3a94cb964ce570e37906df5a818b4e8a0993a886b5932f AS build
 ARG TARGETARCH
 WORKDIR /src
 COPY . .
