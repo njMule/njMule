@@ -9,6 +9,7 @@ import {
     mayHoldPersonalFiles,
     placeKey,
     places,
+    shownPlaces,
     treeMove,
     type FileKind,
     type Place,
@@ -39,6 +40,29 @@ describe('the places of the shared files', () => {
         thenTheTopPlacesAre(['all', 'incoming']);
     });
 
+    it('should count files for every place and subfolder in one pass', () => {
+        whenTheTreeIsMade(
+            [
+                { path: 'D:\\Shared', subdirectories: true },
+                { path: 'E:\\Music', subdirectories: false },
+            ],
+            'C:\\Incoming',
+        );
+        thenTheCountsAre([4, 0, 3, 1], [1, 1]);
+    });
+
+    it('should keep folders collapsed until opened', () => {
+        whenTheTreeIsMade([{ path: 'D:\\Shared', subdirectories: true }], 'C:\\Incoming');
+        expect(shownPlaces(tree, new Set()).map((p) => p.kind)).toEqual(['all', 'incoming', 'folder']);
+        expect(shownPlaces(tree, new Set([placeKey(tree[2]!)])).map((p) => p.kind)).toEqual([
+            'all',
+            'incoming',
+            'folder',
+            'subfolder',
+            'subfolder',
+        ]);
+    });
+
     function whenTheTreeIsMade(directories: { path: string; subdirectories: boolean }[], incoming: string): void {
         tree = places(directories, incoming, files);
     }
@@ -50,33 +74,32 @@ describe('the places of the shared files', () => {
     function thenTheSubfoldersAre(paths: string[]): void {
         expect(tree[2]?.children.map((c) => c.path) ?? []).toEqual(paths);
     }
+
+    function thenTheCountsAre(topCounts: number[], childCounts: number[]): void {
+        expect(tree.map((p) => p.count)).toEqual(topCounts);
+        expect(tree[2]?.children.map((c) => c.count) ?? []).toEqual(childCounts);
+    }
 });
 
 describe('a place', () => {
     let held: boolean | undefined;
 
     it('should hold the files below a folder shared with its subfolders', () => {
-        whenAsked(
-            { kind: 'folder', path: 'D:\\Shared', subdirectories: true, children: [] },
-            'D:\\Shared\\Books\\a.epub',
-        );
+        whenAsked({ kind: 'folder', path: 'D:\\Shared', subdirectories: true }, 'D:\\Shared\\Books\\a.epub');
         thenItHoldsIt(true);
     });
 
     it('should hold only its own files when shared alone', () => {
-        whenAsked(
-            { kind: 'folder', path: 'D:\\Shared', subdirectories: false, children: [] },
-            'D:\\Shared\\Books\\a.epub',
-        );
+        whenAsked({ kind: 'folder', path: 'D:\\Shared', subdirectories: false }, 'D:\\Shared\\Books\\a.epub');
         thenItHoldsIt(false);
     });
 
     it('should not take a folder whose name only starts the same', () => {
-        whenAsked({ kind: 'subfolder', path: '/srv/share', subdirectories: true, children: [] }, '/srv/shared/x.iso');
+        whenAsked({ kind: 'subfolder', path: '/srv/share', subdirectories: true }, '/srv/shared/x.iso');
         thenItHoldsIt(false);
     });
 
-    function whenAsked(place: Place, file: string): void {
+    function whenAsked(place: Pick<Place, 'kind' | 'path' | 'subdirectories'>, file: string): void {
         held = holds(place, file);
     }
 
@@ -96,11 +119,11 @@ describe('the keys of the tree', () => {
     );
     const shared = tree[2]!;
     const books = shared.children[0]!;
-    let closed: string[] = [];
+    let opened: Set<string> = new Set();
     let move: TreeMove | null = null;
 
     beforeEach(() => {
-        closed = [];
+        opened = new Set();
         move = null;
     });
 
@@ -110,33 +133,35 @@ describe('the keys of the tree', () => {
     });
 
     it('should go over the subfolders of a closed folder', () => {
-        givenClosed(shared);
         whenPressed('ArrowDown', shared);
         thenItChooses(tree[3]!);
     });
 
     it('should open a closed folder towards the end', () => {
-        givenClosed(shared);
         whenPressed('ArrowRight', shared);
         thenItToggles(shared);
     });
 
     it('should go into an open folder towards the end', () => {
+        givenOpened(shared);
         whenPressed('ArrowRight', shared);
         thenItChooses(books);
     });
 
     it('should close an open folder towards the start', () => {
+        givenOpened(shared);
         whenPressed('ArrowLeft', shared);
         thenItToggles(shared);
     });
 
     it('should go from a subfolder to its folder towards the start', () => {
+        givenOpened(shared);
         whenPressed('ArrowLeft', books);
         thenItChooses(shared);
     });
 
     it('should take the end as the left in a right-to-left layout', () => {
+        givenOpened(shared);
         whenPressed('ArrowLeft', shared, true);
         thenItChooses(books);
     });
@@ -146,12 +171,12 @@ describe('the keys of the tree', () => {
         thenNothingMoves();
     });
 
-    function givenClosed(place: Place): void {
-        closed = [placeKey(place)];
+    function givenOpened(place: Place): void {
+        opened = new Set([placeKey(place)]);
     }
 
     function whenPressed(key: string, at: Place, rtl = false): void {
-        move = treeMove(key, tree, closed, at, rtl);
+        move = treeMove(key, tree, opened, at, rtl);
     }
 
     function thenItChooses(place: Place): void {
