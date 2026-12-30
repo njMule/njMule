@@ -50,7 +50,7 @@ remote-control API.
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Call a web hook** | Off | Sends a request to the address below for each event chosen under **Tell of**. Key `notify.webhook`. Also in the web interface. |
-| **Web hook address (https), such as an ntfy topic** | empty | The address of the web hook: `https` only, at most 2,048 characters. Key `notify.webhookUrl`. Also in the web interface. |
+| **Web hook address, such as an ntfy topic** | empty | The address of the web hook: `https://` for remote servers, or `http://` for loopback addresses (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`), at most 2,048 characters. Loopback web hooks connect directly, bypassing any configured proxy or network interface binding. Key `notify.webhookUrl`. Also in the web interface. |
 | **What the web hook receives** | **Text with a Title header (ntfy)** | **Text with a Title header (ntfy)**: the text of the message as the body, its title in a `Title` header. **JSON with title and message (Gotify)**: a JSON object with `title` and `message`. Key `notify.webhookBody`: `TEXT` or `JSON`. Also in the web interface. |
 
 njMule sends a `POST` request and counts any answer from 200 to 299 as delivered. For example:

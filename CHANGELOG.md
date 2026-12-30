@@ -107,6 +107,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Notification web hooks (`notify.webhookUrl`) now allow `http://` for loopback destinations
+  (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`) while keeping `https://` mandatory for all
+  other hosts; loopback web hooks connect directly so they keep working when a proxy or network
+  interface binding is configured (#472).
 - Shared folders in the **Shared Files** tree now start collapsed, compute per-folder file counts
   in a single pass, and virtualize the folder list so large libraries (tens of thousands of files)
   open and collapse without freezing the interface (#451).

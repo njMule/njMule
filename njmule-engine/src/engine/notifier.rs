@@ -33,7 +33,7 @@ use tokio_rustls::client::TlsStream;
 use crate::api::engine_event::EngineEvent;
 use crate::api::notification_result::NotificationResult;
 use crate::config::event_commands::Event;
-use crate::config::notifications::{Notifications, SmtpSecurity, WebhookFormat};
+use crate::config::notifications::{self, Notifications, SmtpSecurity, WebhookFormat};
 use crate::net::routes::Routes;
 use crate::net::{http_route, tcp_connector};
 
@@ -314,16 +314,23 @@ impl AsyncTokioStream for Secured {
     }
 }
 
-// A client for each request, as the route may have changed since the last one.
+// A client for each request, as the route may have changed since the last one. Loopback destinations never leave this
+// machine, so they bypass the proxy and interface binding instead of failing or sending plain HTTP to a remote proxy.
 async fn call_hook(routes: &Routes, n: &Notifications, title: &str, text: &str) -> Result<(), String> {
     if n.webhook_url.is_empty() {
         return Err("Set the address of the web hook.".to_owned());
     }
-    let client = http_route::client(routes).map_err(|e| e.to_string())?;
-    post(&client, &n.webhook_url, n.webhook_body, title, text).await
+    let url = notifications::require_webhook_url(&n.webhook_url)?;
+    let client = if http_route::is_loopback_url(&url) {
+        http_route::direct_client(http_route::CONNECT_TIMEOUT)
+    } else {
+        http_route::client(routes)
+    }
+    .map_err(|e| e.to_string())?;
+    post(&client, &url, n.webhook_body, title, text).await
 }
 
-/// Posts the message to the web hook at `address`, which the preferences keep to https.
+/// Posts the message to the web hook at `address`, which the preferences keep to https or loopback http.
 pub async fn post(client: &Client, address: &str, body: WebhookFormat, title: &str, text: &str) -> Result<(), String> {
     let request = client.post(address).timeout(NETWORK_TIME);
     let request = match body {

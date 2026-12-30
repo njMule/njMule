@@ -796,8 +796,15 @@ export const PAGES: Page[] = [
                 rows: [
                     toggle('notify.webhook', 'nj.notify.webhook'),
                     one(
-                        { key: 'notify.webhookUrl', kind: 'text', check: 'webhook', ltr: true, grow: true },
-                        { label: 'nj.notify.webhookUrl', wide: true },
+                        {
+                            key: 'notify.webhookUrl',
+                            kind: 'text',
+                            check: 'webhook',
+                            ltr: true,
+                            grow: true,
+                            placeholder: 'https://ntfy.sh/…',
+                        },
+                        { label: 'nj.notify.webhookUrl', hint: 'nj.notify.webhookUrlHint', wide: true },
                     ),
                     one(
                         {

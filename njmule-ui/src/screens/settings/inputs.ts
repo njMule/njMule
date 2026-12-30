@@ -141,7 +141,7 @@ export function isWebAddress(text: string): boolean {
     return url !== null && (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname !== '';
 }
 
-/** Nothing, or an https address with a host, at most 2048 characters: a web hook. */
+/** Nothing, an https address, or an http address on loopback/localhost, at most 2048 characters: a web hook. */
 export function isWebhookUrl(text: string): boolean {
     if (text.trim() === '') {
         return true;
@@ -150,15 +150,23 @@ export function isWebhookUrl(text: string): boolean {
         return false;
     }
     const url = uriParts(text.trim());
-    return url !== null && url.protocol === 'https:' && url.hostname !== '';
+    if (url === null || url.hostname === '') {
+        return false;
+    }
+    return url.protocol === 'https:' || (url.protocol === 'http:' && isLoopbackHostname(url.hostname));
 }
 
 function isLoopbackHostname(hostname: string): boolean {
     const bare = hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
     const lower = bare.replace(/\.$/, '').toLowerCase();
+    const isSubLocalhost =
+        lower.endsWith('.localhost') &&
+        lower.length > '.localhost'.length &&
+        !lower.startsWith('.') &&
+        !lower.includes('..');
     return (
         lower === 'localhost' ||
-        lower.endsWith('.localhost') ||
+        isSubLocalhost ||
         lower === '::1' ||
         /^127\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)$/.test(
             lower,
@@ -515,7 +523,12 @@ export function checkRules(
         case 'host':
             return hostRules(options.required ?? false, t);
         case 'webhook':
-            return { allowed: printable, max: MAX_WEBHOOK_URL, hint: 'https://ntfy.sh/…', valid: isWebhookUrl };
+            return {
+                allowed: printable,
+                max: MAX_WEBHOOK_URL,
+                hint: t('nj.notify.webhookUrlHint'),
+                valid: isWebhookUrl,
+            };
         case 'dohUrl':
             return {
                 allowed: printable,

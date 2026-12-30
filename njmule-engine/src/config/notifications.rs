@@ -2,14 +2,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Where njMule tells of what happens besides its own windows: an e-mail through the user's SMTP server, never in the
-//! clear, and an HTTPS request to a web hook such as an ntfy topic or a Gotify server; each on the events chosen.
+//! clear, and an HTTPS request (or HTTP on loopback) to a web hook such as an ntfy topic or a Gotify server; each on
+//! the events chosen.
 
 use std::collections::BTreeSet;
 use std::fmt;
 
 use strum::{EnumString, IntoStaticStr, VariantArray};
+use url::Url;
 
 use crate::config::event_commands::Event;
+use crate::net::http_route;
 use crate::util::white_space::strip;
 
 /// Maximum length of a host, user, password or address field, in UTF-16 code units.
@@ -51,7 +54,7 @@ impl WebhookFormat {
 }
 
 /// `smtp_port` is 587 for STARTTLS, 465 for TLS from the start; `mail_to` the addresses the e-mails go to, apart by
-/// commas; `webhook_url` an https address, empty for none.
+/// commas; `webhook_url` an https address (or http for a loopback address), empty for none.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Notifications {
     pub email: bool,
@@ -128,8 +131,9 @@ pub fn events(ids: &str) -> Result<BTreeSet<Event>, String> {
         .collect()
 }
 
-/// `url` without the white space around it, when it is empty or an https address with a host.
-// Only HTTPS: the texts name files and the other users who write.
+/// `url` without the white space around it, when it is empty, an https address with a host, or an http address on a
+/// loopback host (`localhost`, `*.localhost`, `127.0.0.0/8`, `::1`).
+// HTTPS over the network because the texts name files and the other users who write; plain HTTP stays on loopback.
 pub fn require_webhook_url(url: &str) -> Result<String, String> {
     let stripped = strip(url);
     if stripped.is_empty() {
@@ -138,9 +142,20 @@ pub fn require_webhook_url(url: &str) -> Result<String, String> {
     if too_long(url, MAX_URL) {
         return Err(format!("the web hook address must be at most {MAX_URL} characters"));
     }
-    let parsed: http::Uri = stripped.parse().map_err(|_| format!("not a web hook address: {url}"))?;
-    if !parsed.scheme_str().is_some_and(|scheme| scheme.eq_ignore_ascii_case("https")) || parsed.host().is_none() {
-        return Err(format!("the web hook address must be an https address: {url}"));
+    if stripped.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return Err(format!("not a web hook address: {url}"));
+    }
+    let parsed = Url::parse(stripped).map_err(|_| format!("not a web hook address: {url}"))?;
+    let Some(host) = parsed.host() else {
+        return Err(format!("not a web hook address: {url}"));
+    };
+    let allowed = match parsed.scheme() {
+        "https" => true,
+        "http" => http_route::is_loopback_host(&host),
+        _ => false,
+    };
+    if !allowed {
+        return Err(format!("the web hook address must use https (or http for a loopback address): {url}"));
     }
     Ok(stripped.to_owned())
 }

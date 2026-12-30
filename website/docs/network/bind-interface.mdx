@@ -61,7 +61,7 @@ waits.
 | Connections to servers and clients | UPnP's search for the router, which looks on every local network |
 | Lists fetched from the web (`server.met`, `nodes.dat`, IP filters) | |
 | The update check and update downloads, the country database | |
-| E-mail and web hook [notifications](../settings/notifications.mdx), which are not sent while the interface is gone | |
+| E-mail and remote web hook [notifications](../settings/notifications.mdx), which are not sent while the interface is gone | Loopback web hook notifications (`localhost`, `127.0.0.0/8`, `[::1]`) |
 
 While njMule is bound, it uses **no IPv6** at all: the interface is chosen by its IPv4 address,
 and IPv6 connections would leave around it (see [IPv6](./ipv6.mdx)).
