@@ -118,7 +118,7 @@ const sidebars: SidebarsConfig = {
         {
             type: 'category',
             label: 'About',
-            items: ['about/license', 'about/changelog', 'about/security'],
+            items: ['about/license', 'about/changelog', 'about/security', 'about/code-signing'],
         },
     ],
 };

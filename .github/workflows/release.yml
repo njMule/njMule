@@ -1092,6 +1092,11 @@ jobs:
                       CHANGELOG.md > notes.md
                   "$RUNNER_TEMP/notices/xtask" update-manifest dist "${VERSION}" notes.md > dist/njmule-update.json
                   (cd dist && sha256sum -- * > SHA256SUMS)
+            # In the release's notes only, as SignPath Foundation asks of the download pages.
+            - name: Link the code signing policy
+              run: |
+                  printf '\n### Code signing policy\n\nWhich files are code-signed, how and by whom: %s.\n' \
+                      '[Code signing policy](https://njmule.github.io/njMule/docs/about/code-signing)' >> notes.md
             # In the release's notes only, after the update information took them: VirusTotal finds
             # a report by the file's SHA-256, the same as in SHA256SUMS.
             - name: Link the VirusTotal reports

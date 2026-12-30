@@ -1,0 +1,94 @@
+---
+title: Code signing policy
+description: Which of njMule's files are code-signed, how each signature is made and approved, who does it, and what njMule sends over the network.
+---
+
+Free code signing provided by [SignPath.io](https://about.signpath.io/), certificate by
+[SignPath Foundation](https://signpath.org/).
+
+## What is signed
+
+On Windows, njMule's own native executables and its installer:
+
+- `njmule-gui.exe`, the desktop app;
+- `njmule.exe`, the command line and the headless engine;
+- `njmule-service.exe`, the program of the [Windows service](../server/windows-service.mdx);
+- the installer `njmule-<version>-windows-x64.msi`, which holds the same signed programs as the
+  `.zip` archive.
+
+Signing starts with the first release after SignPath Foundation accepts njMule. The releases before
+it are not code-signed, and Windows SmartScreen may ask before running them (see
+[SmartScreen](../getting-started/install-windows.mdx#smartscreen)).
+
+The signer of a signed file is **SignPath Foundation**. To check it, open the file's
+**Properties → Digital Signatures**, or run in PowerShell:
+
+```powershell
+Get-AuthenticodeSignature .\njmule-gui.exe
+```
+
+The macOS app is signed ad hoc, without Apple's notarization; the Linux and Synology packages and
+the Docker image are not code-signed. Every package, whatever its system, can still be checked
+against the checksums signed with minisign and against GitHub's record of the build that made it:
+see [Verifying downloads](../getting-started/verify-downloads.mdx).
+
+## How a release is signed
+
+1. Every change reaches the `main` branch of the
+   [repository](https://github.com/njMule/njMule) through a pull request whose checks pass; nobody
+   pushes to it directly.
+2. A release is a tag `vX.Y.Z` on a commit of `main`. GitHub Actions builds every package from that
+   tag on GitHub's own runners, with
+   [`release.yml`](https://github.com/njMule/njMule/blob/main/.github/workflows/release.yml).
+3. The workflow sends the files to sign to SignPath, which checks that they come from that run of
+   this repository's workflow before it signs them.
+4. An approver approves each signing request by hand.
+5. The release stays a draft until the maintainer publishes it.
+
+## Team roles
+
+- **Committers and reviewers**: [Salvatore Coppola](https://github.com/salvatore-coppola). A change
+  proposed by anyone else, as a pull request, is reviewed by a committer before it is merged.
+- **Approvers**: [Salvatore Coppola](https://github.com/salvatore-coppola).
+
+Every member of the team uses multi-factor authentication on GitHub and on SignPath.
+
+## Privacy policy
+
+njMule sends nothing about you to its authors and has no telemetry. Beyond the eD2K and Kad
+networks, which by their nature learn your address, your user hash and the files you share, it
+fetches on its own only:
+
+- njMule's update information from GitHub (enabled by default; set **Check for updates** to
+  **Only when I ask** in **Options → Updates** to turn automatic checks off);
+- DB-IP's country database to show client country flags (enabled by default; turn it off in
+  **Options → General** to stop fetching it).
+
+[Privacy](../data/privacy.mdx) says exactly what each server, client and site learns. GitHub's
+[privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement)
+and DB-IP's [privacy policy](https://db-ip.com/privacy.php) cover what they do with the requests
+they receive.
+
+## Changes to your computer
+
+- The Windows installer puts the programs in `%LOCALAPPDATA%\Programs\njMule`, creates the
+  shortcuts and adds that folder to your user's `PATH` (see
+  [Install on Windows](../getting-started/install-windows.mdx)). It installs the Windows service
+  only when asked to.
+- njMule opens ed2k links only when you ask it to (off by default), and gives them back to what
+  opened them before when you ask again or uninstall it (see
+  [ed2k links](../desktop/ed2k-links.mdx)).
+- It starts when you log in only when you turn on **Start njMule when I log in** (off by default,
+  see [General](../settings/general.mdx)).
+- While it runs, it asks your router to forward its ports through UPnP, NAT-PMP or PCP, and removes
+  the forwarding at exit; turn **Forward the ports with UPnP** off in
+  [Connection](../settings/connection.mdx) to stop it.
+
+[Uninstalling njMule](../uninstall.mdx) undoes all of this; your profile goes too only if you
+choose so.
+
+## Related pages
+
+- [Verifying downloads](../getting-started/verify-downloads.mdx)
+- [Privacy](../data/privacy.mdx)
+- [Security policy](./security.mdx)
