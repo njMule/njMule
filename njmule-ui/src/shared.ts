@@ -4,7 +4,7 @@
 // The places of the shared files: all of them, the incoming folder, then each folder shared with the subfolders that
 // hold files. Paths are those of the computer njMule runs on, with its separator.
 
-export type PlaceKind = 'all' | 'incoming' | 'folder' | 'subfolder';
+export type PlaceKind = 'all' | 'incoming' | 'individual' | 'folder' | 'subfolder';
 
 export interface Place {
     kind: PlaceKind;
@@ -49,10 +49,16 @@ export function isUnder(path: string, folder: string): boolean {
 }
 
 /** Whether {@code file} lies in {@code place}. */
-export function holds(place: Pick<Place, 'kind' | 'path' | 'subdirectories'>, file: string): boolean {
+export function holds(
+    place: Pick<Place, 'kind' | 'path' | 'subdirectories'>,
+    file: string,
+    individual = false,
+): boolean {
     switch (place.kind) {
         case 'all':
             return true;
+        case 'individual':
+            return individual;
         case 'folder':
             return place.subdirectories ? isUnder(file, place.path) : sameFolder(parentOf(file), place.path);
         default:
@@ -114,11 +120,12 @@ function folderPlaces(folder: string, subdirectories: boolean, files: string[]):
     return { count: total, children };
 }
 
-/** The tree of the places: all files, the incoming folder, each shared folder with its subfolders and counts. */
+/** The tree of the places: all files, the incoming folder, individual files (if any), then each shared folder. */
 export function places(
     directories: { path: string; subdirectories: boolean }[],
     incoming: string,
     files: string[],
+    individualCount = 0,
 ): Place[] {
     let incomingCount = 0;
     if (incoming !== '') {
@@ -132,6 +139,9 @@ export function places(
         { kind: 'all', path: '', subdirectories: true, children: [], count: files.length },
         { kind: 'incoming', path: incoming, subdirectories: true, children: [], count: incomingCount },
     ];
+    if (individualCount > 0) {
+        top.push({ kind: 'individual', path: '', subdirectories: false, children: [], count: individualCount });
+    }
     for (const d of [...directories].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
         if (incoming !== '' && sameFolder(d.path, incoming)) {
             continue;

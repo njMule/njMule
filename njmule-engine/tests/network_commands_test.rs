@@ -788,6 +788,15 @@ impl NjMuleEngine for ScriptedEngine {
     fn unshare_directory(&self, dir: PathBuf) -> impl Future<Output = Result<(), String>> + Send {
         self.base.unshare_directory(dir)
     }
+    fn shared_single_files(&self) -> impl Future<Output = Vec<PathBuf>> + Send {
+        self.base.shared_single_files()
+    }
+    fn share_file(&self, file: PathBuf) -> impl Future<Output = Result<(), String>> + Send {
+        self.base.share_file(file)
+    }
+    fn unshare_file(&self, file: PathBuf) -> impl Future<Output = Result<bool, String>> + Send {
+        self.base.unshare_file(file)
+    }
     fn shared_files(&self) -> impl Future<Output = Vec<SharedFileInfo>> + Send {
         self.base.shared_files()
     }

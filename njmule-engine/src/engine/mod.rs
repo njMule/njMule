@@ -909,6 +909,32 @@ impl Engine {
             .unwrap_or_else(|| Err("the engine is stopping".to_owned()))
     }
 
+    /// Individual files shared outside shared folders.
+    pub async fn shared_single_files(&self) -> Vec<PathBuf> {
+        self.ask(Command::SharedSingleFiles).await.unwrap_or_default()
+    }
+
+    /// Shares an individual file from now on (or lifts a previous exclusion).
+    pub async fn share_file(&self, file: PathBuf) -> Result<(), String> {
+        self.ask(|reply| Command::ShareFile(file, reply))
+            .await
+            .unwrap_or_else(|| Err("the engine is stopping".to_owned()))
+    }
+
+    /// Stops sharing an individual file, or excludes a file inside a shared folder.
+    pub async fn unshare_file(&self, file: PathBuf) -> Result<bool, String> {
+        self.ask(|reply| Command::UnshareFile(file, reply))
+            .await
+            .unwrap_or_else(|| Err("the engine is stopping".to_owned()))
+    }
+
+    /// Excludes a file inside a shared folder.
+    pub async fn exclude_file(&self, file: PathBuf) -> Result<bool, String> {
+        self.ask(|reply| Command::ExcludeFile(file, reply))
+            .await
+            .unwrap_or_else(|| Err("the engine is stopping".to_owned()))
+    }
+
     /// The files we share, those hashed so far.
     pub async fn shared_files(&self) -> Vec<SharedFileInfo> {
         self.ask(Command::SharedFiles).await.unwrap_or_default()
@@ -1584,6 +1610,18 @@ impl NjMuleEngine for Engine {
 
     fn unshare_directory(&self, dir: PathBuf) -> impl Future<Output = Result<(), String>> + Send {
         Engine::unshare_directory(self, dir)
+    }
+
+    fn shared_single_files(&self) -> impl Future<Output = Vec<PathBuf>> + Send {
+        Engine::shared_single_files(self)
+    }
+
+    fn share_file(&self, file: PathBuf) -> impl Future<Output = Result<(), String>> + Send {
+        Engine::share_file(self, file)
+    }
+
+    fn unshare_file(&self, file: PathBuf) -> impl Future<Output = Result<bool, String>> + Send {
+        Engine::unshare_file(self, file)
     }
 
     fn shared_files(&self) -> impl Future<Output = Vec<SharedFileInfo>> + Send {

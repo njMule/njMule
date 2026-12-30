@@ -12,6 +12,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Individual file sharing and per-file exclusions (`sharedfiles.dat`):
+  - Share individual files outside shared folders (stored in `sharedfiles.dat` with `-` entries for
+    per-file exclusions, compatible with eMule profiles) via **Shared Files → Share files** (native
+    multi-file picker on desktop; remote file picker backed by
+    `GET /api/v1/folders/browse?include=files` in the web interface and remote desktop windows).
+  - Unshare individual files or exclude individual files inside non-incoming shared folders from the
+    **Shared Files** table context menu and toolbar **More** menu; individual files appear under a
+    dedicated **Individual files** node in the sidebar tree, survive renames on disk, and override
+    folder-wide `share.exclude` patterns when selected explicitly.
+  - New REST endpoints `GET/POST/DELETE /api/v1/shared/files`, `individual` and `unshareable` flags
+    on `SharedFile`, and full import of individual and excluded entries from `sharedfiles.dat` in
+    the eMule profile importer.
 - Manual and automatic **PowerShare** for shared files (`upload.powerShare`,
   `upload.powerShareSlotPercent`, `upload.powerShareStopCopies`, `upload.powerShareKeywords` under
   **Options → Bandwidth → PowerShare**, off by default, with per-file overrides persisted in

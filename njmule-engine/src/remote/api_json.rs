@@ -690,6 +690,8 @@ pub struct SharedFileJson<'a> {
     power_share_active: bool,
     complete_sources: Option<u32>,
     link: String,
+    individual: bool,
+    unshareable: bool,
     statistics: SharedStatisticsJson,
 }
 
@@ -716,6 +718,8 @@ pub fn shared_file_json(file: &SharedFileInfo) -> SharedFileJson<'_> {
         power_share_active: file.power_share_active,
         complete_sources: file.complete_sources,
         link: file.link().to_uri(),
+        individual: file.individual,
+        unshareable: file.unshareable,
         statistics: SharedStatisticsJson {
             requests: statistics.requests,
             accepted: statistics.accepted,
@@ -739,6 +743,8 @@ pub fn shared_file(file: &SharedFileInfo) -> Value {
         "powerShareActive": file.power_share_active,
         "completeSources": file.complete_sources,
         "link": file.link().to_uri(),
+        "individual": file.individual,
+        "unshareable": file.unshareable,
         "statistics": {
             "requests": statistics.requests,
             "accepted": statistics.accepted,

@@ -237,6 +237,15 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     /// Stops sharing a folder, alone or with its subfolders.
     fn unshare_directory(&self, dir: PathBuf) -> impl Future<Output = Result<(), String>> + Send;
 
+    /// Individual files shared outside shared folders.
+    fn shared_single_files(&self) -> impl Future<Output = Vec<PathBuf>> + Send;
+
+    /// Shares an individual file from now on (or lifts a previous exclusion).
+    fn share_file(&self, file: PathBuf) -> impl Future<Output = Result<(), String>> + Send;
+
+    /// Stops sharing an individual file, or excludes a file inside a shared folder. False when not shared.
+    fn unshare_file(&self, file: PathBuf) -> impl Future<Output = Result<bool, String>> + Send;
+
     /// The files we share, those hashed so far, with their priority and what they were asked for and sent.
     fn shared_files(&self) -> impl Future<Output = Vec<SharedFileInfo>> + Send;
 

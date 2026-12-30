@@ -99,11 +99,13 @@ const COUNTERS = computed(() => [
 
 // The folder the engine uses, the default one included, as the preference is empty while at its default.
 const incoming = computed(() => folders.value.incoming);
+const individualCount = computed(() => shared.value.filter((f) => f.individual).length);
 const tree = computed(() =>
     places(
         directories.value,
         incoming.value,
         shared.value.map((f) => f.path),
+        individualCount.value,
     ),
 );
 const flat = computed(() => tree.value.flatMap((p) => [p, ...p.children]));
@@ -113,7 +115,7 @@ const place = computed(
         tree.value[0]!,
 );
 
-const inPlace = computed(() => shared.value.filter((f) => holds(place.value, f.path)));
+const inPlace = computed(() => shared.value.filter((f) => holds(place.value, f.path, f.individual)));
 const inPlaceSize = computed(() => inPlace.value.reduce((s, f) => s + f.size, 0));
 const shown = computed(() => {
     const words = filter.value
@@ -124,6 +126,7 @@ const shown = computed(() => {
     return inPlace.value.filter((f) => words.every((w) => f.name.toLowerCase().includes(w)));
 });
 const chosen = computed(() => shared.value.filter((f) => selected.value.includes(f.hash)));
+const unshareableChosen = computed(() => chosen.value.filter((f) => f.unshareable));
 const hashingBanner = computed(() => hashingText(status.value?.hashing, t));
 
 function placeName(p: Place): string {
@@ -132,10 +135,25 @@ function placeName(p: Place): string {
             return t('nj.shared.all');
         case 'incoming':
             return t('IDS_PW_INCOMING');
+        case 'individual':
+            return t('nj.shared.individual');
         case 'folder':
             return p.path;
         default:
             return nameOf(p.path);
+    }
+}
+
+function placeIcon(p: Place): 'SHARED' | 'DOWNLOAD' | 'FILE' | 'FOLDER_OPEN' {
+    switch (p.kind) {
+        case 'all':
+            return 'SHARED';
+        case 'incoming':
+            return 'DOWNLOAD';
+        case 'individual':
+            return 'FILE';
+        default:
+            return 'FOLDER_OPEN';
     }
 }
 
@@ -387,6 +405,35 @@ async function unshare(): Promise<void> {
     }
 }
 
+async function chooseFiles(): Promise<void> {
+    const picked = await props.platform.chooseFiles(t('nj.shared.shareFiles'));
+    if (picked.length === 0) {
+        return;
+    }
+    for (const path of picked) {
+        try {
+            await answer(api().POST('/shared/files', { body: { path } }));
+        } catch (e) {
+            problem((e as Error).message);
+        }
+    }
+    await readShared();
+}
+
+async function unshareFiles(): Promise<void> {
+    if (unshareableChosen.value.length === 0) {
+        return;
+    }
+    for (const f of unshareableChosen.value) {
+        try {
+            await answer(api().DELETE('/shared/files', { params: { query: { path: f.path } } }));
+        } catch (e) {
+            problem((e as Error).message);
+        }
+    }
+    await readShared();
+}
+
 async function subfolders(on: boolean): Promise<void> {
     if (place.value.kind === 'folder' && on !== place.value.subdirectories) {
         await share(place.value.path, on, true);
@@ -403,7 +450,7 @@ async function openHere(folder: string): Promise<void> {
 }
 
 async function openPlace(): Promise<void> {
-    if (place.value.kind !== 'all') {
+    if (place.value.kind !== 'all' && place.value.kind !== 'individual') {
         await openHere(place.value.path);
     }
 }
@@ -499,9 +546,14 @@ onMounted(() => void readDirectories());
 <template>
     <div class="screen">
         <aside class="shared-side">
-            <button id="share-folder" class="button accent wide" @click="chooseDirectory">
-                <Icon name="FOLDER_ADD" />{{ t('nj.shared.shareFolder') }}
-            </button>
+            <div class="share-actions">
+                <button id="share-folder" class="button accent wide" @click="chooseDirectory">
+                    <Icon name="FOLDER_ADD" />{{ t('nj.shared.shareFolder') }}
+                </button>
+                <button id="share-files" class="button wide" @click="chooseFiles">
+                    <Icon name="FILE_ADD" />{{ t('nj.shared.shareFiles') }}
+                </button>
+            </div>
             <!-- A right click on a folder chooses it and opens what can be done with it. -->
             <ContextMenuRoot>
                 <ContextMenuTrigger as-child>
@@ -526,7 +578,7 @@ onMounted(() => void readDirectories());
                                 class="place"
                                 :class="{ child: p.kind === 'subfolder' }"
                                 :style="{ transform: `translateY(${v.start}px)` }"
-                                :title="p.kind === 'all' ? undefined : p.path"
+                                :title="p.kind === 'all' || p.kind === 'individual' ? undefined : p.path"
                                 role="treeitem"
                                 :aria-selected="placeKey(p) === placeKey(place)"
                                 :aria-expanded="p.children.length > 0 ? isOpen(p) : undefined"
@@ -543,11 +595,7 @@ onMounted(() => void readDirectories());
                                     <Icon :name="isOpen(p) ? 'CHEVRON_DOWN' : 'CHEVRON_RIGHT'" />
                                 </span>
                                 <span v-else class="tree-arrow" />
-                                <Icon
-                                    :name="
-                                        p.kind === 'all' ? 'SHARED' : p.kind === 'incoming' ? 'DOWNLOAD' : 'FOLDER_OPEN'
-                                    "
-                                />
+                                <Icon :name="placeIcon(p)" />
                                 <span class="place-name ellipsis" dir="ltr">{{ placeName(p) }}</span>
                                 <Icon v-if="p.kind === 'incoming'" class="place-lock" name="LOCK" />
                                 <span class="spacer" />
@@ -558,7 +606,11 @@ onMounted(() => void readDirectories());
                 </ContextMenuTrigger>
                 <ContextMenuPortal>
                     <ContextMenuContent class="menu">
-                        <ContextMenuItem class="menu-item" :disabled="place.kind === 'all'" @select="openPlace">
+                        <ContextMenuItem
+                            class="menu-item"
+                            :disabled="place.kind === 'all' || place.kind === 'individual'"
+                            @select="openPlace"
+                        >
                             <Icon name="FOLDER_OPEN" />{{ t('IDS_OPENFOLDER') }}
                         </ContextMenuItem>
                         <!-- Only a folder shared on its own can be unshared: not the locked incoming folder, nor a
@@ -572,7 +624,11 @@ onMounted(() => void readDirectories());
             <div class="shared-place">
                 <div>
                     <strong class="place-title" dir="ltr">{{
-                        place.kind === 'all' ? t('nj.shared.all') : place.path
+                        place.kind === 'all'
+                            ? t('nj.shared.all')
+                            : place.kind === 'individual'
+                              ? t('nj.shared.individual')
+                              : place.path
                     }}</strong>
                     <div class="muted">
                         {{ t('nj.shared.files', inPlace.length, size(inPlaceSize)) }}
@@ -589,6 +645,7 @@ onMounted(() => void readDirectories());
                     />
                 </label>
                 <p v-if="place.kind === 'incoming'" class="muted note">{{ t('nj.shared.incomingNote') }}</p>
+                <p v-if="place.kind === 'individual'" class="muted note">{{ t('nj.shared.individualNote') }}</p>
             </div>
         </aside>
         <section class="files" @keydown="filesKey">
@@ -667,6 +724,13 @@ onMounted(() => void readDirectories());
                             <DropdownMenuItem class="menu-item" @select="copyLinks(true)"
                                 ><Icon name="CODE" />{{ t('IDS_DL_LINK2') }}</DropdownMenuItem
                             >
+                            <DropdownMenuItem
+                                class="menu-item"
+                                :disabled="unshareableChosen.length === 0"
+                                @select="unshareFiles"
+                            >
+                                <Icon name="REMOVE_CIRCLE" />{{ t('IDS_UNSHARE') }}
+                            </DropdownMenuItem>
                         </DropdownMenuContent>
                     </DropdownMenuPortal>
                 </DropdownMenuRoot>
@@ -687,9 +751,14 @@ onMounted(() => void readDirectories());
             >
                 <template #empty>
                     <EmptyState icon="SHARED" :text="t('nj.shared.none')">
-                        <button class="button" @click="chooseDirectory">
-                            <Icon name="FOLDER_ADD" />{{ t('nj.shared.shareFolder') }}
-                        </button>
+                        <div class="empty-actions">
+                            <button class="button" @click="chooseDirectory">
+                                <Icon name="FOLDER_ADD" />{{ t('nj.shared.shareFolder') }}
+                            </button>
+                            <button class="button" @click="chooseFiles">
+                                <Icon name="FILE_ADD" />{{ t('nj.shared.shareFiles') }}
+                            </button>
+                        </div>
                     </EmptyState>
                 </template>
                 <template #menu>
@@ -713,6 +782,13 @@ onMounted(() => void readDirectories());
                     <ContextMenuItem class="menu-item" :disabled="chosen.length !== 1" @select="comment"
                         ><Icon name="COMMENT" />{{ t('IDS_CMT_ADD') }}</ContextMenuItem
                     >
+                    <ContextMenuItem
+                        class="menu-item"
+                        :disabled="unshareableChosen.length === 0"
+                        @select="unshareFiles"
+                    >
+                        <Icon name="REMOVE_CIRCLE" />{{ t('IDS_UNSHARE') }}
+                    </ContextMenuItem>
                     <ContextMenuSeparator class="menu-separator" />
                     <ContextMenuSub>
                         <ContextMenuSubTrigger class="menu-item" :disabled="chosen.length === 0">
@@ -780,6 +856,19 @@ onMounted(() => void readDirectories());
     flex: 0 1 270px;
     min-width: 220px;
     max-width: 300px;
+}
+
+.share-actions {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 8px;
 }
 
 .wide {

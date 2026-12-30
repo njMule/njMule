@@ -326,6 +326,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
             "/shared/directories",
             get(shared_directories::<E>).post(share_directory::<E>).delete(unshare_directory::<E>),
         )
+        .route("/shared/files", get(shared_single_files::<E>).post(share_file::<E>).delete(unshare_file::<E>))
         .route("/downloads", get(downloads::<E>).post(add_downloads::<E>))
         .route("/downloads/completed", delete(clear_completed_downloads::<E>))
         .route("/downloads/completed/{hash}", delete(clear_completed_download::<E>))
@@ -513,27 +514,29 @@ async fn check_folder(Body(body): Body) -> Result<Json<Value>, ApiError> {
 const MAX_BROWSE_ENTRIES: usize = 2_000;
 const MAX_BROWSE_RAW: usize = 20_000;
 
-/// Subfolders of `path` on the engine's computer, for choosing a folder from a browser or remote window.
-/// With no `path` (or an empty one), lists the filesystem roots (drives on Windows, `/` elsewhere).
+/// Subfolders (and optionally files when `files=true`) of `path` on the engine's computer, for choosing a folder or
+/// files from a browser or remote window. With no `path` (or an empty one), lists the filesystem roots (drives on
+/// Windows, `/` elsewhere).
 async fn browse_folders(Query(query): Query<BTreeMap<String, String>>) -> Result<Json<Value>, ApiError> {
     let asked = query.get("path").map_or("", String::as_str).trim().to_owned();
     if asked.contains('\0') {
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Invalid folder path."));
     }
-    tokio::task::spawn_blocking(move || list_subfolders(&asked))
+    let include_files = query.get("include").is_some_and(|v| v == "files");
+    tokio::task::spawn_blocking(move || list_subfolders(&asked, include_files))
         .await
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Cannot read folder."))?
         .map(Json)
 }
 
-fn list_subfolders(asked: &str) -> Result<Value, ApiError> {
+fn list_subfolders(asked: &str, include_files: bool) -> Result<Value, ApiError> {
     #[cfg(windows)]
     if asked.is_empty() {
         let mut entries = Vec::new();
         for letter in 'A'..='Z' {
             let root = format!("{letter}:\\");
             if std::fs::metadata(&root).is_ok_and(|meta| meta.is_dir()) {
-                entries.push(json!({ "name": root, "path": root }));
+                entries.push(json!({ "name": root, "path": root, "kind": "folder" }));
             }
         }
         return Ok(json!({ "path": "", "parent": Value::Null, "entries": entries }));
@@ -559,18 +562,44 @@ fn list_subfolders(asked: &str) -> Result<Value, ApiError> {
         ApiError::new(status, format!("Cannot read folder: {e}"))
     })?;
     let mut dirs: Vec<(String, String)> = Vec::new();
+    let mut files: Vec<(String, String, u64)> = Vec::new();
     for entry in read.take(MAX_BROWSE_RAW).flatten() {
-        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()));
-        if !is_dir {
+        let Ok(kind) = entry.file_type() else {
             continue;
+        };
+        if kind.is_dir() || (kind.is_symlink() && entry.path().is_dir()) {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            let path = entry.path().to_string_lossy().into_owned();
+            dirs.push((name, path));
+        } else if include_files && kind.is_file() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if crate::files::shared_files::is_skipped(&name) {
+                continue;
+            }
+            if let Ok(meta) = entry.metadata()
+                && meta.len() > 0
+            {
+                let path = entry.path().to_string_lossy().into_owned();
+                files.push((name, path, meta.len()));
+            }
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let path = entry.path().to_string_lossy().into_owned();
-        dirs.push((name, path));
     }
     dirs.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
-    dirs.truncate(MAX_BROWSE_ENTRIES);
-    let entries: Vec<Value> = dirs.into_iter().map(|(name, path)| json!({ "name": name, "path": path })).collect();
+    files.sort_by(|a, b| a.0.to_lowercase().cmp(&b.0.to_lowercase()).then_with(|| a.0.cmp(&b.0)));
+    let mut entries: Vec<Value> = dirs
+        .into_iter()
+        .take(MAX_BROWSE_ENTRIES)
+        .map(|(name, path)| json!({ "name": name, "path": path, "kind": "folder" }))
+        .collect();
+    if include_files && entries.len() < MAX_BROWSE_ENTRIES {
+        let remaining = MAX_BROWSE_ENTRIES.saturating_sub(entries.len());
+        entries.extend(
+            files
+                .into_iter()
+                .take(remaining)
+                .map(|(name, path, size)| json!({ "name": name, "path": path, "kind": "file", "size": size })),
+        );
+    }
     let parent = parent_of(&target);
     Ok(json!({
         "path": target.to_string_lossy(),
@@ -675,6 +704,44 @@ async fn unshare_directory<E: NjMuleEngine>(
         .await
         .map_err(|reason| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, reason))?;
     Ok(Json(api_json::ok()))
+}
+
+async fn shared_single_files<E: NjMuleEngine>(State(engine): State<E>) -> Json<Value> {
+    Json(Value::Array(
+        engine
+            .shared_single_files()
+            .await
+            .into_iter()
+            .map(|path| Value::String(path.to_string_lossy().into_owned()))
+            .collect(),
+    ))
+}
+
+/// Shares an individual file of the engine's computer (or lifts a previous per-file exclusion).
+async fn share_file<E: NjMuleEngine>(State(engine): State<E>, Body(body): Body) -> Result<Json<Value>, ApiError> {
+    let file = file_path_of_this_computer(text(&body, "path")?)?;
+    engine.share_file(file).await.map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
+    Ok(Json(api_json::ok()))
+}
+
+/// Stops sharing an individual file, or excludes a file inside a shared folder.
+async fn unshare_file<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Query(query): Query<BTreeMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let path = query.get("path").ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Missing text: path"))?;
+    let file = file_path_of_this_computer(path)?;
+    let changed = engine.unshare_file(file).await.map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
+    shared_known(changed)
+}
+
+fn file_path_of_this_computer(typed: &str) -> Result<PathBuf, ApiError> {
+    let trimmed = typed.trim();
+    let path = PathBuf::from(trimmed);
+    if trimmed.is_empty() || typed.contains('\0') || !path.is_absolute() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Not a file path of this computer: {typed}")));
+    }
+    Ok(shared_directory::absolute(&path))
 }
 
 async fn categories<E: NjMuleEngine>(State(engine): State<E>) -> Json<Value> {

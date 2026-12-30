@@ -51,6 +51,12 @@ describe('the places of the shared files', () => {
         thenTheCountsAre([4, 0, 3, 1], [1, 1]);
     });
 
+    it('should list individual files right after incoming only when there are some', () => {
+        tree = places([{ path: 'D:\\Shared', subdirectories: true }], 'C:\\Incoming', files, 2);
+        thenTheTopPlacesAre(['all', 'incoming', 'individual', 'folder']);
+        expect(tree[2]?.count).toBe(2);
+    });
+
     it('should keep folders collapsed until opened', () => {
         whenTheTreeIsMade([{ path: 'D:\\Shared', subdirectories: true }], 'C:\\Incoming');
         expect(shownPlaces(tree, new Set()).map((p) => p.kind)).toEqual(['all', 'incoming', 'folder']);
@@ -97,6 +103,13 @@ describe('a place', () => {
     it('should not take a folder whose name only starts the same', () => {
         whenAsked({ kind: 'subfolder', path: '/srv/share', subdirectories: true }, '/srv/shared/x.iso');
         thenItHoldsIt(false);
+    });
+
+    it('should hold only individually shared files under the individual place', () => {
+        expect(holds({ kind: 'individual', path: '', subdirectories: false }, 'C:\\Users\\ann\\note.pdf', true)).toBe(
+            true,
+        );
+        expect(holds({ kind: 'individual', path: '', subdirectories: false }, 'D:\\Shared\\c.iso', false)).toBe(false);
     });
 
     function whenAsked(place: Pick<Place, 'kind' | 'path' | 'subdirectories'>, file: string): void {

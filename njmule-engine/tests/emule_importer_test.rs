@@ -34,6 +34,8 @@ struct Recorder {
     contacts: usize,
     known: usize,
     shared: Vec<PathBuf>,
+    shared_files: Vec<PathBuf>,
+    excluded_files: Vec<PathBuf>,
     refused: Vec<PathBuf>,
     adopted: Vec<String>,
     adopted_from: Vec<PathBuf>,
@@ -82,6 +84,22 @@ impl Target for Recorder {
         Ok(())
     }
 
+    fn share_file(&mut self, file: &Path) -> Result<(), String> {
+        if self.refused.iter().any(|refused| refused == file) {
+            return Err(format!("refusing {}", file.display()));
+        }
+        self.shared_files.push(file.to_path_buf());
+        Ok(())
+    }
+
+    fn exclude_file(&mut self, file: &Path) -> Result<(), String> {
+        if self.refused.iter().any(|refused| refused == file) {
+            return Err(format!("refusing {}", file.display()));
+        }
+        self.excluded_files.push(file.to_path_buf());
+        Ok(())
+    }
+
     fn add_categories(&mut self, categories: &[Category]) -> Result<usize, String> {
         if self.own_categories {
             return Ok(0);
@@ -106,6 +124,8 @@ impl Recorder {
             && self.contacts == 0
             && self.known == 0
             && self.shared.is_empty()
+            && self.shared_files.is_empty()
+            && self.excluded_files.is_empty()
             && self.adopted.is_empty()
             && self.preferences == Preferences::default()
     }
@@ -245,7 +265,7 @@ fn should_report_everything_and_change_nothing_on_a_dry_run() {
         ("nodes.dat", Outcome::WouldImport),
         ("known.met", Outcome::WouldImport),
         ("shareddir.dat", Outcome::WouldImport),
-        ("sharedfiles.dat", Outcome::Skipped),
+        ("sharedfiles.dat", Outcome::WouldImport),
         ("ipfilter.dat", Outcome::WouldImport),
         ("cancelled.met", Outcome::WouldImport),
         ("emfriends.met", Outcome::Missing),
@@ -1195,6 +1215,25 @@ fn should_offer_nothing_typed_of_an_unreadable_or_huge_history() {
     let typed = emule_importer::history(&f.ours);
 
     assert_eq!(typed, Default::default());
+}
+
+#[test]
+fn should_import_individual_and_excluded_files_from_sharedfiles_dat() {
+    let mut f = profile();
+    let excluded = f.emule.shared_file.parent().unwrap().join("hidden.bin");
+    fs::write(&excluded, b"x").unwrap();
+    let entries = vec![
+        text_files::SharedFile { path: f.emule.shared_file.display().to_string(), excluded: false },
+        text_files::SharedFile { path: excluded.display().to_string(), excluded: true },
+    ];
+    f.emule_file("sharedfiles.dat", &text_files::write_shared_files(&entries));
+
+    f.import(NONE);
+
+    f.assert_outcomes(&[("sharedfiles.dat", Outcome::Imported)]);
+    assert_eq!(f.detail("sharedfiles.dat"), "1 single files; 1 excluded");
+    assert_eq!(f.target.shared_files.len(), 1);
+    assert_eq!(f.target.excluded_files.len(), 1);
 }
 
 #[test]

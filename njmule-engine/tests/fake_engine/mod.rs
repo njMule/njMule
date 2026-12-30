@@ -95,6 +95,8 @@ pub struct Fake {
     pub server_country: Option<String>,
     // The folders shared, with their subfolders.
     pub shared: Vec<PathBuf>,
+    // Individual files shared outside shared folders.
+    pub shared_files_single: Vec<PathBuf>,
     pub setup_pending: bool,
     // Whether the engine reads the eMule profiles it is given, the one it finds, and what was typed in eMule's boxes.
     pub reads_emule_profiles: bool,
@@ -449,6 +451,29 @@ impl NjMuleEngine for FakeEngine {
     async fn unshare_directory(&self, dir: PathBuf) -> Result<(), String> {
         self.with(|fake| fake.calls.push(format!("unshare {}", dir.display())));
         Ok(())
+    }
+
+    async fn shared_single_files(&self) -> Vec<PathBuf> {
+        self.with(|fake| fake.shared_files_single.clone())
+    }
+
+    async fn share_file(&self, file: PathBuf) -> Result<(), String> {
+        self.with(|fake| {
+            fake.calls.push(format!("shareFile {}", file.display()));
+            if !fake.shared_files_single.contains(&file) {
+                fake.shared_files_single.push(file);
+            }
+        });
+        Ok(())
+    }
+
+    async fn unshare_file(&self, file: PathBuf) -> Result<bool, String> {
+        self.with(|fake| {
+            fake.calls.push(format!("unshareFile {}", file.display()));
+            let before = fake.shared_files_single.len();
+            fake.shared_files_single.retain(|f| f != &file);
+            Ok(fake.shared_files_single.len() != before)
+        })
     }
 
     async fn shared_files(&self) -> Vec<SharedFileInfo> {

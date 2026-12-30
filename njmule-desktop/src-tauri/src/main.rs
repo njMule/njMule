@@ -1084,6 +1084,28 @@ async fn choose_file(
     .map_err(|e| e.to_string())
 }
 
+/// One or more files of this computer chosen with the system's dialog, among those named `kind` with one of the
+/// `extensions` (any file when `extensions` is empty).
+#[tauri::command]
+async fn choose_files(
+    app: AppHandle,
+    title: String,
+    kind: String,
+    extensions: Vec<String>,
+) -> Result<Vec<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let extensions: Vec<&str> = extensions.iter().map(String::as_str).collect();
+        let dialog = app.dialog().file().set_title(title);
+        let dialog = if extensions.is_empty() { dialog } else { dialog.add_filter(kind, &extensions) };
+        dialog
+            .blocking_pick_files()
+            .map(|files| files.into_iter().map(|file| file.to_string()).collect())
+            .unwrap_or_default()
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
 /// Opens a folder in the system's file manager, or tells the system's reason it could not.
 #[tauri::command]
 fn open_folder(app: AppHandle, path: String) -> Result<(), String> {
@@ -1520,6 +1542,7 @@ fn main() {
             pending_links,
             choose_folder,
             choose_file,
+            choose_files,
             open_folder,
             tray_state,
             tray_menu_texts,

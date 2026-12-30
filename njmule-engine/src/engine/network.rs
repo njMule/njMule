@@ -201,6 +201,14 @@ pub enum Command {
     /// Shares a folder, with its subfolders or alone; why not for a private one.
     ShareDirectory(PathBuf, bool, oneshot::Sender<Result<(), String>>),
     UnshareDirectory(PathBuf, oneshot::Sender<Result<(), String>>),
+    /// Individual files shared outside shared folders.
+    SharedSingleFiles(oneshot::Sender<Vec<PathBuf>>),
+    /// Shares an individual file, or lifts a per-file exclusion.
+    ShareFile(PathBuf, oneshot::Sender<Result<(), String>>),
+    /// Unshares an individual file, or excludes a file inside a shared folder.
+    UnshareFile(PathBuf, oneshot::Sender<Result<bool, String>>),
+    /// Excludes a file inside a shared folder (for profile import).
+    ExcludeFile(PathBuf, oneshot::Sender<Result<bool, String>>),
     AddDownload(Box<FileLink>, Option<u32>, Option<bool>, oneshot::Sender<Result<DownloadInfo, AddDownloadError>>),
     Downloads(oneshot::Sender<Vec<DownloadInfo>>),
     Sources(oneshot::Sender<Vec<SourceInfo>>),
@@ -1091,6 +1099,18 @@ impl Network {
             }
             Command::UnshareDirectory(dir, answer) => {
                 let _ = answer.send(self.unshare_directory(&dir));
+            }
+            Command::SharedSingleFiles(answer) => {
+                let _ = answer.send(self.shared_single_files());
+            }
+            Command::ShareFile(file, answer) => {
+                let _ = answer.send(self.share_file(&file));
+            }
+            Command::UnshareFile(file, answer) => {
+                let _ = answer.send(self.unshare_file(&file));
+            }
+            Command::ExcludeFile(file, answer) => {
+                let _ = answer.send(self.exclude_file(&file));
             }
             Command::AddDownload(link, category, paused, answer) => {
                 if let Some(shared) = self.shared_files.get(&link.hash) {

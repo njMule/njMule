@@ -610,6 +610,104 @@ fn should_forget_the_files_no_longer_shared_when_they_are_not_to_be_remembered()
     shares.then_known_met_holds_only("a.bin");
 }
 
+#[test]
+fn should_share_and_unshare_an_individual_file_without_sharing_its_siblings() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("loose/picked.bin", 12_000, 71);
+    shares.given_a_file("loose/sibling.bin", 14_000, 72);
+    shares.given_the_shares_are_open();
+
+    shares.when_the_file_is_shared("loose/picked.bin");
+
+    shares.then_the_shares_report(&["shared picked.bin"]);
+    shares.then_the_file_is_classified("loose/picked.bin", true, true);
+
+    shares.when_the_file_is_unshared("loose/picked.bin");
+
+    shares.then_the_shares_report(&["unshared picked.bin"]);
+    shares.then_the_number_of_shared_files_is(0);
+}
+
+#[test]
+fn should_exclude_a_file_from_a_shared_directory_and_restore_it_when_shared_again() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("extra/keep.bin", 12_000, 73);
+    shares.given_a_file("extra/hide.bin", 15_000, 74);
+    shares.given_the_shares_are_open();
+    shares.given_the_directory_is_shared("extra");
+    shares.given_the_shares_report_in_any_order(&["shared keep.bin", "shared hide.bin"]);
+
+    shares.when_the_file_is_unshared("extra/hide.bin");
+
+    shares.then_the_shares_report(&["unshared hide.bin"]);
+    shares.then_the_number_of_shared_files_is(1);
+
+    shares.when_the_file_is_shared("extra/hide.bin");
+
+    shares.then_the_shares_report(&["shared hide.bin"]);
+    shares.then_the_file_is_classified("extra/hide.bin", false, true);
+}
+
+#[test]
+fn should_refuse_unsharing_a_file_in_the_incoming_directory() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("incoming/a.bin", 10_000, 75);
+    shares.given_the_shares_are_open();
+    shares.given_the_shares_report(&["shared a.bin"]);
+
+    let refusal = shares.when_unsharing_is_attempted("incoming/a.bin");
+
+    assert!(refusal.is_err());
+    shares.then_the_file_is_classified("incoming/a.bin", false, false);
+}
+
+#[test]
+fn should_keep_an_individual_file_shared_after_it_is_renamed() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("loose/before.bin", 11_000, 76);
+    shares.given_the_shares_are_open();
+    shares.given_the_file_is_shared("loose/before.bin");
+    shares.given_the_shares_report(&["shared before.bin"]);
+
+    shares.when_the_file_is_renamed("before.bin", "after.bin");
+    shares.when_the_shares_are_scanned();
+
+    shares.then_a_file_is_renamed("individual file stays listed under its new name");
+    shares.then_the_number_of_shared_files_is(1);
+    shares.then_the_file_is_classified("loose/after.bin", true, true);
+}
+
+#[test]
+fn should_share_an_explicit_individual_file_even_when_its_name_matches_folder_exclusions() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("loose/notes.nfo", 5_000, 77);
+    shares.given_the_shares_are_open();
+    shares.given_the_exclusion_filter("*.nfo");
+
+    shares.when_the_file_is_shared("loose/notes.nfo");
+
+    shares.then_the_shares_report(&["shared notes.nfo"]);
+}
+
+#[test]
+fn should_refuse_private_empty_or_skipped_individual_files() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("config/secret.bin", 5_000, 78);
+    shares.given_an_empty_file("loose/empty.bin");
+    shares.given_a_file("loose/desktop.ini", 200, 79);
+    shares.given_the_shares_are_open();
+
+    assert!(shares.when_sharing_is_attempted("config/secret.bin").is_err());
+    assert!(shares.when_sharing_is_attempted("loose/empty.bin").is_err());
+    assert!(shares.when_sharing_is_attempted("loose/desktop.ini").is_err());
+}
+
 fn private_directories() -> Vec<PathBuf> {
     // The home is absolute: joining it to the test folder keeps it as it is.
     let mut directories: Vec<PathBuf> = ["config", "config/sub", "temp", "emule-config"].map(PathBuf::from).into();
@@ -966,6 +1064,44 @@ impl Shares {
         let dir = self.dir.path().join(path);
         self.shares_mut().remove_directory(&dir).unwrap();
         self.scan();
+    }
+
+    fn given_the_file_is_shared(&mut self, path: &str) {
+        self.when_the_file_is_shared(path);
+    }
+
+    fn given_the_exclusion_filter(&mut self, patterns: &str) {
+        let filter = njmule_engine::files::share_exclude::ShareExcludeFilter::parse(patterns).unwrap();
+        self.shares_mut().set_exclude(filter);
+    }
+
+    fn when_the_file_is_shared(&mut self, path: &str) {
+        let file = self.dir.path().join(path);
+        self.shares_mut().add_file(&file).unwrap();
+        self.scan();
+    }
+
+    fn when_sharing_is_attempted(&mut self, path: &str) -> Result<(), String> {
+        let file = self.dir.path().join(path);
+        self.shares_mut().add_file(&file)
+    }
+
+    fn when_the_file_is_unshared(&mut self, path: &str) {
+        let file = self.dir.path().join(path);
+        assert!(self.shares_mut().remove_file(&file).unwrap());
+        self.scan();
+    }
+
+    fn when_unsharing_is_attempted(&mut self, path: &str) -> Result<bool, String> {
+        let file = self.dir.path().join(path);
+        self.shares_mut().remove_file(&file)
+    }
+
+    fn then_the_file_is_classified(&self, path: &str, individual: bool, unshareable: bool) {
+        let file = self.dir.path().join(path);
+        let context = self.shares().sharing_context();
+        assert_eq!(context.is_individual(&file), individual, "individual flag for {path}");
+        assert_eq!(context.is_unshareable(&file), unshareable, "unshareable flag for {path}");
     }
 
     fn when_it_is_asked_whether_the_directory_is_private(&mut self, path: &Path) {

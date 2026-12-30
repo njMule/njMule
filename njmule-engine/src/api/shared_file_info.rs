@@ -20,6 +20,10 @@ pub struct SharedFileInfo {
     pub power_share_active: bool,
     pub complete_sources: Option<u32>,
     pub statistics: Statistics,
+    /// Shared on its own rather than through an incoming or shared folder.
+    pub individual: bool,
+    /// Can be unshared (outside the incoming folders).
+    pub unshareable: bool,
 }
 
 impl SharedFileInfo {

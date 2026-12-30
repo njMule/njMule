@@ -266,10 +266,11 @@ paths:
     get:
       operationId: browseFolders
       tags: [engine]
-      summary: Lists the subfolders of a folder on the engine's computer.
+      summary: Lists the subfolders (and optionally files) of a folder on the engine's computer.
       description: >-
-        Used to choose a folder from a browser or remote desktop window. With no path (or an empty
-        one), lists the filesystem roots (drives on Windows, `/` elsewhere). Never lists files.
+        Used to choose a folder or individual files from a browser or remote desktop window. With no
+        path (or an empty one), lists the filesystem roots (drives on Windows, `/` elsewhere). Lists
+        files only when `include=files`.
       parameters:
         - name: path
           in: query
@@ -278,9 +279,16 @@ paths:
           schema:
             type: string
             maxLength: 4096
+        - name: include
+          in: query
+          required: false
+          description: Set to `files` to include regular non-empty files alongside subfolders.
+          schema:
+            type: string
+            enum: [files]
       responses:
         "200":
-          description: The current folder, its parent and its subfolders.
+          description: The current folder, its parent and its entries.
           content:
             application/json:
               schema:
@@ -1555,6 +1563,68 @@ paths:
       responses:
         "200":
           $ref: "#/components/responses/Ok"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /shared/files:
+    get:
+      operationId: listIndividualSharedFiles
+      tags: [uploads]
+      summary: The individual files shared outside shared folders.
+      responses:
+        "200":
+          description: Absolute paths of individually shared files.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: string
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: shareFile
+      tags: [uploads]
+      summary: Shares an individual file of this computer, or lifts a per-file exclusion.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+                  minLength: 1
+                  maxLength: 4096
+                  description: The absolute path of an existing regular file.
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        default:
+          $ref: "#/components/responses/Error"
+    delete:
+      operationId: unshareFile
+      tags: [uploads]
+      summary: Stops sharing an individual file, or excludes a file inside a shared folder.
+      parameters:
+        - name: path
+          in: query
+          required: true
+          description: The absolute path of the shared file, as the list gives it.
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 4096
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "400":
+          $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
         default:
@@ -3450,7 +3520,7 @@ components:
       description: Per-file PowerShare override (`default` follows the global preference).
     SharedFile:
       type: object
-      required: [hash, name, size, path, priority, powerShare, powerShareActive, link, statistics]
+      required: [hash, name, size, path, priority, powerShare, powerShareActive, link, individual, unshareable, statistics]
       properties:
         hash:
           $ref: "#/components/schemas/Hash"
@@ -3474,6 +3544,12 @@ components:
           description: Estimated number of complete sources on the network, when known.
         link:
           type: string
+        individual:
+          type: boolean
+          description: True when shared as an individual file rather than through an incoming or shared folder.
+        unshareable:
+          type: boolean
+          description: True when the file may be unshared (outside the incoming folders).
         statistics:
           type: object
           description: The requests, accepted uploads and bytes sent of this session and of all of them.
@@ -3708,6 +3784,13 @@ components:
           type: string
         path:
           type: string
+        kind:
+          type: string
+          enum: [folder, file]
+        size:
+          type: integer
+          format: int64
+          description: Size in bytes when `kind` is `file`.
     NetworkInterface:
       type: object
       required: [name, displayName, addresses]

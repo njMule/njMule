@@ -46,6 +46,14 @@ impl Target for Untouched {
         Err(REFUSED.to_owned())
     }
 
+    fn share_file(&mut self, _: &Path) -> Result<(), String> {
+        Err(REFUSED.to_owned())
+    }
+
+    fn exclude_file(&mut self, _: &Path) -> Result<(), String> {
+        Err(REFUSED.to_owned())
+    }
+
     fn add_categories(&mut self, _: &[Category]) -> Result<usize, String> {
         Err(REFUSED.to_owned())
     }
