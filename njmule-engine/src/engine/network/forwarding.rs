@@ -82,7 +82,8 @@ impl Network {
         self.upnp.router.clear();
         let run = self.upnp.run;
         let tcp = self.shared.listen_port();
-        let udp = Some(self.kad_udp_port()).filter(|port| *port != 0);
+        let mut udp: Vec<u16> = Some(self.kad_udp_port()).filter(|port| *port != 0).into_iter().collect();
+        udp.extend(self.ed3k_udp_port());
         let routers = self.upnp.routers.clone().filter(|_| wanted);
         let ticks = self.ticks.clone();
         let before = self.upnp.changes.take();
@@ -97,7 +98,7 @@ impl Network {
             let report: Report = Arc::new(move |outcome, router: &str, line: &str| {
                 let _ = ticks.send(Tick::Forwarded(run, outcome, router.to_owned(), line.to_owned()));
             });
-            Some(PortForwarding::start(routers, tcp, udp, report))
+            Some(PortForwarding::start(routers, tcp, &udp, report))
         }));
     }
 

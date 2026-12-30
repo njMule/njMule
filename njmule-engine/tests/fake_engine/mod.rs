@@ -83,6 +83,7 @@ pub struct Fake {
     pub marking_spam: bool,
     pub downloaded_before: HashSet<[u8; 16]>,
     pub connected: Option<bool>,
+    pub ed3k_runs: bool,
     pub servers_known: usize,
     // Kept as the engine keeps them.
     pub preferences: Preferences,
@@ -287,7 +288,7 @@ impl NjMuleEngine for FakeEngine {
     }
 
     async fn status(&self) -> Option<EngineStatus> {
-        self.with(|fake| fake.connected).map(status)
+        self.with(|fake| fake.connected.map(|connected| EngineStatus { ed3k: fake.ed3k_runs, ..status(connected) }))
     }
 
     // As the engine does: all the changes, or none.
@@ -765,6 +766,7 @@ pub fn status(connected: bool) -> EngineStatus {
         forwarding: "off".to_owned(),
         router: String::new(),
         kad_port_taken: None,
+        ed3k: false,
         hashing: None,
         gluetun: None,
     }

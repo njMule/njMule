@@ -137,16 +137,20 @@ const SHORT_SERVER_LIST = 40;
 
 /**
  * Where an automatic search goes: the network connected, and Kad when both are, unless the server is a static one or
- * a big one in a short list; nowhere with neither.
+ * a big one in a short list. With neither, the engine is left to ask ed3k alone; nowhere without that too.
  */
 export function automaticScope(
     serverConnected: boolean,
     kadConnected: boolean,
     server: { users: number; files: number; static: boolean } | null,
     knownServers: number,
-): 'server' | 'kad' | undefined {
+    ed3k: boolean,
+): 'server' | 'kad' | 'automatic' | undefined {
+    if (!serverConnected && !kadConnected) {
+        return ed3k ? 'automatic' : undefined;
+    }
     if (!serverConnected) {
-        return kadConnected ? 'kad' : undefined;
+        return 'kad';
     }
     const big =
         server !== null &&

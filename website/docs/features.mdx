@@ -75,6 +75,17 @@ The serverless network, alongside eD2K or alone.
 
 More in [Network](desktop/network.mdx) and [Servers and Kad](network/servers-and-kad.mdx).
 
+## ed3k (experimental)
+
+A new network modelled on eD2K, with encrypted connections and files checked in blocks of 256 KiB. Off
+by default.
+
+- Your running eD2K downloads are also fetched from ed3k nodes, each block checked as it arrives.
+- Your shared files are published and uploaded there too, within the same bandwidth limits.
+- Searches also go to ed3k, and `ed3k:file` links can be added as downloads.
+
+More in [ed3k network](network/ed3k.mdx).
+
 ## Files and sharing
 
 - **Shared folders**, with their subfolders if you want, watched so that new and changed files are

@@ -400,6 +400,10 @@ impl Api {
         self.engine.with(|fake| fake.connected = Some(connected));
     }
 
+    fn given_the_ed3k_node_runs(&self) {
+        self.engine.with(|fake| fake.ed3k_runs = true);
+    }
+
     fn given_the_engine_knows_servers(&self, count: usize) {
         self.engine.with(|fake| fake.servers_known = count);
     }
@@ -962,7 +966,7 @@ async fn should_refuse_a_body_that_is_not_a_link() {
     api.when_called("POST", "/api/v1/downloads", "{\"links\":[\"http://example.org/\"]}").await;
 
     api.then_the_status_is(400);
-    api.then_the_body_contains(&["Not an eD2K file link"]);
+    api.then_the_body_contains(&["Not an eD2K or ed3k file link"]);
 }
 
 #[tokio::test]
@@ -1468,6 +1472,21 @@ async fn should_refuse_an_automatic_search_with_no_network() {
 
     api.then_the_status_is(409);
     api.then_the_body_contains(&["Not connected"]);
+}
+
+#[tokio::test]
+async fn should_leave_an_automatic_search_to_the_engine_while_only_ed3k_runs() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_searches_as(8);
+    api.given_the_engine_connected(false);
+    api.given_the_ed3k_node_runs();
+    api.given_the_engine_knows_servers(1);
+
+    api.when_called("POST", "/api/v1/searches", "{\"query\":\"talk\",\"scope\":\"automatic\"}").await;
+
+    api.then_the_status_is(201);
+    api.then_the_engine_was_asked("search talk AUTOMATIC");
 }
 
 #[tokio::test]

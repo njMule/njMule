@@ -789,7 +789,7 @@ async function pastKeys(e: KeyboardEvent, typed: string): Promise<void> {
 }
 
 // Automatic: the network connected, Kad when both are unless the server is a static or a big one.
-function where(): Exclude<Scope, 'automatic'> | undefined {
+function where(): Scope | undefined {
     if (scope.value !== 'automatic') {
         return scope.value;
     }
@@ -798,6 +798,7 @@ function where(): Exclude<Scope, 'automatic'> | undefined {
         status.value?.kad?.connected ?? false,
         status.value?.server ?? null,
         servers.value.length,
+        status.value?.ed3k ?? false,
     );
 }
 
@@ -834,10 +835,11 @@ async function start(): Promise<void> {
     await search(e, scopeNow);
 }
 
-async function search(e: string, where: Search['scope']): Promise<void> {
+async function search(e: string, where: Scope): Promise<void> {
     try {
         const { id } = await answer(api().POST('/searches', { body: { query: e, scope: where } }));
-        open({ id, key: `s${++next}`, title: '', expression: e, scope: where, results: [], running: true });
+        const scope = where === 'automatic' ? 'server' : where;
+        open({ id, key: `s${++next}`, title: '', expression: e, scope, results: [], running: true });
     } catch (err) {
         problem((err as Error).message);
     }

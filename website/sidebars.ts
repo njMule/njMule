@@ -88,6 +88,7 @@ const sidebars: SidebarsConfig = {
             items: [
                 'network/ports',
                 'network/servers-and-kad',
+                'network/ed3k',
                 'network/ipv6',
                 'network/nat-traversal',
                 'network/obfuscation',

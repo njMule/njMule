@@ -4,14 +4,15 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <script setup lang="ts">
 import { PopoverAnchor, PopoverContent, PopoverPortal, PopoverRoot } from 'reka-ui';
-import { computed, nextTick, ref } from 'vue';
-import { answer, api } from '../api/client';
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { answer, api, type Schemas } from '../api/client';
+import { size } from '../format';
 import { t } from '../i18n';
 import { connection, preferences, serverName, servers, status } from '../model/engine';
 import { networkCards, networkWords } from '../network';
 import { current, logAllowed, networkPart } from '../places';
 import { guest } from '../role';
-import { problem } from '../toasts';
+import { message, problem } from '../toasts';
 import Icon from '../ui/Icon.vue';
 import PopoverHeader from '../ui/PopoverHeader.vue';
 import PortTestPane from '../ui/PortTestPane.vue';
@@ -29,6 +30,52 @@ const cards = computed(() => networkCards(connection.value, status.value, server
 const words = computed(() => networkWords(connection.value, status.value, serverName.value));
 const testShown = ref(false);
 const portTest = ref<InstanceType<typeof PortTestPane> | null>(null);
+const ed3k = ref<Schemas['Ed3kStatus'] | null>(null);
+const ed3kEnabled = computed(() => preferences.value['ed3k.enabled'] === 'true');
+
+async function refreshEd3k(): Promise<void> {
+    if (!ed3kEnabled.value) {
+        ed3k.value = null;
+        return;
+    }
+    try {
+        ed3k.value = await answer(api().GET('/ed3k'));
+    } catch {
+        // Keep previous snapshot on transient polling error.
+    }
+}
+
+// The node joins and transfers on its own: the card follows while the screen is open.
+const ED3K_POLL_MS = 3000;
+let following: ReturnType<typeof setInterval> | undefined;
+onMounted(() => {
+    void refreshEd3k();
+    following = setInterval(() => void refreshEd3k(), ED3K_POLL_MS);
+});
+onUnmounted(() => clearInterval(following));
+
+// Whether other nodes reach us unasked in an address family, as far as it is known.
+function reached(nat: Schemas['Ed3kStatus']['v4Nat']): string {
+    return t(nat === 'open' ? 'nj.ed3k.reached' : nat === 'unknown' ? 'nj.ed3k.reachUnknown' : 'nj.ed3k.behindRouter');
+}
+
+watch(ed3kEnabled, () => {
+    void refreshEd3k();
+});
+
+async function importEd3kNodes(): Promise<void> {
+    const link = globalThis.prompt(t('nj.ed3k.importPrompt'));
+    if (!link?.trim()) {
+        return;
+    }
+    try {
+        const res = await answer(api().POST('/ed3k/nodes', { body: { link: link.trim() } }));
+        message(t('nj.ed3k.imported', String(res.imported)));
+        await refreshEd3k();
+    } catch (e) {
+        problem((e as Error).message);
+    }
+}
 
 // The parts, each named with how many it holds once it tells: the servers known, Kad's contacts while it runs.
 const parts = computed(() => [
@@ -167,6 +214,34 @@ async function testPorts(): Promise<void> {
                             <Icon name="OPTIONS" /><span class="label">{{ t('IDS_EM_PREFS') }}</span>
                         </button>
                     </Tip>
+                </div>
+            </section>
+            <section v-if="ed3kEnabled" class="network-card" :class="ed3k?.running ? 'success' : 'connecting'">
+                <div class="card-head">
+                    <span class="card-tile"><Icon name="KAD" /></span>
+                    <div>
+                        <div class="card-title">ed3k</div>
+                        <div class="card-headline">
+                            <Icon :name="ed3k?.running ? 'CHECK_CIRCLE' : 'HOURGLASS'" />{{
+                                ed3k?.running ? t('nj.ed3k.running', String(ed3k.udpPort)) : t('nj.ed3k.off')
+                            }}
+                        </div>
+                    </div>
+                </div>
+                <div v-if="ed3k?.running" class="card-detail">
+                    <div dir="ltr">{{ t('nj.ed3k.nodeId', ed3k.nodeId.slice(0, 12)) }}</div>
+                    <div>{{ t('nj.ed3k.connections', String(ed3k.connections), String(ed3k.contacts)) }}</div>
+                    <div>{{ t('nj.ed3k.nat', reached(ed3k.v4Nat), reached(ed3k.v6Nat)) }}</div>
+                    <div>{{ t('nj.ed3k.shared', String(ed3k.sharedFiles), String(ed3k.filesToHash)) }}</div>
+                    <div>{{ t('nj.ed3k.transferred', size(ed3k.downloaded), size(ed3k.uploaded)) }}</div>
+                </div>
+                <div v-if="!guest" class="card-actions">
+                    <button class="button small" :disabled="!ed3k?.running" @click="importEd3kNodes">
+                        <Icon name="ADD" />{{ t('nj.ed3k.importAction') }}
+                    </button>
+                    <button class="button flat small" :aria-label="t('IDS_SF_RELOAD')" @click="refreshEd3k">
+                        <Icon name="REFRESH" />
+                    </button>
                 </div>
             </section>
         </div>

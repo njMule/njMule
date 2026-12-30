@@ -157,13 +157,24 @@ describe('the network of an automatic search', () => {
         thenItGoesTo(undefined);
     });
 
+    it('should be left to the engine while ed3k alone runs', () => {
+        whenTheScopeIsPicked(false, false, null, 100, true);
+        thenItGoesTo('automatic');
+    });
+
+    it('should go to Kad when it is connected besides ed3k', () => {
+        whenTheScopeIsPicked(false, true, null, 100, true);
+        thenItGoesTo('kad');
+    });
+
     function whenTheScopeIsPicked(
         server: boolean,
         kad: boolean,
         info: { users: number; files: number; static: boolean } | null,
         known: number,
+        ed3k = false,
     ): void {
-        scope = automaticScope(server, kad, info, known);
+        scope = automaticScope(server, kad, info, known, ed3k);
     }
 
     function thenItGoesTo(expected: string | undefined): void {

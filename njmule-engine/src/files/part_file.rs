@@ -541,6 +541,78 @@ impl PartFile {
         blocks
     }
 
+    /// Up to `max` of the file's aligned blocks of `length` bytes to request whole: of `part` when given, else of the
+    /// part [`next_blocks`](Self::next_blocks) would take. Blocks that miss every byte come first, then those that
+    /// miss some, and in the endgame those asked of one other source. `has_block` tells by its start which the source
+    /// has.
+    pub fn next_whole_blocks(
+        &mut self,
+        length: u64,
+        has_block: &dyn Fn(u64) -> bool,
+        part: Option<usize>,
+        max: usize,
+        random: &mut impl Rng,
+    ) -> Vec<Block> {
+        let size = self.size;
+        let starts = |range: Range<u64>| {
+            let first = range.start.checked_div(length).unwrap_or(0).saturating_mul(length);
+            std::iter::successors(Some(first), move |at| at.checked_add(length)).take_while(move |at| *at < range.end)
+        };
+        let part = part.or_else(|| {
+            let of_source: Vec<bool> =
+                (0..self.part_count()).map(|part| starts(part_range(size, part)).any(has_block)).collect();
+            self.pick_part(&of_source, self.active_seek(Instant::now()), random)
+        });
+        let range = match part {
+            Some(part) if has(&self.held, part) => return Vec::new(),
+            Some(part) => part_range(size, part),
+            None if self.missing_bytes() <= ENDGAME_MISSING => 0..size,
+            None => return Vec::new(),
+        };
+        let blocks: Vec<Block> = starts(range)
+            .filter(|start| has_block(*start))
+            .map(|start| Block { start, end: start.saturating_add(length).min(size) })
+            .collect();
+        let mut taken: Vec<Block> = Vec::new();
+        let whole = |file: &Self, block: &Block| {
+            let range = block.start..block.end;
+            file.missing_between(block.start, block.end) == [range.clone()]
+                && file.requested.overlapping(&range).next().is_none()
+        };
+        let some = |file: &Self, block: &Block| {
+            !subtract(file.missing_between(block.start, block.end), &file.requested).is_empty()
+        };
+        for wanted in [&whole as &dyn Fn(&Self, &Block) -> bool, &some] {
+            for block in &blocks {
+                if taken.len() < max && !taken.contains(block) && wanted(self, block) {
+                    for gap in self.missing_between(block.start, block.end) {
+                        insert(&mut self.requested, gap);
+                    }
+                    taken.push(*block);
+                }
+            }
+        }
+        if taken.is_empty() && self.missing_bytes() <= ENDGAME_MISSING {
+            for block in &blocks {
+                let missing = self.missing_between(block.start, block.end);
+                let free = subtract(subtract(missing, &self.asked_twice), &self.arriving);
+                if taken.len() < max && !free.is_empty() {
+                    for gap in free {
+                        insert(&mut self.asked_twice, gap);
+                    }
+                    taken.push(*block);
+                }
+            }
+        }
+        taken
+    }
+
+    /// Whether every byte of `part` is missing.
+    pub fn is_untouched(&self, part: usize) -> bool {
+        let range = part_range(self.size, part);
+        self.missing_between(range.start, range.end) == [range]
+    }
+
     /// Endgame: once nothing else is left to request and at most [`ENDGAME_MISSING`] bytes are missing, up to `max`
     /// blocks requested from other sources, from the parts the source has, asked of it too; the first copy to arrive
     /// is kept. A block is asked twice at most, and never again of the source that asked it (`own`).
@@ -610,6 +682,11 @@ impl PartFile {
         for set in [&mut self.missing, &mut self.requested, &mut self.asked_twice, &mut self.arriving] {
             remove(set, start..end);
         }
+    }
+
+    /// The data in `[start, end)` is missing again.
+    pub fn lose(&mut self, start: u64, end: u64) {
+        insert(&mut self.missing, start..end);
     }
 
     /// A part failed its hash check: all of it is missing again.

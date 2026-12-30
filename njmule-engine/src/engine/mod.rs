@@ -25,7 +25,7 @@ pub mod totals;
 
 use std::collections::BTreeMap;
 use std::io;
-use std::net::{IpAddr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
@@ -55,7 +55,7 @@ use crate::api::known_client::KnownClient;
 use crate::api::list_source::{ListError, ListSource};
 use crate::api::log_line::{Level, LogLine};
 use crate::api::new_version::NewVersion;
-use crate::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
+use crate::api::nj_mule_engine::{AddDownloadError, ED3K_OFF, NjMuleEngine, Subscription};
 use crate::api::nj_mule_info;
 use crate::api::notification_result::NotificationResult;
 use crate::api::peer_comment::PeerComment;
@@ -77,11 +77,17 @@ use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
 use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_mode::UpdateMode;
+use crate::ed3k::host::Host;
+use crate::ed3k::identity::{NODE_KEY_FILE, NodeKey};
+use crate::ed3k::links::Ed3kFileLink;
+use crate::ed3k::obfs::NetworkId;
+use crate::ed3k::session::{ED3K_SUBDIR, Ed3kSession, Ed3kStatus, Fetch, Handle, Limits, Start};
 use crate::engine::countries::Step;
 use crate::engine::event_command_runner::EventCommandRunner;
 use crate::engine::event_replay::EventReplay;
 use crate::engine::import_target::ImportTarget;
 use crate::engine::instance_lock::InstanceLock;
+use crate::engine::network::ed3k::IpBlocks;
 use crate::engine::network::{Command, ConnectError, DownloadChange, MoreAnswer};
 use crate::engine::notifier::Notifier;
 use crate::engine::switches::Switches;
@@ -170,6 +176,8 @@ pub struct Shared {
     notifier: Arc<Notifier>,
     // Looks for new versions and stages their installation.
     updates: Updates,
+    // The `ed3k` node, while the preferences have it run.
+    ed3k: tokio::sync::Mutex<Option<Ed3kSession>>,
 }
 
 struct EngineUpdates {
@@ -453,6 +461,7 @@ impl Engine {
                 emule_running: switches.emule_running,
                 notifier: Arc::clone(&notifier),
                 updates,
+                ed3k: tokio::sync::Mutex::new(None),
             }
         });
         let engine = Self { shared: shared.clone() };
@@ -476,6 +485,8 @@ impl Engine {
         engine.shared.tasks.lock().await.spawn(async move { updating.follow_updates().await });
         let proving = engine.clone();
         engine.shared.tasks.lock().await.spawn(async move { proving.prove_version().await });
+        let ed3k_runner = engine.clone();
+        engine.shared.tasks.lock().await.spawn(async move { ed3k_runner.follow_ed3k(switches).await });
         if engine.preferences().update_servers_at_start {
             let updating = engine.clone();
             engine.shared.tasks.lock().await.spawn(async move { updating.update_server_lists().await });
@@ -514,6 +525,143 @@ impl Engine {
         if let Some(message) = self.shared.updates.ran_long_enough() {
             self.user_log(Level::Success, message);
         }
+    }
+
+    // Starts or stops the `ed3k` node, and moves it to another port or interface, as the preferences change; its limits
+    // follow them by the network side.
+    async fn follow_ed3k(&self, switches: Switches) {
+        let mut preferences = self.shared.preferences.subscribe();
+        let mut runs_as = None;
+        loop {
+            let now = preferences.borrow_and_update().clone();
+            let wanted = now.ed3k_enabled.then(|| (now.ed3k_udp_port, now.tcp_port, now.bind_interface.clone()));
+            if wanted != runs_as {
+                self.stop_ed3k().await;
+                if wanted.is_some() {
+                    self.start_ed3k(&now, switches).await;
+                }
+                runs_as = wanted;
+            }
+            if preferences.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+
+    async fn start_ed3k(&self, preferences: &Preferences, switches: Switches) {
+        let Some(IpBlocks(blocked)) = self.ask(Command::IpBlocks).await else {
+            return;
+        };
+        let ip = match self.shared.routes.binding() {
+            Binding::Bound(ip) => IpAddr::V4(ip),
+            Binding::Any => IpAddr::V4(Ipv4Addr::UNSPECIFIED),
+            Binding::Missing(_) => {
+                self.user_log(Level::Warning, "ed3k waits for the network interface to be there");
+                return;
+            }
+        };
+        let commands = self.shared.commands.clone();
+        let host = Host::new(move |request| {
+            let _ = commands.send(Command::Ed3k(request));
+        });
+        let routes = self.shared.routes.clone();
+        let fetch: Fetch = Arc::new(move |address| {
+            let lists = WebLists::create(routes.clone());
+            Box::pin(async move { lists.fetch(&address).await })
+        });
+        // Clients that know us from eD2K look for us at the number of the TCP port; any other port works too, for
+        // those that find us on ed3k.
+        let preferred = if preferences.ed3k_udp_port == 0 { preferences.tcp_port } else { preferences.ed3k_udp_port };
+        let limits = Limits { joint_downloads: preferences.ed3k_joint_downloads, ..Limits::default() };
+        let start = |binds| {
+            let fetch = switches.default_lists.then(|| fetch.clone());
+            let mut start = Start::public(&self.shared.dirs.config, binds, host.clone(), blocked.clone(), fetch);
+            if let Some(network) = switches.ed3k_network.and_then(|name| NetworkId::from_name(name.as_bytes())) {
+                start = Start {
+                    binds: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
+                    net: network,
+                    router: true,
+                    declared_open: true,
+                    enough_contacts: 1,
+                    fetch: None,
+                    ..start
+                };
+            }
+            Ed3kSession::start(start, limits, preferences.hashing_disk_load)
+        };
+        let v4 = |port| SocketAddr::new(ip, port);
+        let v6 = |port| SocketAddr::from((Ipv6Addr::UNSPECIFIED, port));
+        let both = ip.is_unspecified() && switches.ipv6;
+        let mut session = if both { start(vec![v4(preferred), v6(preferred)]) } else { start(vec![v4(preferred)]) };
+        for binds in [vec![v4(preferred)], vec![v4(0)]] {
+            if session.is_err() {
+                session = start(binds);
+            }
+        }
+        match session {
+            Ok(session) => {
+                let port = session.local_addr().map_or(0, |address| address.port());
+                self.user_log(Level::Info, format!("ed3k node {} listening on UDP port {port}", session.node_id()));
+                let _ = self.shared.commands.send(Command::Ed3kRuns(Some(session.handle().clone())));
+                *self.shared.ed3k.lock().await = Some(session);
+            }
+            Err(e) => self.user_log(Level::Warning, format!("Cannot start ed3k: {e}")),
+        }
+    }
+
+    async fn stop_ed3k(&self) {
+        let Some(session) = self.shared.ed3k.lock().await.take() else {
+            return;
+        };
+        let _ = self.shared.commands.send(Command::Ed3kRuns(None));
+        session.shutdown().await;
+        self.user_log(Level::Info, "ed3k stopped");
+    }
+
+    async fn ed3k_node(&self) -> Option<Handle> {
+        self.shared.ed3k.lock().await.as_ref().map(|session| session.handle().clone())
+    }
+
+    /// How the `ed3k` node stands.
+    pub async fn ed3k_status(&self) -> Ed3kStatus {
+        let user_hash = &self.shared.user_hash;
+        match self.ed3k_node().await {
+            Some(node) => node.status(user_hash),
+            None => {
+                let preferences = self.preferences();
+                Ed3kStatus::stopped(preferences.ed3k_enabled, user_hash, preferences.ed3k_joint_downloads)
+            }
+        }
+    }
+
+    /// Joins the `ed3k` network through a source of node lists, a node link, or `<node ID>@<address>:<port>` entries.
+    pub async fn ed3k_import_nodes(&self, input: String) -> Result<usize, String> {
+        self.ed3k_node().await.ok_or(ED3K_OFF)?.import_nodes(&input)
+    }
+
+    /// The eD2K link of the file an `ed3k:file` link names.
+    pub async fn ed3k_resolve(&self, link: Ed3kFileLink) -> Result<FileLink, String> {
+        self.ed3k_node().await.ok_or(ED3K_OFF)?.resolve(&link).await
+    }
+
+    /// Replaces the persisted eD2K user hash in `preferences.dat` with the §14.2 `ed3k`-derived hash.
+    /// Takes effect on the next restart and resets eD2K credits with remote peers.
+    pub async fn ed3k_migrate_user_hash(&self) -> Result<String, String> {
+        let prefs = self.preferences();
+        if !prefs.ed3k_enabled {
+            return Err("enable ed3k before migrating the eD2K user hash".to_owned());
+        }
+        let key_path = self.shared.dirs.config.join(ED3K_SUBDIR).join(NODE_KEY_FILE);
+        let key = NodeKey::load_or_create(&key_path).map_err(|e| format!("cannot load ed3k node.key: {e}"))?;
+        let derived = key.node_id().derived_ed2k_user_hash();
+        user_hash_store::save(&self.shared.dirs.config, derived)
+            .map_err(|e| format!("cannot save preferences.dat: {e}"))?;
+        let hex = data_encoding::HEXLOWER.encode(&derived);
+        self.user_log(
+            Level::Warning,
+            format!("Migrated eD2K user hash to ed3k-derived {hex}; restart njMule to apply"),
+        );
+        Ok(hex)
     }
 
     // The table of countries, looked at shortly after the start, then every hour and as the preferences turn it on or
@@ -1055,6 +1203,7 @@ impl Engine {
         tracing::info!("Stopping {}", nj_mule_info::NAME);
         self.publish(EngineEvent::Stopping);
         self.shared.updates.close();
+        self.stop_ed3k().await;
         let _ = self.ask(Command::Stop).await;
         // After the last saves.
         let keep = self.preferences().backup_copies;
@@ -1887,6 +2036,22 @@ impl NjMuleEngine for Engine {
 
     fn install_update(&self, restart: bool) -> impl Future<Output = Result<UpdateStatus, String>> + Send {
         Engine::install_update(self, restart)
+    }
+
+    fn ed3k_status(&self) -> impl Future<Output = Ed3kStatus> + Send {
+        Engine::ed3k_status(self)
+    }
+
+    fn ed3k_import_nodes(&self, input: String) -> impl Future<Output = Result<usize, String>> + Send {
+        Engine::ed3k_import_nodes(self, input)
+    }
+
+    fn ed3k_resolve(&self, link: Ed3kFileLink) -> impl Future<Output = Result<FileLink, String>> + Send {
+        Engine::ed3k_resolve(self, link)
+    }
+
+    fn ed3k_migrate_user_hash(&self) -> impl Future<Output = Result<String, String>> + Send {
+        Engine::ed3k_migrate_user_hash(self)
     }
 }
 

@@ -36,6 +36,19 @@ pub fn load_or_create(config_dir: &Path, random: &mut impl CryptoRng) -> io::Res
     Ok(hash)
 }
 
+/// Replaces the persisted user hash in `preferences.dat` (for example during explicit §14.2 `ed3k` derived
+/// hash migration), preserving any stored window placement.
+pub fn save(config_dir: &Path, user_hash: [u8; 16]) -> io::Result<()> {
+    let file = config_dir.join(FILE_NAME);
+    let window_placement = atomic_files::read_unless_held(&file, |data| {
+        preferences_dat::read(data).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+    })
+    .map(|existing| existing.window_placement)
+    .unwrap_or_default();
+    let contents = Contents { version: preferences_dat::VERSION, user_hash, window_placement };
+    atomic_files::write_secret(&file, &preferences_dat::write(&contents))
+}
+
 /// A random hash with the marker bytes clients set in theirs.
 pub fn generate(random: &mut impl CryptoRng) -> [u8; 16] {
     loop {

@@ -10,7 +10,7 @@ import type { Connection, Status } from './model/engine';
 export type BannerKind = 'none' | 'interface' | 'kadPort' | 'offline' | 'unreachable';
 
 /**
- * Offline when no server is connected or tried and Kad does not run; unreachable when a network is up but others
+ * Offline when no server is connected or tried and neither Kad nor ed3k runs; unreachable when a network is up but others
  * cannot connect to us on any.
  */
 export function bannerKind(connection: Connection, status: Status | null): BannerKind {
@@ -25,7 +25,7 @@ export function bannerKind(connection: Connection, status: Status | null): Banne
     }
     const kad = status.kad ?? null;
     if (connection === 'disconnected' && kad === null) {
-        return 'offline';
+        return status.ed3k === true ? 'none' : 'offline';
     }
     const lowId = connection === 'connected' && status.lowId;
     const kadUp = kad !== null && kad.connected;

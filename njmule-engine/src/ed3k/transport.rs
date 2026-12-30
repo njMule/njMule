@@ -8,8 +8,6 @@ use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
-use data_encoding::HEXLOWER;
-
 use crate::ed3k::identity::NodeId;
 use crate::ed3k::obfs::{Direction, FragmentAssembler, NetworkId, ObfsKind, UnmaskedDatagram, unmask_datagram};
 use crate::util::instants;
@@ -77,6 +75,50 @@ impl HostGroup {
     }
 }
 
+/// Address group of one customer or small network: IPv4 `/24` or IPv6 `/48` (IP diversity limits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SiteGroup {
+    V4([u8; 3]),
+    V6Prefix48([u8; 6]),
+}
+
+impl SiteGroup {
+    pub fn of(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(v4) => {
+                let [a, b, c, _] = v4.octets();
+                Self::V4([a, b, c])
+            }
+            IpAddr::V6(v6) => {
+                let [a, b, c, d, e, f, ..] = v6.octets();
+                Self::V6Prefix48([a, b, c, d, e, f])
+            }
+        }
+    }
+}
+
+/// Address group of one provider allocation: IPv4 `/16` or IPv6 `/32` (IP diversity limits).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BlockGroup {
+    V4([u8; 2]),
+    V6Prefix32([u8; 4]),
+}
+
+impl BlockGroup {
+    pub fn of(ip: IpAddr) -> Self {
+        match ip {
+            IpAddr::V4(v4) => {
+                let [a, b, ..] = v4.octets();
+                Self::V4([a, b])
+            }
+            IpAddr::V6(v6) => {
+                let [a, b, c, d, ..] = v6.octets();
+                Self::V6Prefix32([a, b, c, d])
+            }
+        }
+    }
+}
+
 /// Outcome of admitting a newly completed handshake under §4.6.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BudgetDecision {
@@ -102,8 +144,13 @@ impl ConnectionBudget {
         self.banned.get(node_id).is_some_and(|&until| now < until)
     }
 
-    /// Evaluates and records a newly completed handshake from `(node_id, ip)` at `now`.
-    pub fn admit(&mut self, node_id: NodeId, ip: IpAddr, now: Instant) -> BudgetDecision {
+    pub fn ban(&mut self, node_id: NodeId, how_long: Duration, now: Instant) {
+        self.banned.insert(node_id, instants::later(now, how_long));
+    }
+
+    /// Evaluates and records a newly completed handshake from `(node_id, ip)` at `now`; the host of an `exempt`
+    /// address (a private one of a named network) is not counted.
+    pub fn admit(&mut self, node_id: NodeId, ip: IpAddr, exempt: bool, now: Instant) -> BudgetDecision {
         self.prune(now);
         if self.is_banned(&node_id, now) {
             return BudgetDecision::BanDenied;
@@ -119,6 +166,9 @@ impl ConnectionBudget {
             return BudgetDecision::BanDenied;
         }
 
+        if exempt {
+            return BudgetDecision::Admit;
+        }
         let group = HostGroup::of(ip);
         let host_times = self.per_host.entry(group).or_default();
         while host_times.front().is_some_and(|&t| now.saturating_duration_since(t) >= BUDGET_WINDOW) {
@@ -248,95 +298,5 @@ impl ObfsUdpRouter {
                 Direction::ToAcceptor => DemuxResult::InboundQuic { from, quic_datagram: unmasked.body },
             },
         }
-    }
-}
-
-/// Parsed `ed3k:file` URI (`Protocol.md` §13.2): `ed3k:file?root=<64 hex>[&size=<u64>][&name=<percent-encoded>]`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ed3kFileLink {
-    pub root: [u8; 32],
-    pub size: Option<u64>,
-    pub name: Option<String>,
-}
-
-impl Ed3kFileLink {
-    pub fn parse(uri: &str) -> Option<Self> {
-        let rest = uri.trim().strip_prefix("ed3k:file?")?;
-        let mut root = None;
-        let mut size = None;
-        let mut name = None;
-        for (k, v) in form_urlencoded::parse(rest.as_bytes()) {
-            match k.as_ref() {
-                "root" => {
-                    let lower = v.trim().to_ascii_lowercase();
-                    if lower.len() != 64 {
-                        return None;
-                    }
-                    let decoded = HEXLOWER.decode(lower.as_bytes()).ok()?;
-                    root = decoded.try_into().ok();
-                }
-                "size" => {
-                    size = Some(v.trim().parse::<u64>().ok()?);
-                }
-                "name" if !v.is_empty() => {
-                    name = Some(v.into_owned());
-                }
-                _ => {}
-            }
-        }
-        Some(Self { root: root?, size, name })
-    }
-
-    pub fn to_uri(&self) -> String {
-        let mut serializer = form_urlencoded::Serializer::new(String::new());
-        serializer.append_pair("root", &HEXLOWER.encode(&self.root));
-        if let Some(size) = self.size {
-            serializer.append_pair("size", &size.to_string());
-        }
-        if let Some(name) = &self.name {
-            serializer.append_pair("name", name);
-        }
-        format!("ed3k:file?{}", serializer.finish())
-    }
-}
-
-/// Parsed `ed3k:nodes` bootstrap source link: `ed3k:nodes?url=<https-url>&key=<64 hex Ed25519 pubkey>`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ed3kNodesLink {
-    pub url: String,
-    pub public_key: [u8; 32],
-}
-
-impl Ed3kNodesLink {
-    pub fn parse(uri: &str) -> Option<Self> {
-        let rest = uri.trim().strip_prefix("ed3k:nodes?")?;
-        let mut url = None;
-        let mut public_key = None;
-        for (k, v) in form_urlencoded::parse(rest.as_bytes()) {
-            match k.as_ref() {
-                "url" => {
-                    if v.starts_with("https://") || v.starts_with("http://") {
-                        url = Some(v.into_owned());
-                    }
-                }
-                "key" => {
-                    let lower = v.trim().to_ascii_lowercase();
-                    if lower.len() != 64 {
-                        return None;
-                    }
-                    let decoded = HEXLOWER.decode(lower.as_bytes()).ok()?;
-                    public_key = decoded.try_into().ok();
-                }
-                _ => {}
-            }
-        }
-        Some(Self { url: url?, public_key: public_key? })
-    }
-
-    pub fn to_uri(&self) -> String {
-        let mut serializer = form_urlencoded::Serializer::new(String::new());
-        serializer.append_pair("url", &self.url);
-        serializer.append_pair("key", &HEXLOWER.encode(&self.public_key));
-        format!("ed3k:nodes?{}", serializer.finish())
     }
 }

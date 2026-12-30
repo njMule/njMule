@@ -1,13 +1,14 @@
-Opt-in `ed3k` wire version 1 foundation (`njmule-engine/src/ed3k/`, pure-Rust, disabled by
-default):
-- Ed25519 node identity (`node.key` with owner-only permissions), 128-bit `NodeId`, IP-bound
-  CRC32C `RoutingId`, strict §10.7 signature verification, and §14.2 derived eD2K user-hash
-  generation/hint detection (`ed3k::identity`).
-- BLAKE3 256 KiB block Merkle tree (`blake3::hazmat`), per-block verification, and §12.4
-  `HashAnswer` range proof generation/verification (`ed3k::merkle`).
-- `quic-obfs` salted BLAKE3 XOF datagram masking, 2–4 piece handshake fragmentation with bounded
-  reassembly, §4.5 UDP demultiplexing, and §14.1 eD2K shared-socket coexistence (`ed3k::obfs`,
-  `ed3k::transport`).
-- Normative `ed3k.v1` Protobuf wire messages, varint framing (1 MiB cap), bounded pure-Rust
-  zstd compression/decompression, §4.6 connection budgets, and `ed3k:file` / `ed3k:nodes` URI
-  codecs (`ed3k::wire`, `ed3k::transport`).
+Experimental support for the **ed3k network** (wire version 1, off by default), in pure Rust:
+- A node of its own on one UDP port: obfuscated QUIC connections over IPv4 and IPv6, with both sides
+  proving their Ed25519 key, connection budgets and bans.
+- Its Kad network as a leaf: bootstrap from saved nodes, signed node lists and eD2K sources that speak
+  ed3k, lookups with IP diversity limits, reachability tests, and publishing of the shared files by
+  source, keyword and eD2K hash.
+- Running eD2K downloads are also fetched from ed3k nodes, in 256 KiB blocks checked with BLAKE3;
+  which BLAKE3 hash belongs to an eD2K file is only believed once the same bytes passed under both.
+- Shared files are uploaded to ed3k nodes from a queue of their own, within the same bandwidth limits;
+  clients of both networks are not served twice.
+- Searches also go to ed3k, or there alone without a server and Kad, and `ed3k:file` links can be added
+  as downloads.
+- Options under **Connection**, a card on the **Network** screen, UPnP forwarding of the port, and
+  `GET /api/v1/ed3k`, `POST /api/v1/ed3k/nodes` and `POST /api/v1/ed3k/migrate-hash`.

@@ -37,6 +37,7 @@ use crate::api::upload_info::{BanInfo, UploadInfo};
 use crate::config::bind_interface::Candidate;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule, time_text};
+use crate::ed3k::session::Ed3kStatus;
 use crate::files::archive_listing::ArchiveListing;
 use crate::files::archive_recovery::RecoveryReport;
 use crate::files::collection::{Collection, SignatureStatus};
@@ -334,6 +335,10 @@ pub fn status(status: &EngineStatus, incoming_free: Option<u64>, temp_free: Opti
         // Present while another program holds Kad's UDP port, which Kad tries again.
         if let Some(port) = status.kad_port_taken {
             fields.insert("kadPortTaken".to_owned(), json!(port));
+        }
+        // Present while our ed3k node runs.
+        if status.ed3k {
+            fields.insert("ed3k".to_owned(), json!(true));
         }
         // Present while shared files are being hashed.
         if let Some(hashing) = &status.hashing {
@@ -1017,4 +1022,32 @@ pub fn media_info(info: Option<&MediaInfo>) -> Value {
             "album": m.album,
         }),
     }
+}
+
+pub fn ed3k_status(status: &Ed3kStatus) -> Value {
+    json!({
+        "enabled": status.enabled,
+        "running": status.running,
+        "nodeId": status.node_id,
+        "udpPort": status.udp_port,
+        "contacts": status.contacts,
+        "connections": status.connections,
+        "v4Nat": status.v4_nat,
+        "v6Nat": status.v6_nat,
+        "jointDownloads": status.joint_downloads,
+        "derivedUserHash": status.derived_user_hash,
+        "sharedFiles": status.shared_files,
+        "filesToHash": status.files_to_hash,
+        "publishedRecords": status.published_items,
+        "recordsToPublish": status.items_to_publish,
+        "uploadSlots": status.upload_slots,
+        "waitingDownloaders": status.waiting_downloaders,
+        "jointFiles": status.joint_files,
+        "sources": status.sources,
+        "receivingFrom": status.receiving_from,
+        "downloaded": status.downloaded,
+        "uploaded": status.uploaded,
+        "wireSent": status.wire_sent,
+        "wireReceived": status.wire_received,
+    })
 }

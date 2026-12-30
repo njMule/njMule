@@ -44,6 +44,8 @@ pub const MAX_RESULTS: usize = 2_000;
 pub const MAX_MORE_REQUESTS: u32 = 5;
 /// A Kad search ends after this long.
 pub const KAD_WAIT: Duration = Duration::from_secs(50);
+/// How long a search that is over waits for the results of `ed3k`.
+pub const ED3K_WAIT: Duration = Duration::from_secs(50);
 
 // What separates the words of a name, as a bare name leaves out the words searched for.
 const NAME_SEPARATORS: &str = ".[]()!-'_";
@@ -140,6 +142,9 @@ struct Search {
     global_started: bool,
     more_available: bool,
     more_requests: u32,
+    // Also looked for on `ed3k`, whose results have yet to come, and whether nothing else is awaited.
+    on_ed3k: bool,
+    only_ed3k_left: bool,
 }
 
 #[derive(Default)]
@@ -236,6 +241,43 @@ impl SearchManager {
         let kad = Origin::new([], true, [], "");
         let found = results.into_iter().map(|result| SearchResult { origin: kad.clone(), ..result }).collect();
         self.merge_results(search, found, false, spam, effects);
+    }
+
+    /// Starts a search on `ed3k` alone, with no server and no Kad to ask.
+    pub fn start_on_ed3k(&mut self, expression: SearchExpr, effects: &mut Vec<Effect>) -> u64 {
+        let number = self.next_number();
+        self.searches.insert(number, Search::new(expression, Scope::Kad));
+        self.also_on_ed3k(number);
+        self.finish(number, effects);
+        number
+    }
+
+    /// The search is also looked for on `ed3k`: it stays open for [`Self::ed3k_results`].
+    pub fn also_on_ed3k(&mut self, search: u64) {
+        if let Some(open) = self.searches.get_mut(&search) {
+            open.on_ed3k = true;
+        }
+    }
+
+    /// What `ed3k` found for a search of any scope, which may be nothing.
+    pub fn ed3k_results(
+        &mut self,
+        search: u64,
+        results: Vec<SearchResult>,
+        spam: &mut dyn SpamRater,
+        effects: &mut Vec<Effect>,
+    ) {
+        let Some(open) = self.searches.get_mut(&search) else {
+            return;
+        };
+        open.on_ed3k = false;
+        let over = open.only_ed3k_left;
+        let origin = Origin::new([], true, [], "");
+        let found = results.into_iter().map(|result| SearchResult { origin: origin.clone(), ..result }).collect();
+        self.merge_results(search, found, false, spam, effects);
+        if over {
+            self.end(search, effects);
+        }
     }
 
     /// Whether the server said it holds more results of this search and [`Self::more`] may ask for them now: not while
@@ -336,7 +378,7 @@ impl SearchManager {
                 }
             }
             TimerKind::Query => self.query_next(timer.search, effects),
-            TimerKind::End => self.end(timer.search, effects),
+            TimerKind::End => self.finish(timer.search, effects),
         }
     }
 
@@ -365,7 +407,7 @@ impl SearchManager {
             && !search.more_available
             && !search.udp_started
         {
-            self.end(number, effects);
+            self.finish(number, effects);
         }
     }
 
@@ -389,7 +431,7 @@ impl SearchManager {
             }
         }
         if self.no_udp || search.udp_queue.is_empty() {
-            self.end(number, effects);
+            self.finish(number, effects);
             return;
         }
         search.udp_started = true;
@@ -514,6 +556,19 @@ impl SearchManager {
         rated
     }
 
+    // Nothing more is awaited of the eD2K servers and Kad: the search ends, once `ed3k` answered too.
+    fn finish(&mut self, number: u64, effects: &mut Vec<Effect>) {
+        let token = self.token();
+        match self.searches.get_mut(&number) {
+            Some(search) if search.on_ed3k && !search.only_ed3k_left => {
+                search.only_ed3k_left = true;
+                search.udp_token = token;
+                effects.push(Effect::After(ED3K_WAIT, Timer { search: number, kind: TimerKind::End, token }));
+            }
+            _ => self.end(number, effects),
+        }
+    }
+
     fn end(&mut self, number: u64, effects: &mut Vec<Effect>) {
         let Some(search) = self.searches.remove(&number) else {
             return;
@@ -552,6 +607,8 @@ impl Search {
             global_started: false,
             more_available: false,
             more_requests: 0,
+            on_ed3k: false,
+            only_ed3k_left: false,
         }
     }
 }

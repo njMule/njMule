@@ -1,0 +1,92 @@
+---
+title: ed3k network (experimental)
+description: Join the ed3k network next to eD2K and Kad, share and find files there, and let its nodes help with your downloads.
+---
+{/*
+SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
+SPDX-License-Identifier: GPL-3.0-or-later
+*/}
+
+**ed3k** is a new file sharing network modelled on eD2K. Its connections are encrypted QUIC over UDP,
+masked so that they are hard to tell from noise, and files are checked in blocks of 256 KiB with BLAKE3
+instead of parts of 9.28 MiB with MD4. njMule can take part in it next to eD2K and Kad.
+
+It is **experimental** and **off by default**: the
+[specification](https://github.com/ed3k-protocol/ed3k-spec) is still a draft and may change. While it
+is off, njMule opens no port and sends nothing for it.
+
+## Turning it on
+
+Open **Options → Connection → ed3k (experimental)** and turn on **Join the ed3k network too**. njMule then:
+
+- makes the key of your node and listens on a UDP port, the number of your eD2K TCP port unless you choose
+  another; with UPnP on, the router is asked to forward it;
+- fetches the public [list of nodes](#joining-the-network) when it knows too few;
+- reads your shared files once to compute their BLAKE3 hashes, at the pace of **Hashing disk load**;
+- publishes them on the network, by the words of their names and by their eD2K hash.
+
+The **ed3k** card of the **Network** screen shows the nodes you are connected to, whether others reach
+you, and what was downloaded and uploaded.
+
+## What it does for you
+
+- **Downloads.** With **Download from ed3k nodes too** on, every running eD2K download is looked up by its
+  eD2K hash. When ed3k nodes have the file, they fill in blocks that no eD2K source is being asked for.
+  eD2K sources go on as before, and a download completes even when only ed3k nodes have it.
+- **Searches.** Your searches also go to ed3k, and the results join the others. Without a server and
+  without Kad, searches go to ed3k alone. A file shows up when its publisher gave its eD2K hash, as
+  clients of both networks do.
+- **Links.** An `ed3k:file` link can be added like an eD2K link. When it does not carry the eD2K hash,
+  njMule asks a source for it.
+- **Uploads.** Other nodes download your complete shared files. They wait in a queue of their own, and the
+  upload limit covers both networks.
+
+## How a wrong file is kept out
+
+Anyone can claim that an eD2K hash and a BLAKE3 hash belong to the same file. njMule believes it only once
+the same bytes passed under both: it fills one part from ed3k first and checks it with MD4. If it fails,
+what came under that claim is thrown away and the next claim, if any, is tried. A node that sends a bad
+block is not used for that file for four hours, and a second bad block within a day bans it.
+
+## Joining the network
+
+njMule keeps the nodes it met for the next start. When it knows fewer than ten, it fetches a signed node
+list from `emule-qt.org`, the public source named by the specification, at most every six hours. You can
+also press **Import nodes…** on the ed3k card and paste:
+
+- an `ed3k:nodes` link, another source of signed node lists, which is kept;
+- an `ed3k:node` link, or entries such as `<node ID>@<address>:<port>`.
+
+eD2K sources whose user hash shows that they speak ed3k are tried as well.
+
+## Being recognised by eD2K clients
+
+**Show eD2K clients that you are on ed3k** replaces your eD2K user hash with one derived from your ed3k node
+ID, so that clients of both networks connect to you over ed3k. You lose the credits other clients keep for
+you, and the change takes effect at the next start. Anyone can then tell that both identities are yours.
+
+## Limits of this version
+
+- njMule uses the network as a *leaf*: it searches, publishes, downloads and uploads, but does not store
+  records for other nodes.
+- Behind a router that does not forward the port, you can download but other nodes cannot reach you to
+  download from you: relays and hole punching are not there yet.
+- Only complete files are uploaded over ed3k, not running downloads.
+- Files no publisher gave an eD2K hash for cannot be downloaded.
+
+## Files and API
+
+Everything is in `ed3k/` under the [configuration folder](../data/files.mdx):
+
+| File | What it holds |
+| --- | --- |
+| `node.key` | The key of your node. Who has it can pass for you: keep it private |
+| `kad.dat` | The nodes met |
+| `roots.dat`, `trees/` | The BLAKE3 hashes of your shared files |
+| `published.dat` | When each record is due again |
+| `pairs.dat` | Which BLAKE3 hash was proven, or refuted, for an eD2K file |
+| `node-sources.txt` | The sources of node lists you added |
+
+`GET /api/v1/ed3k` tells how the node stands, `POST /api/v1/ed3k/nodes` joins through nodes,
+`POST /api/v1/ed3k/migrate-hash` derives the user hash, and `POST /api/v1/downloads` takes `ed3k:file`
+links. The options are `ed3k.enabled`, `ed3k.udpPort` and `ed3k.jointDownloads`.

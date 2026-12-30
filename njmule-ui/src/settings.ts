@@ -90,7 +90,7 @@ export interface Field {
 }
 
 /** A button of a row, which acts rather than sets. */
-export type Action = 'checkUpdate' | 'serverLists' | 'updateIpFilter' | 'testNotifications';
+export type Action = 'checkUpdate' | 'serverLists' | 'updateIpFilter' | 'testNotifications' | 'migrateEd3kHash';
 
 export interface Row {
     /** A translation key, or a word the same in every language such as UDP; empty for none. */
@@ -389,6 +389,37 @@ export const PAGES: Page[] = [
                     toggle('upload.clientAnalyzer', 'nj.settings.clientAnalyzer', {
                         hint: 'nj.settings.clientAnalyzerHint',
                     }),
+                ],
+            },
+            {
+                title: 'nj.settings.ed3k.section',
+                rows: [
+                    toggle('ed3k.enabled', 'nj.settings.ed3k.enabled', {
+                        hint: 'nj.settings.ed3k.enabledHint',
+                    }),
+                    one(
+                        {
+                            key: 'ed3k.udpPort',
+                            kind: 'number',
+                            min: 0,
+                            max: 65535,
+                            enabledWhen: [{ key: 'ed3k.enabled', values: ['true'] }],
+                        },
+                        {
+                            label: 'nj.settings.ed3k.udpPort',
+                            hint: 'nj.settings.ed3k.udpPortHint',
+                            defaultWords: 'nj.settings.automatic',
+                        },
+                    ),
+                    toggle('ed3k.jointDownloads', 'nj.settings.ed3k.jointDownloads', {
+                        hint: 'nj.settings.ed3k.jointDownloadsHint',
+                    }),
+                    {
+                        label: 'nj.settings.ed3k.migrateHash',
+                        hint: 'nj.settings.ed3k.migrateHashHint',
+                        fields: [],
+                        action: 'migrateEd3kHash',
+                    },
                 ],
             },
         ],

@@ -24,6 +24,12 @@ describe('the banner over the screens', () => {
         thenItTells('offline');
     });
 
+    it('should tell nothing while ed3k alone runs', () => {
+        givenTheEngine({ ed3k: true });
+        whenTheBannerLooks();
+        thenItTells('none');
+    });
+
     it('should tell the missing interface before the rest', () => {
         givenTheEngine({ missingInterface: 'eth1' });
         whenTheBannerLooks();

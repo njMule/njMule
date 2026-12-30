@@ -693,7 +693,7 @@ impl Forwardings {
         PortForwarding::start_with(
             Routers::upnp_only(self.gateway().ssdp()),
             4662,
-            udp,
+            udp.as_slice(),
             Arc::new(move |_, _, line| log.lock().unwrap().push(line.to_owned())),
             Arc::clone(&self.pause),
             Arc::new(move || *ours.lock().unwrap()),

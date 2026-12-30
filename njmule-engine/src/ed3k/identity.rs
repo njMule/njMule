@@ -18,6 +18,7 @@ use std::path::Path;
 use data_encoding::HEXLOWER;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use rand::Rng;
+use zeroize::Zeroizing;
 
 const NODE_ID_CONTEXT: &str = "ed3k v1 node id";
 const DERIVED_ED2K_CONTEXT: &str = "ed3k v1 ed2k user hash";
@@ -27,6 +28,10 @@ const RECORD_SIGN_PREFIX: &[u8] = b"ed3k v1 record";
 const EMULE_MARKER_5: u8 = 14;
 /// Standard eMule marker at byte 14 of an eD2K user hash.
 const EMULE_MARKER_14: u8 = 111;
+
+// PKCS#8 of an Ed25519 key up to its 32-byte seed (RFC 8410 §7).
+const PKCS8_PREFIX: [u8; 16] =
+    [0x30, 0x2E, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2B, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20];
 
 /// Default filename for the persistent 32-byte Ed25519 node seed inside `Config/ed3k/`.
 pub const NODE_KEY_FILE: &str = "node.key";
@@ -228,6 +233,14 @@ impl NodeKey {
         NodeId::from_public_key(&self.public_key_bytes())
     }
 
+    /// The key as PKCS#8, for the TLS library.
+    pub(crate) fn pkcs8(&self) -> Zeroizing<Vec<u8>> {
+        let mut out = Zeroizing::new(Vec::with_capacity(48));
+        out.extend_from_slice(&PKCS8_PREFIX);
+        out.extend_from_slice(self.signing.as_bytes());
+        out
+    }
+
     /// Signs arbitrary bytes deterministically with Ed25519.
     pub fn sign(&self, message: &[u8]) -> [u8; 64] {
         self.signing.sign(message).to_bytes()
@@ -249,6 +262,10 @@ pub fn validate_public_key_strict(public_key: &[u8; 32]) -> Result<VerifyingKey,
     let key = VerifyingKey::from_bytes(public_key).map_err(|_| "invalid Ed25519 public key encoding")?;
     if key.is_weak() {
         return Err("Ed25519 public key has small order");
+    }
+    // Decompression takes a `y` above the field's prime too.
+    if key.to_edwards().compress().as_bytes() != public_key {
+        return Err("Ed25519 public key is not canonical");
     }
     Ok(key)
 }

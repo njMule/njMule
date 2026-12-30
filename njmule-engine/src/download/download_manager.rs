@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -28,6 +29,10 @@ use crate::download::download_session::{Budget, Context, DownloadSession, Note, 
 use crate::download::endgame_trim;
 use crate::download::fruitless_ledger::{FruitlessSessionLedger, Verdict};
 use crate::download::known_sources::{self, Candidate, Standing};
+use crate::ed3k::host::{BlockSpan, Wanted};
+use crate::ed3k::identity::parse_ed2k_user_hash_hint;
+use crate::ed3k::merkle::BLOCK_SIZE;
+use crate::ed3k::transfer::piece_index;
 use crate::files::comment_filter::CommentFilter;
 use crate::files::hash::aich_recovery;
 use crate::files::hash::aich_votes::AichVotes;
@@ -120,6 +125,9 @@ type Standing4af = (bool, bool, bool, u8, bool, bool);
 
 /// What the downloads take the time from: [`Instant::now`] but in tests.
 pub type Clock = Box<dyn Fn() -> Instant + Send>;
+
+/// Whether the client with a user hash trades with us over `ed3k`.
+pub type OverEd3k = Box<dyn Fn(&[u8; 16]) -> bool + Send>;
 
 /// What the engine does for the downloads.
 pub struct Hooks {
@@ -237,6 +245,10 @@ pub enum DownloadEvent {
     /// `part` of the download failed its check and is downloaded again.
     CorruptPart {
         info: DownloadInfo,
+        part: usize,
+    },
+    VerifiedPart {
+        hash: [u8; 16],
         part: usize,
     },
 }
@@ -419,6 +431,8 @@ pub struct DownloadManager {
     credited: Vec<(LinkId, [u8; 16], u64)>,
     // Per-user-hash cooldown ledger for peers whose download slots deliver less than a block.
     fruitless: FruitlessSessionLedger,
+    // Whether the client with a user hash trades with us over `ed3k`, and so needs no connection here.
+    over_ed3k: OverEd3k,
 }
 
 impl DownloadManager {
@@ -477,6 +491,7 @@ impl DownloadManager {
             budget: Budget::default(),
             credited: Vec::new(),
             fruitless: FruitlessSessionLedger::new(),
+            over_ed3k: Box::new(|_| false),
         })
     }
 
@@ -793,6 +808,104 @@ impl DownloadManager {
     /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
     pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> bool {
         self.entries.contains_key(hash) && self.queue.import_verified_part(hash, part, data)
+    }
+
+    /// Tells clients that trade with us over `ed3k`, which are then left alone here.
+    pub fn set_over_ed3k(&mut self, over_ed3k: OverEd3k) {
+        self.over_ed3k = over_ed3k;
+    }
+
+    /// Whether an eD2K source is sending us data.
+    pub fn is_receiving(&self) -> bool {
+        self.clients.values().any(|c| c.session.as_ref().is_some_and(|s| s.state() == State::Downloading))
+    }
+
+    /// The running downloads, as `ed3k` nodes may help them.
+    pub fn wanted_on_ed3k(&self) -> Vec<Wanted> {
+        let active = self.queue.all().filter(|download| download.is_active() && download.file.size() > 0);
+        active
+            .map(|download| {
+                let file = &download.file;
+                let hash = file.hash();
+                let parts = 0..file.part_count();
+                let unchecked = file.is_complete() && !file.has_hash_set();
+                let hinted = self.clients.iter().filter(|(_, client)| client.sources.contains(&hash)).filter_map(
+                    |(address, client)| {
+                        let direct = client.low_id == 0 && client.kad.is_none();
+                        let obf_id = client.user_hash.as_ref().and_then(parse_ed2k_user_hash_hint);
+                        obf_id.filter(|_| direct).map(|obf_id| (*address, obf_id))
+                    },
+                );
+                Wanted {
+                    ed2k: hash,
+                    size: file.size(),
+                    name: file.name().to_owned(),
+                    has_hash_set: file.has_hash_set(),
+                    untouched: parts.clone().map(|part| file.is_untouched(part)).collect(),
+                    incomplete: parts.map(|part| !file.is_part_complete(part)).collect(),
+                    unchecked_data: unchecked.then(|| file.data_file()),
+                    hinted: hinted.collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Takes missing blocks of a download for an `ed3k` source that has `pieces`.
+    pub fn reserve_blocks(
+        &mut self,
+        hash: &[u8; 16],
+        pieces: &[bool],
+        part: Option<usize>,
+        most: usize,
+    ) -> Vec<BlockSpan> {
+        let Self { queue, random, .. } = self;
+        let Some(download) = queue.get_mut(hash).filter(|download| download.is_active()) else {
+            return Vec::new();
+        };
+        let has_block = |start: u64| pieces.get(piece_index(start)).copied().unwrap_or(false);
+        let blocks = download.file.next_whole_blocks(BLOCK_SIZE as u64, &has_block, part, most, random);
+        let span = |block: &part_file::Block| BlockSpan {
+            offset: block.start,
+            length: u32::try_from(block.length()).unwrap_or(0),
+        };
+        blocks.iter().map(span).collect()
+    }
+
+    /// Blocks of [`Self::reserve_blocks`] that will not come.
+    pub fn release_blocks(&mut self, hash: &[u8; 16], blocks: &[BlockSpan], ours: &Hello) {
+        if let Some(download) = self.queue.get_mut(hash) {
+            for block in blocks {
+                download.file.release(block.offset, block.end());
+            }
+            self.wake_sessions(hash, ours);
+            self.settle(ours);
+        }
+    }
+
+    /// A block an `ed3k` source sent, checked under the root of the file. Nobody is blamed when its part fails: the
+    /// root may be that of another file.
+    pub fn received_block(&mut self, hash: &[u8; 16], start: u64, data: &[u8], ours: &Hello) {
+        let bytes = u64::try_from(data.len()).unwrap_or(u64::MAX);
+        self.queue.received(hash, start, data, None);
+        let now = self.meter_clock();
+        if let Some(meter) = &mut self.receiving {
+            meter.add(bytes, now);
+        }
+        if let Some(entry) = self.entries.get_mut(hash) {
+            entry.received = entry.received.saturating_add(bytes);
+        }
+        self.settle(ours);
+    }
+
+    /// Bytes that came over `ed3k` within the same download limit.
+    pub fn charge(&mut self, bytes: u64) {
+        self.budget.spend(bytes);
+    }
+
+    /// Bytes of a download are another file's: those in parts no check passed are missing again.
+    pub fn discard_unchecked(&mut self, hash: &[u8; 16], ranges: &[Range<u64>], ours: &Hello) {
+        self.queue.discard_unchecked(hash, ranges);
+        self.settle(ours);
     }
 
     /// Checks whether the inclusive byte range `[start, end]` of an active download is already written to disk;
@@ -1223,6 +1336,10 @@ impl DownloadManager {
         let addresses: Vec<SocketAddr> = self.clients.keys().copied().collect();
         for address in &addresses {
             self.with_session(address, ours, |session, ctx| session.check(ctx));
+            let client = self.clients.get(address).filter(|client| client.session.is_some());
+            if client.and_then(|client| client.user_hash).is_some_and(|user_hash| (self.over_ed3k)(&user_hash)) {
+                self.with_session(address, ours, |session, ctx| session.close("it is served over ed3k", ctx));
+            }
         }
         let held: Vec<([u8; 16], usize)> = self
             .entries
@@ -1862,6 +1979,7 @@ impl DownloadManager {
                 }
                 self.recover(&hash, part);
             }
+            QueueEvent::Verified { hash, part } => self.events.push(DownloadEvent::VerifiedPart { hash, part }),
             QueueEvent::CorruptSenders { ips, .. } => {
                 for ip in ips {
                     self.ban_corrupt_sender(ip, ours);
@@ -2649,6 +2767,9 @@ impl DownloadManager {
                 continue;
             }
             if client.user_hash.is_some_and(|u| self.fruitless.held_back_for(&u, now) > Duration::ZERO) {
+                continue;
+            }
+            if client.user_hash.is_some_and(|u| (self.over_ed3k)(&u)) {
                 continue;
             }
             if client.pinged.take().is_some() {

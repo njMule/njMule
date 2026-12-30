@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-/** An eD2K file link found in a text. */
+/** A file link found in a text; its hash is the eD2K one, or the BLAKE3 root when the link names the file by it alone. */
 export interface FileLink {
     link: string;
     name: string;
@@ -13,12 +13,14 @@ export interface FileLink {
 const FILE_LINK = /ed2k:\/\/\|file\|([^|\r\n]+)\|(\d{1,20})\|([0-9a-fA-F]{32})\|[^\s"'<>]*/g;
 // The same with its separators escaped, as browsers hand links over to the program they open with.
 const ESCAPED_LINK = /ed2k:\/\/%7c[^\s"'<>|]*/gi;
+// An ed3k link of a file, by its BLAKE3 root.
+const ED3K_LINK = /ed3k:file\?[^\s"'<>]+/gi;
 // A magnet link, whose parameters name an eD2K file or not.
 const MAGNET_LINK = /magnet:\?[^\s"'<>]+/gi;
 
 /**
- * The distinct file links of {@code text}, in their order, one for each file hash: eD2K links, escaped or not, and the
- * magnet links of eD2K files.
+ * The distinct file links of {@code text}, in their order, one for each file hash: eD2K links, escaped or not, ed3k
+ * links, and the magnet links of eD2K files.
  */
 export function fileLinks(text: string): FileLink[] {
     const plain = text.replace(ESCAPED_LINK, (link) => link.replace(/%7c/gi, '|'));
@@ -28,6 +30,7 @@ export function fileLinks(text: string): FileLink[] {
             link: { link: m[0], name: decoded(m[1] ?? ''), size: Number(m[2]), hash: (m[3] ?? '').toUpperCase() },
         })),
         ...[...plain.matchAll(MAGNET_LINK)].map((m) => ({ at: m.index, link: magnetLink(m[0]) })),
+        ...[...plain.matchAll(ED3K_LINK)].map((m) => ({ at: m.index, link: ed3kLink(m[0]) })),
     ];
     const found = new Map<string, FileLink>();
     for (const { link } of links.sort((a, b) => a.at - b.at)) {
@@ -61,6 +64,25 @@ function magnetLink(link: string): FileLink | null {
         return null;
     }
     return { link, name, size: Number(size), hash: hash.toUpperCase() };
+}
+
+// The file an ed3k link names by its root (b3) and size (sz), maybe with a name (dn) and its eD2K hash; null when one of
+// the first two is missing or wrong.
+function ed3kLink(link: string): FileLink | null {
+    const params = new Map<string, string>();
+    for (const param of link.substring(link.indexOf('?') + 1).split('&')) {
+        const at = param.indexOf('=');
+        if (at > 0) {
+            params.set(param.substring(0, at), decoded(param.substring(at + 1)));
+        }
+    }
+    const root = params.get('b3') ?? '';
+    const size = params.get('sz') ?? '';
+    if (!/^[a-z2-7]{52}={0,4}$/i.test(root) || !/^\d{1,15}$/.test(size)) {
+        return null;
+    }
+    const hash = (params.get('ed2k') ?? root).toUpperCase();
+    return { link, name: params.get('dn') ?? `ed3k ${root.substring(0, 12)}`, size: Number(size), hash };
 }
 
 function decoded(name: string): string {

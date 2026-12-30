@@ -119,6 +119,7 @@ pub fn status(connected: bool) -> EngineStatus {
         forwarding: if connected { "forwarded" } else { "off" }.to_owned(),
         router: if connected { "192.0.2.1" } else { "" }.to_owned(),
         kad_port_taken: connected.then_some(4672),
+        ed3k: connected,
         hashing: connected.then(|| HashingStatus { file: Some("talk.bin".to_owned()), remaining: 3 }),
         gluetun: connected.then(|| GluetunStatus {
             port: Some(51413),

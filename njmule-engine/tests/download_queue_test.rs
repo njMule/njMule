@@ -930,7 +930,7 @@ impl Queue {
             QueueEvent::Corrupt { part, .. } => (self.listener != Listener::Plain).then(|| format!("corrupt {part}")),
             QueueEvent::DiskSpace(enough) => (self.listener == Listener::Plain)
                 .then(|| if enough { "space enough" } else { "space short" }.to_owned()),
-            QueueEvent::CorruptSenders { .. } => None,
+            QueueEvent::CorruptSenders { .. } | QueueEvent::Verified { .. } => None,
         };
         self.events.extend(told);
     }

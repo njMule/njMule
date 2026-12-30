@@ -2226,6 +2226,83 @@ paths:
                 $ref: "#/components/schemas/PortTest"
         default:
           $ref: "#/components/responses/Error"
+  /ed3k:
+    get:
+      operationId: getEd3kStatus
+      tags: [kad]
+      summary: How the node on the ed3k network stands.
+      responses:
+        "200":
+          description: The status; the node is off by default.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Ed3kStatus"
+        default:
+          $ref: "#/components/responses/Error"
+  /ed3k/nodes:
+    post:
+      operationId: importEd3kNodes
+      tags: [kad]
+      summary: Joins the ed3k network through nodes the user names.
+      description: >-
+        Takes an ed3k:nodes link, a signed source of node lists that is kept, or ed3k:node links and
+        <node ID>@<address>:<port> entries, which are dialled.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [link]
+              properties:
+                link:
+                  type: string
+                  minLength: 1
+                  maxLength: 8192
+      responses:
+        "200":
+          description: How many nodes, or sources, there were.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [imported]
+                properties:
+                  imported:
+                    type: integer
+                    minimum: 0
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        default:
+          $ref: "#/components/responses/Error"
+  /ed3k/migrate-hash:
+    post:
+      operationId: migrateEd3kUserHash
+      tags: [kad]
+      summary: Replaces our eD2K user hash with the one derived from our ed3k node ID.
+      description: >-
+        Replaces the persisted eD2K user hash in preferences.dat with the hash derived from the
+        ed3k Ed25519 node identity so dual peers can prefer ed3k. Takes effect on restart and
+        resets accumulated eD2K credits.
+      responses:
+        "200":
+          description: Derived eD2K user hash written to preferences.dat.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [userHash, restartRequired]
+                properties:
+                  userHash:
+                    type: string
+                    pattern: "^[0-9a-f]{32}$"
+                  restartRequired:
+                    type: boolean
+        "409":
+          $ref: "#/components/responses/Error"
+        default:
+          $ref: "#/components/responses/Error"
   /kad:
     get:
       operationId: getKad
@@ -3329,7 +3406,8 @@ components:
       default: server
       description: >-
         The connected server, every known server, or Kad; automatic picks the network connected, Kad
-        when both are unless the server is a static or a big one.
+        when both are unless the server is a static or a big one. While the `ed3k` node runs, a search goes there
+        too, and automatic goes there alone with neither a server nor Kad.
 
     Status:
       type: object
@@ -3453,6 +3531,11 @@ components:
           description: >-
             Present while another program holds the UDP port Kad is set to use, so that Kad cannot start; njMule tries
             the port again every 10 seconds and starts Kad once it is free.
+        ed3k:
+          type: boolean
+          description: >-
+            Present, and true, while the `ed3k` node runs: searches and downloads then work without a server and Kad
+            too.
         relatedSearch:
           type: boolean
           description: Whether the server we are on finds the files related to others (related::<hash> searches).
@@ -4062,6 +4145,126 @@ components:
       additionalProperties:
         type: string
         maxLength: 16384
+    Ed3kStatus:
+      type: object
+      description: How the node on the experimental ed3k network stands.
+      required:
+        [
+          enabled,
+          running,
+          nodeId,
+          udpPort,
+          contacts,
+          connections,
+          v4Nat,
+          v6Nat,
+          jointDownloads,
+          derivedUserHash,
+          sharedFiles,
+          filesToHash,
+          publishedRecords,
+          recordsToPublish,
+          uploadSlots,
+          waitingDownloaders,
+          jointFiles,
+          sources,
+          receivingFrom,
+          downloaded,
+          uploaded,
+          wireSent,
+          wireReceived,
+        ]
+      properties:
+        enabled:
+          type: boolean
+          description: Whether the preferences have it run.
+        running:
+          type: boolean
+        nodeId:
+          type: string
+          description: Our node ID, empty while it does not run.
+          maxLength: 32
+        udpPort:
+          type: integer
+          minimum: 0
+          maximum: 65535
+        v4Nat:
+          type: string
+          enum: [unknown, open, cone, symmetric]
+          description: How other nodes reach us in the family; `open` without asking first.
+        v6Nat:
+          type: string
+          enum: [unknown, open, cone, symmetric]
+          description: How other nodes reach us in the family; `open` without asking first.
+        jointDownloads:
+          type: boolean
+        derivedUserHash:
+          type: boolean
+          description: Whether our eD2K user hash tells other clients that we speak ed3k.
+        contacts:
+          type: integer
+          minimum: 0
+          description: Routers in the Kad routing table.
+        connections:
+          type: integer
+          minimum: 0
+          description: Nodes connected now.
+        sharedFiles:
+          type: integer
+          minimum: 0
+          description: Shared files whose BLAKE3 root is known.
+        filesToHash:
+          type: integer
+          minimum: 0
+          description: Shared files still to be hashed.
+        publishedRecords:
+          type: integer
+          minimum: 0
+          description: Sources, keywords and eD2K hashes other nodes hold for us.
+        recordsToPublish:
+          type: integer
+          minimum: 0
+          description: Those still to be stored.
+        uploadSlots:
+          type: integer
+          minimum: 0
+          description: Nodes we upload to.
+        waitingDownloaders:
+          type: integer
+          minimum: 0
+          description: Nodes waiting for a slot.
+        jointFiles:
+          type: integer
+          minimum: 0
+          description: Downloads whose BLAKE3 root is known.
+        sources:
+          type: integer
+          minimum: 0
+          description: Nodes those downloads may come from.
+        receivingFrom:
+          type: integer
+          minimum: 0
+          description: Nodes that gave us a slot.
+        downloaded:
+          type: integer
+          format: int64
+          minimum: 0
+          description: File bytes received in this run.
+        uploaded:
+          type: integer
+          format: int64
+          minimum: 0
+          description: File bytes sent in this run.
+        wireSent:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Bytes that left the UDP port.
+        wireReceived:
+          type: integer
+          format: int64
+          minimum: 0
+          description: Bytes that came to the UDP port.
     Folders:
       type: object
       required: [incoming, temp]

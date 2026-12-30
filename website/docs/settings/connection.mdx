@@ -111,3 +111,14 @@ control server every 60 seconds and keep its TCP and UDP ports in sync with the 
 
 See [Docker: Gluetun VPN port sync](../getting-started/install-docker.mdx#gluetun-vpn-port-sync) for
 a sidecar setup example.
+
+## ed3k (experimental)
+
+Takes part in the [ed3k network](../network/ed3k.mdx) next to eD2K and Kad.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Join the ed3k network too (experimental)** | Off | Runs a node that publishes your shared files, answers other nodes and looks for files. Key `ed3k.enabled`. Also in the web interface. |
+| **ed3k UDP port** | `0` (automatic) | The port of the node. `0` takes the number of the TCP port, where clients of both networks look for you, or any free port when it is taken. Key `ed3k.udpPort`. Also in the web interface. |
+| **Download from ed3k nodes too** | On | ed3k nodes fill in blocks of your eD2K downloads, each checked as it arrives. Key `ed3k.jointDownloads`. Also in the web interface. |
+| **Show eD2K clients that you are on ed3k** | — | Changes your eD2K user hash into one derived from your ed3k node ID. You lose the credits other clients keep for you; takes effect at the next start. |
