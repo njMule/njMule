@@ -390,7 +390,133 @@ async fn should_expose_archive_listing_and_recovery_over_rest_api() {
         .body(Body::empty())
         .unwrap();
     missing_req.extensions_mut().insert(Caller::Admin);
-    assert_eq!(app.oneshot(missing_req).await.unwrap().status(), StatusCode::NOT_FOUND);
+    assert_eq!(app.clone().oneshot(missing_req).await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    // Admin recovery request exercises the recover handler (and returns 400 when all ranges are missing
+    // in the fresh `.part.met`, or 200 when present).
+    let mut admin_rec = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/downloads/{hex_hash}/archive/recover"))
+        .body(Body::empty())
+        .unwrap();
+    admin_rec.extensions_mut().insert(Caller::Admin);
+    let rec_res = app.oneshot(admin_rec).await.unwrap();
+    assert!(matches!(rec_res.status(), StatusCode::OK | StatusCode::BAD_REQUEST));
 
     engine.stop().await;
+}
+
+#[test]
+fn should_handle_edge_cases_in_archive_listing_and_recovery_and_api_json() {
+    use njmule_engine::files::archive_listing::{ArchiveEntry, ArchiveListing, GapMap};
+    use njmule_engine::remote::api_json;
+
+    let temp = TempDir::new().unwrap();
+    let out_dir = temp.path().join("edge_out");
+    fs::create_dir_all(&out_dir).unwrap();
+
+    // GapMap overlapping/unsorted normalization and helpers.
+    let gaps = GapMap::new(1000, &[(100, 300), (250, 400), (900, 1200), (50, 50)]);
+    assert!(!gaps.is_complete());
+    assert!(gaps.is_present(0, 100));
+    assert!(!gaps.is_present(90, 20));
+    assert_eq!(gaps.contiguous_from(0), 100);
+    assert_eq!(gaps.contiguous_from(150), 0);
+    assert_eq!(gaps.contiguous_from(400), 500);
+    assert_eq!(gaps.present_ranges(), vec![(0, 100), (400, 900)]);
+
+    // Unknown file format and recovery refusal.
+    let plain = temp.path().join("notes.txt");
+    fs::write(&plain, b"not an archive at all").unwrap();
+    let unk = archive_listing::inspect_archive(&plain, "notes.txt", 21, &[]).unwrap();
+    assert_eq!(unk.kind, ArchiveKind::Unknown);
+    assert!(unk.entries.is_empty());
+    assert!(archive_recovery::recover_archive(&plain, &out_dir, "notes.txt", 21, &[]).is_err());
+
+    // Extension fallback when leading bytes are missing for each archive kind.
+    for (fname, expected) in [
+        ("part.zip", ArchiveKind::Zip),
+        ("part.rar", ArchiveKind::Rar),
+        ("part.7z", ArchiveKind::SevenZip),
+        ("part.tar", ArchiveKind::Tar),
+        ("part.iso", ArchiveKind::Iso),
+    ] {
+        let p = temp.path().join(fname);
+        fs::write(&p, vec![0u8; 64]).unwrap();
+        let res = archive_listing::inspect_archive(&p, fname, 64, &[(0, 64)]).unwrap();
+        assert_eq!(res.kind, expected);
+        assert!(res.partial);
+        assert!(res.entries.is_empty());
+    }
+
+    // 7z compressed header (0x17) and unrecognised header (0x99).
+    for prop in [0x17u8, 0x99u8] {
+        let mut sz = vec![0u8; 34];
+        sz[0..6].copy_from_slice(&[0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C]);
+        sz[20..28].copy_from_slice(&2u64.to_le_bytes());
+        sz[32] = prop;
+        let p = temp.path().join(format!("hdr_{prop}.7z"));
+        fs::write(&p, &sz).unwrap();
+        let res = archive_listing::inspect_archive(&p, "x.7z", sz.len() as u64, &[]).unwrap();
+        assert_eq!(res.kind, ArchiveKind::SevenZip);
+        assert!(res.note.is_some());
+    }
+
+    // RAR5 archive with encrypted headers (header_type == 4).
+    let mut rar5_enc = b"Rar!\x1A\x07\x01\x00".to_vec();
+    rar5_enc.extend_from_slice(&0u32.to_le_bytes());
+    rar5_enc.push(2); // header_size = 2
+    rar5_enc.extend_from_slice(&[4, 0]); // header_type = 4 (encryption), flags = 0
+    let enc_path = temp.path().join("enc.rar");
+    fs::write(&enc_path, &rar5_enc).unwrap();
+    let enc_res = archive_listing::inspect_archive(&enc_path, "enc.rar", rar5_enc.len() as u64, &[]).unwrap();
+    assert_eq!(enc_res.kind, ArchiveKind::Rar);
+    assert!(enc_res.note.is_some());
+
+    // ZIP local header scan with leading noise bytes so signature scanner runs.
+    let zip_sample = temp.path().join("noisy.zip");
+    let zip_bytes = build_sample_zip(&zip_sample);
+    let mut noisy = vec![0x00u8; 64];
+    noisy.extend_from_slice(&zip_bytes);
+    fs::write(&zip_sample, &noisy).unwrap();
+    let noisy_res = archive_listing::inspect_archive(
+        &zip_sample,
+        "noisy.zip",
+        noisy.len() as u64,
+        &[(noisy.len() as u64 - 128, noisy.len() as u64)],
+    )
+    .unwrap();
+    assert_eq!(noisy_res.kind, ArchiveKind::Zip);
+    assert!(!noisy_res.entries.is_empty());
+
+    // Verify api_json serializers for both ArchiveListing and RecoveryReport.
+    let sample_listing = ArchiveListing {
+        kind: ArchiveKind::Zip,
+        entries: vec![ArchiveEntry {
+            name: "a.txt".to_owned(),
+            size: 12,
+            packed_size: Some(10),
+            is_directory: false,
+            encrypted: true,
+            crc: Some(0x1234ABCD),
+            offset: Some(0),
+            complete: true,
+        }],
+        partial: false,
+        truncated: false,
+        note: None,
+    };
+    let json_listing = api_json::archive_listing(&sample_listing);
+    assert_eq!(json_listing["entries"][0]["crc"], "1234ABCD");
+
+    let rec =
+        archive_recovery::recover_archive(&temp.path().join("bundle_json.zip"), &out_dir, "bundle_json.zip", 0, &[]);
+    assert!(rec.is_err());
+    let ok_zip = temp.path().join("ok_json.zip");
+    let ok_bytes = build_sample_zip(&ok_zip);
+    let ok_rec =
+        archive_recovery::recover_archive(&ok_zip, &out_dir, "ok_json.zip", ok_bytes.len() as u64, &[]).unwrap();
+    let json_rec = api_json::archive_recovery(&ok_rec);
+    assert_eq!(json_rec["kind"], "zip");
+    assert_eq!(json_rec["recoveredEntries"], 2);
 }
