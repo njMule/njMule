@@ -764,6 +764,37 @@ impl DownloadManager {
         })
     }
 
+    /// Snapshot of an incomplete download for off-thread part import.
+    pub fn import_parts_target(&self, hash: &[u8; 16]) -> Option<crate::download::import_parts::ImportPartsTarget> {
+        let dl = self.queue.get(hash).filter(|_| self.entries.contains_key(hash))?;
+        if dl.file.is_complete() || dl.is_finishing() {
+            return None;
+        }
+        let missing_parts = (0..dl.file.part_count()).filter(|&p| !dl.file.is_part_complete(p)).collect();
+        Some(crate::download::import_parts::ImportPartsTarget {
+            hash: dl.file.hash(),
+            name: dl.file.name().to_owned(),
+            size: dl.file.size(),
+            part_hashes: dl.file.part_hashes().to_vec(),
+            missing_parts,
+        })
+    }
+
+    /// Snapshots of all incomplete downloads for `LocalCopyScan`.
+    pub fn import_parts_targets(&self) -> Vec<crate::download::import_parts::ImportPartsTarget> {
+        self.entries.keys().filter_map(|hash| self.import_parts_target(hash)).collect()
+    }
+
+    /// Supplies a locally discovered part hash set to an incomplete download.
+    pub fn supply_hash_set(&mut self, hash: &[u8; 16], hashes: Vec<[u8; 16]>) -> bool {
+        self.entries.contains_key(hash) && self.queue.supply_hash_set(hash, hashes)
+    }
+
+    /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
+    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> bool {
+        self.entries.contains_key(hash) && self.queue.import_verified_part(hash, part, data)
+    }
+
     /// Checks whether the inclusive byte range `[start, end]` of an active download is already written to disk;
     /// when missing and `boost` is enabled, elevates priority for blocks overlapping that range.
     pub fn request_seek(&mut self, hash: &[u8; 16], start: u64, end: u64, boost: bool, now: Instant) -> Option<bool> {

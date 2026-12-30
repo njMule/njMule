@@ -865,6 +865,103 @@ paths:
           $ref: "#/components/responses/BadRequest"
         default:
           $ref: "#/components/responses/Error"
+  /downloads/import-status:
+    get:
+      operationId: getImportPartsStatus
+      tags: [downloads]
+      summary: Progress and summary of the current or most recent part import or local copy scan.
+      responses:
+        "200":
+          description: Current import/scan job status.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPartsStatus"
+        default:
+          $ref: "#/components/responses/Error"
+  /downloads/import-cancel:
+    post:
+      operationId: cancelImportParts
+      tags: [downloads]
+      summary: Requests cancellation of a running part import or local copy scan.
+      responses:
+        "200":
+          description: Updated job status after requesting cancellation.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPartsStatus"
+        default:
+          $ref: "#/components/responses/Error"
+  /downloads/scan-local:
+    post:
+      operationId: scanLocalCopies
+      tags: [downloads]
+      summary: Scans local folders (size-first, then MD4) to recover verified parts for incomplete downloads.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [paths]
+              properties:
+                paths:
+                  type: array
+                  minItems: 1
+                  items:
+                    type: string
+                    minLength: 1
+      responses:
+        "200":
+          description: Local scan completed synchronously.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPartsStatus"
+        "202":
+          description: Local scan started in the background; poll getImportPartsStatus for progress.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPartsStatus"
+        default:
+          $ref: "#/components/responses/Error"
+  /downloads/{hash}/import-parts:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    post:
+      operationId: importDownloadParts
+      tags: [downloads]
+      summary: Verifies missing parts from a local file with MD4 and imports matching parts into an incomplete download.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [path]
+              properties:
+                path:
+                  type: string
+                  minLength: 1
+      responses:
+        "200":
+          description: Part import completed synchronously.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPartsStatus"
+        "202":
+          description: Part import started in the background; poll getImportPartsStatus for progress.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ImportPartsStatus"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
   /downloads/completed/{hash}:
     parameters:
       - $ref: "#/components/parameters/Hash"
@@ -4891,3 +4988,49 @@ components:
           type: [string, "null"]
         fileCount:
           type: integer
+    ImportPartsStatus:
+      type: object
+      required:
+        - running
+        - mode
+        - scannedFiles
+        - candidateFiles
+        - matchedFiles
+        - scannedParts
+        - totalParts
+        - importedParts
+        - importedBytes
+        - cancelled
+      properties:
+        running:
+          type: boolean
+        mode:
+          type: string
+          enum: [idle, import_parts, local_scan]
+        scannedFiles:
+          type: integer
+          minimum: 0
+        candidateFiles:
+          type: integer
+          minimum: 0
+        matchedFiles:
+          type: integer
+          minimum: 0
+        scannedParts:
+          type: integer
+          minimum: 0
+        totalParts:
+          type: integer
+          minimum: 0
+        importedParts:
+          type: integer
+          minimum: 0
+        importedBytes:
+          type: integer
+          format: int64
+          minimum: 0
+        cancelled:
+          type: boolean
+        error:
+          type: string
+          nullable: true

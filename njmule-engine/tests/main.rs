@@ -140,6 +140,7 @@ mod hello_outcome_test;
 mod http_route_test;
 mod identity_handshake_test;
 mod igd_test;
+mod import_parts_test;
 mod import_report_test;
 mod installation_test;
 mod ip_filter_engine_test;

@@ -11,4 +11,6 @@ pub mod download_session;
 pub mod endgame_trim;
 pub mod finished_downloads;
 pub mod fruitless_ledger;
+pub mod import_parts;
 pub mod known_sources;
+pub mod local_copy_scan;

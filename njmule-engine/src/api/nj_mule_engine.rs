@@ -348,6 +348,23 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
         std::future::ready(None)
     }
 
+    /// Incomplete downloads eligible for local part import or `LocalCopyScan`.
+    fn import_parts_targets(
+        &self,
+    ) -> impl Future<Output = Vec<crate::download::import_parts::ImportPartsTarget>> + Send {
+        std::future::ready(Vec::new())
+    }
+
+    /// Supplies a locally discovered part hash set to an incomplete download.
+    fn supply_download_hash_set(&self, _hash: [u8; 16], _hashes: Vec<[u8; 16]>) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
+    /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
+    fn import_download_part(&self, _hash: [u8; 16], _part: usize, _data: Vec<u8>) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
+
     /// The comments the sources of a download gave on it.
     fn peer_comments(&self, download: [u8; 16]) -> impl Future<Output = Vec<PeerComment>> + Send;
 

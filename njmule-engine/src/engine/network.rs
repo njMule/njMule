@@ -230,6 +230,9 @@ pub enum Command {
     DownloadData([u8; 16], oneshot::Sender<Option<PathBuf>>),
     PreviewTarget([u8; 16], bool, oneshot::Sender<Option<PreviewTarget>>),
     SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<bool>>),
+    ImportPartsTargets(oneshot::Sender<Vec<crate::download::import_parts::ImportPartsTarget>>),
+    SupplyHashSet([u8; 16], Vec<[u8; 16]>, oneshot::Sender<bool>),
+    ImportPart([u8; 16], usize, Vec<u8>, oneshot::Sender<bool>),
     PeerComments([u8; 16], oneshot::Sender<Vec<PeerComment>>),
     /// Downloads and uploads in detail, for diagnosing tests.
     Describe(oneshot::Sender<String>),
@@ -1268,6 +1271,15 @@ impl Network {
                     .request_seek(&hash, start, end, boost, Instant::now())
                     .or_else(|| self.shared_files.get(&hash).map(|_| true));
                 let _ = answer.send(ready);
+            }
+            Command::ImportPartsTargets(answer) => {
+                let _ = answer.send(self.downloads.import_parts_targets());
+            }
+            Command::SupplyHashSet(hash, hashes, answer) => {
+                let _ = answer.send(self.downloads.supply_hash_set(&hash, hashes));
+            }
+            Command::ImportPart(hash, part, data, answer) => {
+                let _ = answer.send(self.downloads.import_verified_part(&hash, part, &data));
             }
             Command::PeerComments(hash, answer) => {
                 let _ = answer.send(self.downloads.comments(&hash));
