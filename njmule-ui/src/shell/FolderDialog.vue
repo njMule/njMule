@@ -239,15 +239,14 @@ function cancel(): void {
                         :class="{ selected: isFileEntry(entry) && isSelected(entry) }"
                         @click="clickEntry(entry)"
                     >
-                        <input
+                        <span
                             v-if="isFileEntry(entry)"
-                            type="checkbox"
                             class="entry-check"
-                            tabindex="-1"
+                            :class="{ checked: isSelected(entry) }"
                             aria-hidden="true"
-                            :checked="isSelected(entry)"
-                            @click.prevent
-                        />
+                        >
+                            <Icon v-if="isSelected(entry)" name="CHECK" />
+                        </span>
                         <FileIcon v-if="isFileEntry(entry)" :name="entry.name" :kind="kindIcon(fileKind(entry.name))" />
                         <Icon v-else name="FOLDER_OPEN" />
                         <span class="entry-name ellipsis" dir="ltr">{{ entry.name }}</span>
@@ -334,9 +333,22 @@ function cancel(): void {
 }
 
 .entry-check {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 16px;
+    height: 16px;
     flex: none;
-    margin: 0;
-    pointer-events: none;
+    border-radius: 4px;
+    border: 1px solid var(--color-border-default);
+    background: var(--color-bg-default);
+    --nj-icon-size: 12px;
+    --nj-icon-color: var(--color-fg-on-emphasis);
+}
+
+.entry-check.checked {
+    border-color: var(--color-accent-emphasis);
+    background: var(--color-accent-emphasis);
 }
 
 .entry-name {

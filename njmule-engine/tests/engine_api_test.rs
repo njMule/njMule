@@ -266,6 +266,28 @@ async fn should_share_and_unshare_folders_through_the_engine() {
 }
 
 #[tokio::test]
+async fn should_share_unshare_and_exclude_individual_files_through_the_engine() {
+    let mut api = EngineApi::new();
+    api.given_a_running_engine().await;
+    api.given_a_file_in_the_folder("loose", "picked.bin");
+    api.given_a_file_in_the_folder("loose", "other.bin");
+
+    let picked = api.profile.path().join("loose").join("picked.bin");
+    let other = api.profile.path().join("loose").join("other.bin");
+    within(api.engine().share_file(picked.clone())).await.unwrap();
+    assert_eq!(within(api.engine().shared_single_files()).await.len(), 1);
+    api.then_the_file_is_shared("picked.bin").await;
+    let listed = within(api.engine().shared_files()).await;
+    let info = listed.iter().find(|f| f.name == "picked.bin").unwrap();
+    assert!(info.individual);
+    assert!(info.unshareable);
+
+    assert!(within(api.engine().unshare_file(picked)).await.unwrap());
+    assert!(within(api.engine().shared_single_files()).await.is_empty());
+    assert!(within(api.engine().exclude_file(other)).await.unwrap());
+}
+
+#[tokio::test]
 async fn should_share_a_file_put_in_a_shared_folder_before_the_next_rescan() {
     let mut api = EngineApi::new();
     api.given_a_running_engine().await;
@@ -691,6 +713,19 @@ impl EngineApi {
     fn given_an_emule_profile_with_the_category(&mut self, title: &str) {
         let emule = SyntheticEmuleProfile::create(&self.profile.path().join("emule"));
         emule.write("Category.ini", format!("[Cat#1]\r\nTitle={title}\r\n").as_bytes());
+        let excluded = emule.shared_file.parent().unwrap().join("excluded-in-import.bin");
+        fs::write(&excluded, b"skip me").unwrap();
+        let entries = [
+            njmule_engine::persist::format::text_files::SharedFile {
+                path: emule.shared_file.display().to_string(),
+                excluded: false,
+            },
+            njmule_engine::persist::format::text_files::SharedFile {
+                path: excluded.display().to_string(),
+                excluded: true,
+            },
+        ];
+        emule.write("sharedfiles.dat", &njmule_engine::persist::format::text_files::write_shared_files(&entries));
         self.emule = Some(emule);
     }
 

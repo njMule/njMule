@@ -706,6 +706,48 @@ fn should_refuse_private_empty_or_skipped_individual_files() {
     assert!(shares.when_sharing_is_attempted("config/secret.bin").is_err());
     assert!(shares.when_sharing_is_attempted("loose/empty.bin").is_err());
     assert!(shares.when_sharing_is_attempted("loose/desktop.ini").is_err());
+    assert!(shares.when_sharing_is_attempted("loose/missing.bin").is_err());
+    assert!(shares.when_sharing_is_attempted("loose").is_err());
+    assert!(!shares.when_unsharing_is_attempted("loose/missing.bin").unwrap());
+}
+
+#[test]
+fn should_prune_orphan_exclusions_when_their_directory_is_unshared() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("extra/keep.bin", 12_000, 80);
+    shares.given_a_file("extra/hide.bin", 15_000, 81);
+    shares.given_the_shares_are_open();
+    shares.given_the_directory_is_shared("extra");
+    shares.given_the_shares_report_in_any_order(&["shared keep.bin", "shared hide.bin"]);
+    shares.when_the_file_is_unshared("extra/hide.bin");
+    shares.given_the_shares_report(&["unshared hide.bin"]);
+    assert_eq!(shares.shares().excluded_files().len(), 1);
+
+    shares.when_the_directory_is_unshared("extra");
+
+    assert!(shares.shares().excluded_files().is_empty());
+}
+
+#[test]
+fn should_record_excluded_files_and_refuse_private_or_incoming_exclusions() {
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("incoming/a.bin", 10_000, 82);
+    shares.given_a_file("config/secret.bin", 10_000, 83);
+    shares.given_a_file("extra/skip.bin", 10_000, 84);
+    shares.given_the_shares_are_open();
+    shares.given_the_file_is_shared("extra/skip.bin");
+
+    let incoming = shares.dir.path().join("incoming/a.bin");
+    let secret = shares.dir.path().join("config/secret.bin");
+    let skip = shares.dir.path().join("extra/skip.bin");
+    assert!(shares.shares_mut().add_excluded_file(&incoming).is_err());
+    assert!(shares.shares_mut().add_excluded_file(&secret).is_err());
+    assert!(shares.shares_mut().add_excluded_file(&skip).unwrap());
+    assert!(!shares.shares_mut().add_excluded_file(&skip).unwrap());
+    assert!(shares.shares().individual_files().is_empty());
+    assert_eq!(shares.shares().excluded_files().len(), 1);
 }
 
 fn private_directories() -> Vec<PathBuf> {
