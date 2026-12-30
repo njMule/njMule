@@ -59,6 +59,14 @@ impl Target for ImportTarget {
         self.runtime.block_on(self.engine.share_directory(directory.to_path_buf(), false))
     }
 
+    fn share_file(&mut self, file: &Path) -> Result<(), String> {
+        self.runtime.block_on(self.engine.share_file(file.to_path_buf()))
+    }
+
+    fn exclude_file(&mut self, file: &Path) -> Result<(), String> {
+        self.runtime.block_on(self.engine.exclude_file(file.to_path_buf())).map(|_| ())
+    }
+
     // Taken only when we have none of our own.
     fn add_categories(&mut self, categories: &[Category]) -> Result<usize, String> {
         self.runtime.block_on(async {

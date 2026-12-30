@@ -97,6 +97,7 @@ fn reads() -> Vec<String> {
         "/api/v1/uploads",
         "/api/v1/shared",
         "/api/v1/shared/directories",
+        "/api/v1/shared/files",
         "/api/v1/servers",
         "/api/v1/kad",
         "/api/v1/kad/contacts",
@@ -113,6 +114,7 @@ fn reads() -> Vec<String> {
         "/api/v1/preferences/defaults",
         "/api/v1/folders",
         "/api/v1/folders/browse",
+        "/api/v1/folders/browse?include=files",
         "/api/v1/schedule",
         "/api/v1/rates",
         "/api/v1/rates?span=86400",
@@ -330,6 +332,8 @@ fn refusals() -> Vec<(&'static str, String, &'static str, u16)> {
         ("PUT", format!("/api/v1/files/{HEX}/comment"), r#"{"rating":6}"#, 400),
         ("POST", "/api/v1/shared/directories".to_owned(), r#"{"path":"relative"}"#, 400),
         ("DELETE", "/api/v1/shared/directories?path=%2Fnowhere".to_owned(), "", 404),
+        ("POST", "/api/v1/shared/files".to_owned(), r#"{"path":"relative"}"#, 400),
+        ("DELETE", "/api/v1/shared/files?path=relative".to_owned(), "", 400),
         ("DELETE", "/api/v1/conversations/198.51.100.99:4662".to_owned(), "", 404),
         ("POST", "/api/v1/searches/7/spam".to_owned(), r#"{"hashes":["ABABABABABABABABABABABABABABABAB"]}"#, 404),
         ("POST", "/api/v1/ipfilter/lists".to_owned(), "", 409),
@@ -650,6 +654,18 @@ impl NjMuleEngine for SampleEngine {
 
     async fn unshare_directory(&self, _dir: PathBuf) -> Result<(), String> {
         self.done(())
+    }
+
+    async fn shared_single_files(&self) -> Vec<PathBuf> {
+        vec![PathBuf::from("shared").join("talk.bin")]
+    }
+
+    async fn share_file(&self, _file: PathBuf) -> Result<(), String> {
+        self.done(())
+    }
+
+    async fn unshare_file(&self, _file: PathBuf) -> Result<bool, String> {
+        self.done(true)
     }
 
     async fn shared_files(&self) -> Vec<SharedFileInfo> {

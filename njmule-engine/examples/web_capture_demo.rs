@@ -406,6 +406,18 @@ impl NjMuleEngine for DemoEngine {
         self.real.unshare_directory(dir).await
     }
 
+    async fn shared_single_files(&self) -> Vec<PathBuf> {
+        self.real.shared_single_files().await
+    }
+
+    async fn share_file(&self, file: PathBuf) -> Result<(), String> {
+        self.real.share_file(file).await
+    }
+
+    async fn unshare_file(&self, file: PathBuf) -> Result<bool, String> {
+        self.real.unshare_file(file).await
+    }
+
     async fn shared_files(&self) -> Vec<SharedFileInfo> {
         demo_shared_files()
     }
@@ -1194,8 +1206,38 @@ fn demo_shared_files() -> Vec<SharedFileInfo> {
                 power_share_active: false,
                 complete_sources: None,
                 statistics: SharedStatistics::default(),
+                individual: false,
+                unshareable: true,
             }
         })
+        .chain([
+            SharedFileInfo {
+                hash: hash("Field_Notes_2026_Edition.pdf"),
+                name: "Field_Notes_2026_Edition.pdf".to_owned(),
+                size: 14_680_064,
+                path: PathBuf::from(r"C:\Users\demo\Documents\Field_Notes_2026_Edition.pdf"),
+                priority: UploadPriority::Release,
+                power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
+                power_share_active: false,
+                complete_sources: None,
+                statistics: SharedStatistics::default(),
+                individual: true,
+                unshareable: true,
+            },
+            SharedFileInfo {
+                hash: hash("Nordic_Skies_4K_Timelapse.mkv"),
+                name: "Nordic_Skies_4K_Timelapse.mkv".to_owned(),
+                size: 1_845_493_760,
+                path: PathBuf::from(r"C:\Users\demo\Desktop\Nordic_Skies_4K_Timelapse.mkv"),
+                priority: UploadPriority::High,
+                power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
+                power_share_active: false,
+                complete_sources: None,
+                statistics: SharedStatistics::default(),
+                individual: true,
+                unshareable: true,
+            },
+        ])
         .collect()
 }
 

@@ -54,6 +54,7 @@ export const ICONS = {
         kind: 'directional',
     },
     FILE: { path: 'M6.5 3.5h7l4 4v13h-11zM13.5 3.5v4h4' },
+    FILE_ADD: { path: 'M6.5 3.5h7l4 4v13h-11zM13.5 3.5v4h4M12 11v5M9.5 13.5h5' },
     FILE_APP: {
         path: 'M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v10a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V7A2.5 2.5 0 0 1 6 4.5zM3.5 9h17M7 6.8h.01M9.5 6.8h.01',
     },

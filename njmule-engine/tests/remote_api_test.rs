@@ -1866,6 +1866,56 @@ async fn should_refuse_browsing_a_file_or_missing_folder() {
 }
 
 #[tokio::test]
+async fn should_list_regular_files_alongside_subfolders_when_asked() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    std::fs::create_dir(api.file("Sub")).unwrap();
+    std::fs::write(api.file("archive.zip"), b"hello").unwrap();
+    std::fs::write(api.file("empty.bin"), b"").unwrap();
+    std::fs::write(api.file("thumbs.db"), b"skip").unwrap();
+
+    let encoded = url::form_urlencoded::Serializer::new(String::new())
+        .append_pair("path", &api.dir.path().to_string_lossy())
+        .append_pair("include", "files")
+        .finish();
+    api.when_called("GET", &format!("/api/v1/folders/browse?{encoded}"), "").await;
+
+    api.then_the_status_is(200);
+    let body: Value = serde_json::from_str(&api.body).unwrap();
+    let entries = body["entries"].as_array().unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0]["name"], "Sub");
+    assert_eq!(entries[0]["kind"], "folder");
+    assert_eq!(entries[1]["name"], "archive.zip");
+    assert_eq!(entries[1]["kind"], "file");
+    assert_eq!(entries[1]["size"], 5);
+}
+
+#[tokio::test]
+async fn should_share_list_and_unshare_an_individual_file_through_the_api() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    let file = api.file("single.mkv");
+    std::fs::write(&file, b"video").unwrap();
+    let path = file.to_string_lossy().into_owned();
+
+    api.when_called("POST", "/api/v1/shared/files", &json!({ "path": path }).to_string()).await;
+    api.then_the_status_is(200);
+
+    api.when_called("GET", "/api/v1/shared/files", "").await;
+    api.then_the_status_is(200);
+    let listed: Vec<String> = serde_json::from_str(&api.body).unwrap();
+    assert_eq!(listed.len(), 1);
+
+    let encoded = url::form_urlencoded::Serializer::new(String::new()).append_pair("path", &listed[0]).finish();
+    api.when_called("DELETE", &format!("/api/v1/shared/files?{encoded}"), "").await;
+    api.then_the_status_is(200);
+
+    api.when_called("DELETE", &format!("/api/v1/shared/files?{encoded}"), "").await;
+    api.then_the_status_is(404);
+}
+
+#[tokio::test]
 async fn should_stream_the_engine_events() {
     let mut api = Api::new();
     api.given_the_api_runs().await;

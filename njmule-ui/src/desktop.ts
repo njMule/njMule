@@ -5,7 +5,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type { Endpoint } from './api/client';
 import { iconPixels } from './file-icons';
-import { pickRemoteFolder } from './folder-picker';
+import { pickRemoteFiles, pickRemoteFolder } from './folder-picker';
 import type { AppMenuChoice, DesktopSettings, Platform, TrayChoice } from './platform';
 import { unreachable } from './remote';
 
@@ -105,6 +105,12 @@ export const desktop: Platform = {
         return invoke<string | null>('choose_folder', { title });
     },
     chooseFile: (title, kind, extensions) => invoke<string | null>('choose_file', { title, kind, extensions }),
+    chooseFiles: async (title, initial) => {
+        if (elsewhere) {
+            return pickRemoteFiles(title, initial);
+        }
+        return invoke<string[]>('choose_files', { title, kind: '', extensions: [] });
+    },
     onLinks: (handler) => {
         void listen<string[]>('links', (e) => handler(e.payload));
         // Links the shell received before the window listened.

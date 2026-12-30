@@ -40,6 +40,8 @@ pub const KNOWN2_FILE_NAME: &str = "known2_64.met";
 pub const SHARED_DIRS: &str = "shareddir.dat";
 /// The folders shared with their subfolders; other clients know only [`SHARED_DIRS`].
 pub const SHARED_TREES: &str = "sharedtrees.dat";
+/// Individual files shared outside shared folders, and files excluded from shared folders (`-` prefix).
+pub const SHARED_FILES: &str = "sharedfiles.dat";
 /// A client's private key: a folder holding one is a client's configuration.
 pub const CLIENT_KEY: &str = "cryptkey.dat";
 /// The folders are looked at again this often.
@@ -167,24 +169,83 @@ pub struct Private {
     home: Option<PathBuf>,
 }
 
+const SECRET_HOME_DIRS: [&str; 2] = [".ssh", ".gnupg"];
+
 impl Private {
     pub fn holds(&self, dir: &Path) -> bool {
         let absolute = shared_directory::absolute(dir);
         // Through a link or a junction, the folder itself may be a private one.
         let real = shared_directory::real(&absolute);
-        self.roots.iter().any(|root| absolute.starts_with(root) || real.starts_with(root))
-            || self.home.as_ref().is_some_and(|home| absolute == *home || real == *home)
+        self.roots.iter().any(|root| is_under(&absolute, root) || is_under(&real, root))
+            || self.home.as_ref().is_some_and(|home| same_path(&absolute, home) || same_path(&real, home))
             || absolute.join(CLIENT_KEY).exists()
+    }
+
+    /// Whether a single file at `file` must never be shared: inside a private root (config, temp), inside `.ssh` or
+    /// `.gnupg`, or inside a folder holding a client's private key. Unlike [`Self::holds`], a single file directly in
+    /// the user's home folder is allowed.
+    pub fn holds_file(&self, file: &Path) -> bool {
+        let absolute = shared_directory::absolute(file);
+        let real = shared_directory::real(&absolute);
+        self.roots.iter().any(|root| is_under(&absolute, root) || is_under(&real, root))
+            || self.home.as_ref().is_some_and(|home| {
+                SECRET_HOME_DIRS.iter().any(|secret| {
+                    let dir = home.join(secret);
+                    is_under(&absolute, &dir) || is_under(&real, &dir)
+                })
+            })
+            || absolute.parent().is_some_and(|parent| parent.join(CLIENT_KEY).exists())
+            || real.parent().is_some_and(|parent| parent.join(CLIENT_KEY).exists())
     }
 }
 
 /// Where a scan looks, handed to [`list`] off the engine's task.
 #[derive(Debug, Clone, Default)]
 pub struct Places {
+    incoming: Vec<PathBuf>,
     folders: Vec<PathBuf>,
     trees: Vec<PathBuf>,
+    single_files: Vec<PathBuf>,
+    excluded_files: Vec<PathBuf>,
     private: Private,
     exclude: ShareExcludeFilter,
+}
+
+/// Snapshot of the configured sharing rules used to classify shared files without re-reading disk lists per file.
+#[derive(Debug, Clone, Default)]
+pub struct SharingContext {
+    incoming: Vec<PathBuf>,
+    folders: Vec<PathBuf>,
+    trees: Vec<PathBuf>,
+    single_files: Vec<PathBuf>,
+}
+
+impl SharingContext {
+    pub fn is_in_incoming(&self, file: &Path) -> bool {
+        let abs = shared_directory::absolute(file);
+        abs.parent().is_some_and(|parent| self.incoming.iter().any(|inc| same_path(parent, inc)))
+    }
+
+    pub fn is_in_shared_folder(&self, file: &Path) -> bool {
+        let abs = shared_directory::absolute(file);
+        abs.parent().is_some_and(|parent| {
+            self.folders.iter().any(|dir| same_path(parent, dir))
+                || self.trees.iter().any(|tree| is_under(parent, tree))
+        })
+    }
+
+    /// True when `file` is shared on its own rather than through an incoming or shared folder.
+    pub fn is_individual(&self, file: &Path) -> bool {
+        let abs = shared_directory::absolute(file);
+        !self.is_in_incoming(&abs)
+            && !self.is_in_shared_folder(&abs)
+            && self.single_files.iter().any(|single| same_path(single, &abs))
+    }
+
+    /// True when `file` may be unshared (any file outside the incoming folders).
+    pub fn is_unshareable(&self, file: &Path) -> bool {
+        !self.is_in_incoming(file)
+    }
 }
 
 /// What a scan read.
@@ -454,6 +515,40 @@ fn read_folders(file: &Path) -> Vec<PathBuf> {
             Vec::new()
         }
     }
+}
+
+// The individual and excluded file paths recorded in `sharedfiles.dat`.
+fn read_shared_file_entries(file: &Path) -> Vec<text_files::SharedFile> {
+    match fs::read(file) {
+        Ok(data) => text_files::shared_files(&data)
+            .into_iter()
+            .filter(|entry| {
+                let valid = !entry.path.contains('\0');
+                if !valid {
+                    tracing::warn!("Ignoring the shared file {:?} of {}", entry.path, file.display());
+                }
+                valid
+            })
+            .collect(),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => {
+            tracing::warn!("Cannot read {}: {e}", file.display());
+            Vec::new()
+        }
+    }
+}
+
+fn path_key(path: &Path) -> String {
+    let text = shared_directory::absolute(path).to_string_lossy().into_owned();
+    if cfg!(windows) { text.to_lowercase() } else { text }
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    if cfg!(windows) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+}
+
+fn is_under(path: &Path, root: &Path) -> bool {
+    path.ancestors().any(|ancestor| same_path(ancestor, root))
 }
 
 // Scans `known2_64.met` (or its backup when damaged) for entry offsets without loading block hashes into RAM.
@@ -765,9 +860,42 @@ impl SharedFiles {
         alone.chain(trees).collect()
     }
 
+    /// Individual files shared outside shared folders, as recorded in `sharedfiles.dat`.
+    pub fn individual_files(&self) -> Vec<PathBuf> {
+        read_shared_file_entries(&self.config.join(SHARED_FILES))
+            .into_iter()
+            .filter(|entry| !entry.excluded)
+            .map(|entry| PathBuf::from(entry.path))
+            .collect()
+    }
+
+    /// Files excluded from shared folders (`-` entries in `sharedfiles.dat`).
+    pub fn excluded_files(&self) -> Vec<PathBuf> {
+        read_shared_file_entries(&self.config.join(SHARED_FILES))
+            .into_iter()
+            .filter(|entry| entry.excluded)
+            .map(|entry| PathBuf::from(entry.path))
+            .collect()
+    }
+
+    /// Snapshot of the sharing rules for classifying shared files.
+    pub fn sharing_context(&self) -> SharingContext {
+        SharingContext {
+            incoming: self.incoming.iter().map(|dir| shared_directory::absolute(dir)).collect(),
+            folders: self.directories().into_iter().map(|dir| shared_directory::absolute(&dir)).collect(),
+            trees: self.trees().into_iter().map(|dir| shared_directory::absolute(&dir)).collect(),
+            single_files: self.individual_files().into_iter().map(|file| shared_directory::absolute(&file)).collect(),
+        }
+    }
+
     /// Whether the files of `dir` must never be shared (see [`Private`]).
     pub fn is_private(&self, dir: &Path) -> bool {
         self.private_folders().holds(dir)
+    }
+
+    /// Whether a single file at `file` must never be shared (see [`Private::holds_file`]).
+    pub fn is_private_file(&self, file: &Path) -> bool {
+        self.private_folders().holds_file(file)
     }
 
     fn private_folders(&self) -> Private {
@@ -794,7 +922,163 @@ impl SharedFiles {
         let dir = shared_directory::absolute(dir);
         let alone = self.change(SHARED_DIRS, &dir, false)?;
         let tree = self.change(SHARED_TREES, &dir, false)?;
+        if alone || tree {
+            self.prune_orphan_exclusions()?;
+        }
         Ok(alone || tree)
+    }
+
+    /// Shares an individual file from now on (or lifts a previous per-file exclusion when inside a shared folder).
+    pub fn add_file(&mut self, path: &Path) -> Result<(), String> {
+        let file = shared_directory::absolute(path);
+        if self.is_private_file(&file) {
+            return Err(format!("Refusing to share the private file {}", file.display()));
+        }
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+            return Err(format!("Invalid file name: {}", file.display()));
+        };
+        if is_skipped(name) {
+            return Err(format!("Cannot share system or temporary file: {name}"));
+        }
+        let metadata = fs::symlink_metadata(&file).map_err(|e| match e.kind() {
+            io::ErrorKind::NotFound => format!("File not found: {}", file.display()),
+            _ => format!("Cannot read {}: {e}", file.display()),
+        })?;
+        if !metadata.is_file() {
+            return Err(format!("Not a regular file: {}", file.display()));
+        }
+        if metadata.len() == 0 {
+            return Err(format!("Cannot share an empty file: {name}"));
+        }
+        if metadata.len() > ed2k::MAX_FILE_SIZE {
+            return Err(format!("File is larger than the eD2K size limit: {name}"));
+        }
+        let context = self.sharing_context();
+        let covered_by_folder = context.is_in_incoming(&file) || context.is_in_shared_folder(&file);
+        let list_path = self.config.join(SHARED_FILES);
+        let mut entries = read_shared_file_entries(&list_path);
+        let before_len = entries.len();
+        // Re-sharing a previously excluded file lifts its exclusion.
+        entries
+            .retain(|entry| !(entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &file)));
+        let mut changed = entries.len() != before_len;
+        if !covered_by_folder
+            && !entries
+                .iter()
+                .any(|entry| !entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &file))
+        {
+            entries.push(text_files::SharedFile { path: file.to_string_lossy().into_owned(), excluded: false });
+            changed = true;
+        }
+        if changed {
+            atomic_files::write(&list_path, &text_files::write_shared_files(&entries))
+                .map_err(|e| format!("Cannot save the shared files: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Stops sharing `path`: removes it from `sharedfiles.dat` if shared individually, or records a `-` exclusion when
+    /// it lies inside a shared folder. Refuses files in an incoming folder. Returns false when the file is neither
+    /// listed individually nor covered by a shared folder.
+    pub fn remove_file(&mut self, path: &Path) -> Result<bool, String> {
+        let file = shared_directory::absolute(path);
+        let context = self.sharing_context();
+        if context.is_in_incoming(&file) {
+            return Err("Files in an incoming folder cannot be unshared".to_owned());
+        }
+        let list_path = self.config.join(SHARED_FILES);
+        let mut entries = read_shared_file_entries(&list_path);
+        let before_len = entries.len();
+        entries.retain(|entry| {
+            !(!entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &file))
+        });
+        let removed_individual = entries.len() != before_len;
+        let mut added_exclusion = false;
+        if context.is_in_shared_folder(&file)
+            && !entries
+                .iter()
+                .any(|entry| entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &file))
+        {
+            entries.push(text_files::SharedFile { path: file.to_string_lossy().into_owned(), excluded: true });
+            added_exclusion = true;
+        }
+        if removed_individual || added_exclusion {
+            atomic_files::write(&list_path, &text_files::write_shared_files(&entries))
+                .map_err(|e| format!("Cannot save the shared files: {e}"))?;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    /// Records a `-` exclusion for `path` (used when importing another client's exclusions). Refuses incoming folders
+    /// and private paths; returns whether the exclusion list changed.
+    pub fn add_excluded_file(&mut self, path: &Path) -> Result<bool, String> {
+        let file = shared_directory::absolute(path);
+        if self.is_private_file(&file) {
+            return Err(format!("Refusing to reference the private path {}", file.display()));
+        }
+        if self.sharing_context().is_in_incoming(&file) {
+            return Err("Files in an incoming folder cannot be excluded".to_owned());
+        }
+        let list_path = self.config.join(SHARED_FILES);
+        let mut entries = read_shared_file_entries(&list_path);
+        let before = entries.len();
+        entries.retain(|entry| {
+            !(!entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &file))
+        });
+        let mut changed = entries.len() != before;
+        if !entries
+            .iter()
+            .any(|entry| entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &file))
+        {
+            entries.push(text_files::SharedFile { path: file.to_string_lossy().into_owned(), excluded: true });
+            changed = true;
+        }
+        if changed {
+            atomic_files::write(&list_path, &text_files::write_shared_files(&entries))
+                .map_err(|e| format!("Cannot save the shared files: {e}"))?;
+        }
+        Ok(changed)
+    }
+
+    // Drops `-` exclusions that are no longer inside any shared directory or tree.
+    fn prune_orphan_exclusions(&self) -> io::Result<()> {
+        let list_path = self.config.join(SHARED_FILES);
+        if !list_path.exists() {
+            return Ok(());
+        }
+        let context = self.sharing_context();
+        let mut entries = read_shared_file_entries(&list_path);
+        let before = entries.len();
+        entries.retain(|entry| {
+            !entry.excluded || context.is_in_shared_folder(&shared_directory::absolute(Path::new(&entry.path)))
+        });
+        if entries.len() != before {
+            atomic_files::write(&list_path, &text_files::write_shared_files(&entries))?;
+        }
+        Ok(())
+    }
+
+    // Updates `sharedfiles.dat` when an individually shared file is renamed on disk.
+    fn rename_listed_file(&self, old: &Path, new: &Path) {
+        let list_path = self.config.join(SHARED_FILES);
+        if !list_path.exists() {
+            return;
+        }
+        let old_abs = shared_directory::absolute(old);
+        let new_abs = shared_directory::absolute(new);
+        let mut entries = read_shared_file_entries(&list_path);
+        let mut changed = false;
+        for entry in &mut entries {
+            if !entry.excluded && same_path(&shared_directory::absolute(Path::new(&entry.path)), &old_abs) {
+                entry.path = new_abs.to_string_lossy().into_owned();
+                changed = true;
+            }
+        }
+        if changed && let Err(e) = atomic_files::write(&list_path, &text_files::write_shared_files(&entries)) {
+            tracing::warn!("Cannot update {} after rename: {e}", list_path.display());
+        }
     }
 
     // Lists `dir` in the list `name`, or takes it out; true when that changed the list.
@@ -819,12 +1103,18 @@ impl SharedFiles {
         Ok(changed)
     }
 
-    /// Where a scan looks: the incoming folders, the shared ones and the trees, with the private folders and excluded
-    /// file patterns to leave out.
+    /// Where a scan looks: the incoming folders, the shared ones, the trees and the individual files, with the private
+    /// folders, per-file exclusions and excluded file patterns to leave out.
     pub fn places(&self) -> Places {
-        let mut folders = self.incoming.clone();
-        folders.extend(self.directories());
-        Places { folders, trees: self.trees(), private: self.private_folders(), exclude: self.exclude.clone() }
+        Places {
+            incoming: self.incoming.clone(),
+            folders: self.directories(),
+            trees: self.trees(),
+            single_files: self.individual_files(),
+            excluded_files: self.excluded_files(),
+            private: self.private_folders(),
+            exclude: self.exclude.clone(),
+        }
     }
 
     /// Takes what a scan read: a new or changed file is shared at once when known, else to be hashed, and a file no
@@ -1072,7 +1362,7 @@ impl SharedFiles {
                 return;
             }
         }
-        if self.exclude.is_excluded(&found.name) {
+        if self.exclude.is_excluded(&found.name) && !self.sharing_context().is_individual(&found.path) {
             tracing::debug!("Skipping excluded file {} after hashing", found.path.display());
             return;
         }
@@ -1157,11 +1447,15 @@ impl SharedFiles {
         if new_name.trim().is_empty() || name == file.name {
             return Ok(Some((file, Changes::default())));
         }
-        if name.starts_with('.') || is_skipped(&name) || self.exclude.is_excluded(&name) {
+        let individual = self.sharing_context().is_individual(&file.path);
+        if name.starts_with('.') || is_skipped(&name) || (!individual && self.exclude.is_excluded(&name)) {
             return Err(RenameError::NeverShared(name));
         }
         let target = file.path.with_file_name(&name);
         move_file(&file.path, &target).map_err(RenameError::Failed)?;
+        if individual {
+            self.rename_listed_file(&file.path, &target);
+        }
         let mtime = fs::metadata(&target).map_or(file.mtime, |metadata| mtime(&metadata));
         let renamed = SharedFile { path: target, name, mtime, ..file.clone() };
         let record = self.remove_known(&file.key());
@@ -1409,45 +1703,152 @@ fn aich_tag(aich: [u8; 20]) -> Tag {
     Tag::String { name: TagName::id(file_tag::AICH_HASH), value: data_encoding::BASE32_NOPAD.encode(&aich) }
 }
 
-/// Reads the shared folders off the engine's task: the files that may be shared, and the folders looked at.
+/// Reads the shared folders and individual files off the engine's task: the files that may be shared, and the folders
+/// watched for changes.
 pub fn list(places: &Places) -> Listing {
-    let mut folders: IndexSet<PathBuf> = places.folders.iter().map(|dir| shared_directory::absolute(dir)).collect();
+    let incoming_folders: IndexSet<PathBuf> =
+        places.incoming.iter().map(|dir| shared_directory::absolute(dir)).collect();
+    let incoming_keys: HashSet<String> = incoming_folders.iter().map(|dir| path_key(dir)).collect();
+    let mut shared_folders: IndexSet<PathBuf> =
+        places.folders.iter().map(|dir| shared_directory::absolute(dir)).collect();
     for tree in &places.trees {
-        walk(&shared_directory::absolute(tree), &places.private, &mut folders);
+        walk(&shared_directory::absolute(tree), &places.private, &mut shared_folders);
     }
+    let excluded_keys: HashSet<String> = places.excluded_files.iter().map(|file| path_key(file)).collect();
     let mut files = Vec::new();
-    let mut read = Vec::new();
+    let mut read = IndexSet::new();
     let mut warnings = Vec::new();
-    for folder in folders {
-        if !folder.is_dir() {
+    let mut seen = HashSet::new();
+
+    for folder in incoming_folders {
+        scan_folder(&folder, &places.private, &places.exclude, None, &mut files, &mut seen, &mut read, &mut warnings);
+    }
+    for folder in shared_folders {
+        if incoming_keys.contains(&path_key(&folder)) {
             continue;
         }
-        if places.private.holds(&folder) {
-            let line = format!("Not sharing the private folder {}", folder.display());
+        scan_folder(
+            &folder,
+            &places.private,
+            &places.exclude,
+            Some(&excluded_keys),
+            &mut files,
+            &mut seen,
+            &mut read,
+            &mut warnings,
+        );
+    }
+    for single in &places.single_files {
+        let file = shared_directory::absolute(single);
+        let key = path_key(&file);
+        if seen.contains(&key) || excluded_keys.contains(&key) {
+            continue;
+        }
+        if places.private.holds_file(&file) {
+            let line = format!("Not sharing the private file {}", file.display());
             tracing::warn!("{line}");
             warnings.push(line);
             continue;
         }
-        match files_in_filtered(&folder, &places.exclude) {
-            Ok(looked) => {
-                for item in looked {
-                    if let Looked::Oversized(path) = &item {
-                        let line = format!("Skipped {}: larger than the eD2K size limit", path.display());
-                        tracing::warn!("{line}");
-                        warnings.push(line);
-                    }
-                    files.push(item);
+        match look_individual(&file) {
+            Ok(Some(item)) => {
+                if let Looked::Oversized(path) = &item {
+                    let line = format!("Skipped {}: larger than the eD2K size limit", path.display());
+                    tracing::warn!("{line}");
+                    warnings.push(line);
                 }
-                read.push(folder);
+                seen.insert(key);
+                files.push(item);
+                if let Some(parent) = file.parent().filter(|parent| parent.is_dir()) {
+                    read.insert(parent.to_path_buf());
+                }
             }
+            Ok(None) => {}
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => {
-                let line = format!("Cannot list the shared folder {}: {e}", folder.display());
-                tracing::warn!("{line}");
-                warnings.push(line);
+                tracing::debug!("Cannot look at {}: {e}", file.display());
+                seen.insert(key);
+                files.push(Looked::Unreadable(file.clone()));
+                if let Some(parent) = file.parent().filter(|parent| parent.is_dir()) {
+                    read.insert(parent.to_path_buf());
+                }
             }
         }
     }
-    Listing { files, folders: read, warnings }
+    Listing { files, folders: read.into_iter().collect(), warnings }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_folder(
+    folder: &Path,
+    private: &Private,
+    exclude: &ShareExcludeFilter,
+    excluded_keys: Option<&HashSet<String>>,
+    files: &mut Vec<Looked>,
+    seen: &mut HashSet<String>,
+    read: &mut IndexSet<PathBuf>,
+    warnings: &mut Vec<String>,
+) {
+    if !folder.is_dir() {
+        return;
+    }
+    if private.holds(folder) {
+        let line = format!("Not sharing the private folder {}", folder.display());
+        tracing::warn!("{line}");
+        warnings.push(line);
+        return;
+    }
+    match files_in_filtered(folder, exclude) {
+        Ok(looked) => {
+            for item in looked {
+                let item_path = match &item {
+                    Looked::Found(found) => &found.path,
+                    Looked::Unreadable(path) | Looked::Oversized(path) => path,
+                };
+                let key = path_key(item_path);
+                if excluded_keys.is_some_and(|keys| keys.contains(&key)) {
+                    continue;
+                }
+                if let Looked::Oversized(path) = &item {
+                    let line = format!("Skipped {}: larger than the eD2K size limit", path.display());
+                    tracing::warn!("{line}");
+                    warnings.push(line);
+                }
+                seen.insert(key);
+                files.push(item);
+            }
+            read.insert(folder.to_path_buf());
+        }
+        Err(e) => {
+            let line = format!("Cannot list the shared folder {}: {e}", folder.display());
+            tracing::warn!("{line}");
+            warnings.push(line);
+        }
+    }
+}
+
+// An individually shared file: a regular non-empty file below the size limit, leaving out system/temporary files.
+// Explicit individual selections bypass the folder-wide exclusion patterns.
+fn look_individual(path: &Path) -> io::Result<Option<Looked>> {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return Ok(None);
+    };
+    if is_skipped(name) {
+        return Ok(None);
+    }
+    let metadata = fs::symlink_metadata(path)?;
+    if !metadata.is_file() || metadata.len() == 0 {
+        return Ok(None);
+    }
+    if metadata.len() > ed2k::MAX_FILE_SIZE {
+        return Ok(Some(Looked::Oversized(path.to_path_buf())));
+    }
+    Ok(Some(Looked::Found(Found {
+        path: path.to_path_buf(),
+        name: name.to_owned(),
+        size: metadata.len(),
+        mtime: mtime(&metadata),
+    })))
 }
 
 /// The files of `folder` that may be shared, looked at one by one, without going into its folders: a file gone
@@ -1530,7 +1931,8 @@ fn is_hidden(name: &str, metadata: &fs::Metadata) -> bool {
     name.starts_with('.')
 }
 
-fn is_skipped(name: &str) -> bool {
+/// Whether `name` is an OS metadata, lock, backup or temporary file that njMule never shares.
+pub fn is_skipped(name: &str) -> bool {
     let lower = name.to_lowercase();
     SKIPPED.contains(&lower.as_str())
         || SKIPPED_PREFIXES.iter().any(|prefix| lower.starts_with(prefix))

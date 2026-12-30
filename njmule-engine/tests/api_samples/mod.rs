@@ -191,6 +191,8 @@ pub fn shared() -> SharedFileInfo {
         power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
         power_share_active: false,
         complete_sources: None,
+        individual: false,
+        unshareable: true,
         statistics: Statistics {
             requests: 4,
             accepted: 2,

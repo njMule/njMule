@@ -494,6 +494,44 @@ impl Network {
         Ok(())
     }
 
+    pub(super) fn shared_single_files(&self) -> Vec<PathBuf> {
+        self.shared_files.individual_files()
+    }
+
+    /// Shares an individual file from now on (or lifts a previous exclusion); why not for a private or invalid file.
+    pub(super) fn share_file(&mut self, file: &Path) -> Result<(), String> {
+        let (incoming, private) = self.share_folders();
+        self.shared_files.set_folders(incoming, private);
+        self.shared_files.add_file(file)?;
+        self.shares.user_scan_requested = true;
+        self.scan_shares();
+        Ok(())
+    }
+
+    /// Stops sharing an individual file, or excludes a file inside a shared folder. Returns false when not shared.
+    pub(super) fn unshare_file(&mut self, file: &Path) -> Result<bool, String> {
+        let (incoming, private) = self.share_folders();
+        self.shared_files.set_folders(incoming, private);
+        let changed = self.shared_files.remove_file(file)?;
+        if changed {
+            self.shares.user_scan_requested = true;
+            self.scan_shares();
+        }
+        Ok(changed)
+    }
+
+    /// Records a per-file exclusion for `file` (used when importing another client's exclusions).
+    pub(super) fn exclude_file(&mut self, file: &Path) -> Result<bool, String> {
+        let (incoming, private) = self.share_folders();
+        self.shared_files.set_folders(incoming, private);
+        let changed = self.shared_files.add_excluded_file(file)?;
+        if changed {
+            self.shares.user_scan_requested = true;
+            self.scan_shares();
+        }
+        Ok(changed)
+    }
+
     /// Applies a new exclusion filter and scans the shared folders again so excluded files stop being shared at once.
     pub(super) fn share_exclude_changed(&mut self, patterns: &str) {
         self.shared_files.set_exclude(ShareExcludeFilter::parse(patterns).unwrap_or_default());
@@ -509,6 +547,7 @@ impl Network {
         let now = Instant::now();
         let active = self.shares.power_share_active.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let files = &self.shared_files;
+        let context = files.sharing_context();
         files
             .files()
             .map(|file| SharedFileInfo {
@@ -521,6 +560,8 @@ impl Network {
                 power_share_active: active.contains(&file.hash),
                 complete_sources: self.shares.availability.complete_sources(&file.hash, now),
                 statistics: files.statistics(&file.hash),
+                individual: context.is_individual(&file.path),
+                unshareable: context.is_unshareable(&file.path),
             })
             .collect()
     }

@@ -56,6 +56,10 @@ pub trait Target {
 
     fn share_directory(&mut self, directory: &Path) -> Result<(), String>;
 
+    fn share_file(&mut self, file: &Path) -> Result<(), String>;
+
+    fn exclude_file(&mut self, file: &Path) -> Result<(), String>;
+
     /// Takes these categories when we have none of our own; returns how many were taken.
     fn add_categories(&mut self, categories: &[Category]) -> Result<usize, String>;
 
@@ -450,7 +454,7 @@ impl<'a> EmuleImporter<'a> {
         self.with(&emule.join("nodes.dat"), Self::nodes);
         self.with(&emule.join("known.met"), Self::known);
         self.shared_directories(ini.as_ref());
-        self.with(&emule.join("sharedfiles.dat"), |_, file, data| Ok(shared_files(file, data)));
+        self.with(&emule.join("sharedfiles.dat"), Self::shared_files);
         self.with(&emule.join("ipfilter.dat"), Self::ip_filter);
         self.kept("cancelled.met", |data| {
             Ok(phrase(Key::Files, vec![cancelled_met::read(data).map_err(|e| e.to_string())?.keys.len().into()]))
@@ -621,6 +625,68 @@ impl<'a> EmuleImporter<'a> {
             what.push(phrase(Key::NotShared, vec![skipped.into(), failure.into()]));
         }
         self.report(&file, Outcome::Imported, what);
+    }
+
+    fn shared_files(&mut self, file: &Path, data: &[u8]) -> Result<Item, String> {
+        let mut single: Vec<PathBuf> = Vec::new();
+        let mut excluded: Vec<PathBuf> = Vec::new();
+        for entry in text_files::shared_files(data) {
+            let Some(p) = path(&entry.path) else {
+                continue;
+            };
+            if entry.excluded {
+                if !excluded.contains(&p) {
+                    excluded.push(p);
+                }
+            } else if p.is_file() && !single.contains(&p) {
+                single.push(p);
+            }
+        }
+        if single.is_empty() && excluded.is_empty() {
+            return Ok(item(file, Outcome::Skipped, vec![phrase(Key::SingleFiles, vec![0usize.into()])]));
+        }
+        if self.options.dry_run {
+            let mut what = Vec::new();
+            if !single.is_empty() {
+                what.push(phrase(Key::SingleFiles, vec![single.len().into()]));
+            }
+            if !excluded.is_empty() {
+                what.push(phrase(Key::ExcludedFiles, vec![excluded.len().into()]));
+            }
+            return Ok(item(file, Outcome::WouldImport, what));
+        }
+        let mut shared = 0_usize;
+        let mut excluded_count = 0_usize;
+        let mut failure = String::new();
+        for entry in &single {
+            match self.target.share_file(entry) {
+                Ok(()) => shared = shared.saturating_add(1),
+                Err(e) => failure = e,
+            }
+        }
+        for entry in &excluded {
+            match self.target.exclude_file(entry) {
+                Ok(()) => excluded_count = excluded_count.saturating_add(1),
+                Err(e) => failure = e,
+            }
+        }
+        if shared == 0 && excluded_count == 0 {
+            return Err(failure);
+        }
+        let mut what = Vec::new();
+        if shared > 0 {
+            what.push(phrase(Key::SingleFiles, vec![shared.into()]));
+        }
+        if excluded_count > 0 {
+            what.push(phrase(Key::ExcludedFiles, vec![excluded_count.into()]));
+        }
+        let total = single.len().saturating_add(excluded.len());
+        let done = shared.saturating_add(excluded_count);
+        let skipped = total.saturating_sub(done);
+        if skipped > 0 {
+            what.push(phrase(Key::NotShared, vec![skipped.into(), failure.into()]));
+        }
+        Ok(item(file, Outcome::Imported, what))
     }
 
     fn ip_filter(&mut self, file: &Path, data: &[u8]) -> Result<Item, String> {
@@ -975,11 +1041,6 @@ impl<'a> EmuleImporter<'a> {
     fn report_text(&mut self, file: &Path, outcome: Outcome, text: &str) {
         self.items.push(Item::text(&name(file), outcome, text));
     }
-}
-
-fn shared_files(file: &Path, data: &[u8]) -> Item {
-    let single = text_files::shared_files(data).iter().filter(|shared| !shared.excluded).count();
-    item(file, Outcome::Skipped, vec![phrase(Key::SingleFiles, vec![single.into()])])
 }
 
 // Only the name eMule writes: Cat#01 or Cat# 1 next to Cat#1 would give two categories one id.

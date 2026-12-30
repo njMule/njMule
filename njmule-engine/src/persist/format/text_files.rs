@@ -116,12 +116,20 @@ pub fn shared_files(data: &[u8]) -> Vec<SharedFile> {
     lines(data)
         .iter()
         .map(|line| strip(line))
-        .filter(|path| !path.is_empty())
-        .map(|path| match path.strip_prefix('-') {
-            Some(excluded) => SharedFile { path: excluded.to_owned(), excluded: true },
-            None => SharedFile { path: path.to_owned(), excluded: false },
+        .filter_map(|path| match path.strip_prefix('-') {
+            Some(excluded) => {
+                let excluded = strip(excluded);
+                (!excluded.is_empty()).then(|| SharedFile { path: excluded.to_owned(), excluded: true })
+            }
+            None => (!path.is_empty()).then(|| SharedFile { path: path.to_owned(), excluded: false }),
         })
         .collect()
+}
+
+pub fn write_shared_files(files: &[SharedFile]) -> Vec<u8> {
+    let lines: Vec<String> =
+        files.iter().map(|file| if file.excluded { format!("-{}", file.path) } else { file.path.clone() }).collect();
+    write_lines(&lines)
 }
 
 /// Non-empty lines, stripped: shared directories, server list URLs, histories.

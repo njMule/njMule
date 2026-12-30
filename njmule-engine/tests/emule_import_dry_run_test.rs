@@ -46,6 +46,14 @@ impl Target for Refusing {
         unreachable!("a dry run changes nothing")
     }
 
+    fn share_file(&mut self, _: &Path) -> Result<(), String> {
+        unreachable!("a dry run changes nothing")
+    }
+
+    fn exclude_file(&mut self, _: &Path) -> Result<(), String> {
+        unreachable!("a dry run changes nothing")
+    }
+
     fn add_categories(&mut self, _: &[Category]) -> Result<usize, String> {
         unreachable!("a dry run changes nothing")
     }
