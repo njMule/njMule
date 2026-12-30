@@ -19,14 +19,10 @@ The image holds only njMule's native executable: no runtime, no shell, no packag
 
 It runs as user and group 1000, keeps all its data in the volume `/njmule`, and exposes three
 ports: 4662/TCP (eD2K), 4672/UDP (eD2K and Kad) and 4711/TCP (web interface). By default it starts
-as:
-
-```bash
-njmule --config-dir /njmule --webui-password-file /run/secrets/njmule_webui_password --webui-lan
-```
-
-that is: the web interface password is read from a secret at every start, and the interface answers
-on every address of the container.
+with `NJMULE_WEBUI_LAN=true` and reads the web interface password from
+`/run/secrets/njmule_webui_password` at every start (unless you set `NJMULE_WEBUI_PASSWORD_FILE`,
+`NJMULE_WEBUI_PASSWORD`, or `--webui-password-file`), so the interface answers on every address of
+the container without requiring a custom `command:`.
 
 ## Image tags
 
@@ -89,7 +85,11 @@ services:
             - ./temp:/njmule/temp
         secrets:
             - njmule_webui_password
-        command: ["--webui-password-file", "/run/secrets/njmule_webui_password", "--webui-lan"]
+        # Uncomment to enable the API, a reverse proxy or a custom host name:
+        # environment:
+        #     - NJMULE_WEBUI_API=true
+        #     - NJMULE_WEBUI_HOST=njmule.example.com
+        #     - NJMULE_WEBUI_PROXY=172.30.0.2
 
 volumes:
     njmule:
@@ -129,8 +129,9 @@ pre-configured to run `ghcr.io/njmule/njmule` as `nobody:users` (`--user 99:100 
    container from the **Docker** tab).
 3. Open `http://<unraid-ip>:4711/` and log in with the password from `webui_password.txt`.
 
-To reach the web interface by a host name or behind a reverse proxy, append `--webui-host <name>`
-(and `--webui-proxy <address>`) to **Post Arguments** in the Unraid template.
+To reach the web interface by a host name or behind a reverse proxy, set `NJMULE_WEBUI_HOST` (and
+`NJMULE_WEBUI_PROXY`) as environment variables in the container configuration, or append
+`--webui-host <name>` (and `--webui-proxy <address>`) to **Post Arguments** in the Unraid template.
 
 ## Data and permissions
 
@@ -175,41 +176,58 @@ without storing the key in `njmule.properties`:
 
 ## Web interface options
 
-Options after the image name replace the default ones, so repeat those you keep:
+Configure the web interface with environment variables (recommended in Docker and Compose, because
+you do not need to repeat `command:`), or with command-line flags, which always win over
+environment variables:
 
-```bash
-docker run … ghcr.io/njmule/njmule \
-    --webui-password-file /run/secrets/njmule_webui_password --webui-lan --webui-host nas.local
+```yaml
+environment:
+    - NJMULE_WEBUI_API=true
+    - NJMULE_WEBUI_HOST=nas.local,njmule.example.com
+    - NJMULE_WEBUI_PROXY=172.30.0.2
 ```
 
-In Compose, change `command:` the same way.
+| Environment variable | What it sets |
+|---|---|
+| `NJMULE_WEBUI_PASSWORD_FILE` | Path to a file whose first line is the web interface password (recommended; defaults to `/run/secrets/njmule_webui_password` in Docker when no password option is given) |
+| `NJMULE_WEBUI_PASSWORD` | Web interface password directly (at least 8 characters); cannot be combined with `NJMULE_WEBUI_PASSWORD_FILE` |
+| `NJMULE_WEBUI_PORT` | Web interface port (`4711` by default) |
+| `NJMULE_WEBUI_LAN` | `true` or `false` (`true` by default in the Docker image) |
+| `NJMULE_WEBUI_API` | `true` or `false` — enables or disables the [remote-control API](../server/remote-control.mdx) |
+| `NJMULE_WEBUI_HOST` | Comma-separated host names the interface answers to besides `localhost` and IP addresses (e.g. `nas.local,njmule.example.com`) |
+| `NJMULE_WEBUI_PROXY` | Comma-separated trusted reverse proxies (IP address, CIDR block or range) for `X-Forwarded-For`; see [Behind a reverse proxy](../web/reverse-proxy.mdx) |
+| `NJMULE_WEBUI_GUEST_PASSWORD_FILE` | Path to a file whose first line is the [guest](../web/guest.mdx) password (must differ from yours; defaults to `/run/secrets/njmule_webui_guest_password` in Docker if present) |
+| `NJMULE_WEBUI_GUEST_PASSWORD` | Guest password directly; cannot be combined with `NJMULE_WEBUI_GUEST_PASSWORD_FILE` or `NJMULE_WEBUI_NO_GUEST=true` |
+| `NJMULE_WEBUI_NO_GUEST` | `true` disables guest login |
+| `NJMULE_WEBUI_API_TOKEN_FILE` | Path to a file whose first line sets `api-token` on every start (32–128 characters of `A-Z`, `a-z`, `0-9`, `-`, `_`); defaults to `/run/secrets/njmule_api_token` if present |
+| `NJMULE_WEBUI_API_TOKEN` | Sets `api-token` directly; cannot be combined with `NJMULE_WEBUI_API_TOKEN_FILE` |
+| `NJMULE_LOG_LEVEL` | `ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE` for this run (overridden by `--log-level`) |
+| `NJMULE_CONFIG_DIR` | Profile root directory (set to `/njmule` by the Docker image, overridden by `--config-dir`) |
 
-- **Password.** It comes from the first line of the secret at every start; change the file and the
-  new password applies from the next start. njMule never prints or logs it, and keeps only a hash.
-- **Host names.** Against DNS rebinding, the interface answers to `localhost` and to IP addresses
-  only. To reach it by a name, such as `nas.local` or the public name of a reverse proxy, add
-  `--webui-host <name>` for each name.
-- **Reverse proxy.** Add `--webui-proxy <address>` for a proxy you trust to name its clients; see
-  [Behind a reverse proxy](../web/reverse-proxy.mdx).
-- **Guest.** For a [guest](../web/guest.mdx), who may only look, put its password in a second
-  secret and add `--webui-guest-password-file /run/secrets/njmule_webui_guest_password`; like
-  yours, it is read again at every start. The repository's Compose file has these lines, commented
-  out. `--webui-no-guest` takes the guest away.
-- **Remote-control API.** Add `--webui-api`; then the command line in the container drives njMule:
+- **Password.** Prefer a Docker secret (`NJMULE_WEBUI_PASSWORD_FILE` or the default
+  `/run/secrets/njmule_webui_password`) over `NJMULE_WEBUI_PASSWORD`: environment variables are
+  visible in `docker inspect` and easy to commit accidentally in Compose files. Either way, njMule
+  never prints or logs the password and stores only a hash.
+- **Pre-shared API token.** To connect Sonarr/Radarr, MCP or scripts declaratively without reading
+  the generated token out of the container, provide a 32–128 character URL-safe token via
+  `/run/secrets/njmule_api_token`, `NJMULE_WEBUI_API_TOKEN_FILE` or `NJMULE_WEBUI_API_TOKEN`. This
+  writes `api-token` only; set `NJMULE_WEBUI_API=true` as well to expose `/api/v1`.
+- **Remote-control CLI inside the container.** Once `NJMULE_WEBUI_API=true` (or `--webui-api`) is
+  set, `docker exec` commands ignore the container's `NJMULE_WEBUI_*` variables and talk to the
+  running engine directly:
 
   ```bash
-  docker exec njmule njmule --config-dir /njmule --remote status
+  docker exec njmule njmule --remote status
   ```
 
   See [Remote control](../server/remote-control.mdx).
 
 :::note
 
-The password file sets only the password at every start: the other settings of the web interface
-stay as they were saved. An option on the command line wins over what was saved: `--webui-lan` and
-`--webui-api` turn their setting on, and the `--webui-host` or `--webui-proxy` names given replace
-the saved ones. The web interface's own settings change only in the desktop app on njMule's
-computer, never in a browser, so a container takes them from its command line.
+Command-line options win over environment variables, and both win over what was saved in
+`webui.properties`: anything left unset keeps its saved value. The web interface's own settings
+change only in the desktop app on njMule's computer, never in a browser, so a container takes them
+from its environment variables or command line.
 
 :::
 

@@ -13,6 +13,7 @@ pub mod network_commands;
 pub mod profile_removal;
 pub mod remote_control;
 pub mod restore_links;
+pub mod run_env;
 pub mod update_report;
 pub mod updating;
 pub mod web_ui_password;

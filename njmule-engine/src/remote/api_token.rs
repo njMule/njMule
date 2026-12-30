@@ -17,17 +17,25 @@ use crate::persist::atomic_files;
 pub const FILE_NAME: &str = "api-token";
 
 const BYTES: usize = 32;
-// 32 bytes in URL-safe base64 without padding.
-const LENGTH: usize = 43;
+/// Shortest accepted API token (URL-safe ASCII characters).
+pub const MIN_LENGTH: usize = 32;
+/// Longest accepted API token.
+pub const MAX_LENGTH: usize = 128;
+
+/// Whether `text` is a well-formed API token: [`MIN_LENGTH`] to [`MAX_LENGTH`] URL-safe ASCII characters
+/// (`A-Z`, `a-z`, `0-9`, `-`, `_`).
+pub fn is_valid(text: &str) -> bool {
+    text.len() >= MIN_LENGTH
+        && text.len() <= MAX_LENGTH
+        && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
 
 /// The token kept in `config`, if there is a well-formed one.
 pub fn load(config: &Path) -> io::Result<Option<String>> {
     match fs::read_to_string(config.join(FILE_NAME)) {
         Ok(text) => {
             let text = text.trim();
-            let formed =
-                text.len() == LENGTH && text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
-            Ok(formed.then(|| text.to_owned()))
+            Ok(is_valid(text).then(|| text.to_owned()))
         }
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e),
@@ -42,14 +50,23 @@ pub fn load_or_create(config: &Path) -> io::Result<String> {
     }
 }
 
+/// Saves `token` in `config`, readable by its owner only where the file system supports it.
+pub fn save(config: &Path, token: &str) -> io::Result<()> {
+    if !is_valid(token) {
+        return Err(io::Error::new(
+            ErrorKind::InvalidInput,
+            format!("API token must be {MIN_LENGTH} to {MAX_LENGTH} characters of A-Z, a-z, 0-9, '-' or '_'"),
+        ));
+    }
+    atomic_files::write_with(&config.join(FILE_NAME), false, true, |out| out.write_all(format!("{token}\n").as_bytes()))
+}
+
 /// Replaces the token: whoever holds the old one is refused from now on.
 pub fn renew(config: &Path) -> io::Result<String> {
     let mut secret = [0u8; BYTES];
     rand::rng().fill_bytes(&mut secret);
     let token = data_encoding::BASE64URL_NOPAD.encode(&secret);
-    atomic_files::write_with(&config.join(FILE_NAME), false, true, |out| {
-        out.write_all(format!("{token}\n").as_bytes())
-    })?;
+    save(config, &token)?;
     Ok(token)
 }
 

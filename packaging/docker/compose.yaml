@@ -20,16 +20,18 @@ services:
             # Downloads on the host, best on one disk: a finished file then moves without a copy.
             - ./incoming:/njmule/incoming
             - ./temp:/njmule/temp
+        # Optional environment variables (the image listens on all addresses by default and reads
+        # /run/secrets/njmule_webui_password, /run/secrets/njmule_webui_guest_password and
+        # /run/secrets/njmule_api_token automatically when present):
+        # environment:
+        #     - NJMULE_WEBUI_API=true
+        #     - NJMULE_WEBUI_HOST=njmule.example.com
+        #     - NJMULE_WEBUI_PROXY=172.30.0.2
         secrets:
             - njmule_webui_password
-            # A guest, who may only look: uncomment this line, its secret below and the second command.
+            # A guest, who may only look, or a pre-shared API token: uncomment as needed.
             # - njmule_webui_guest_password
-        # The default command; add "--webui-api" for the remote-control API, and "--webui-host", "<name>"
-        # for each host name the web interface answers to besides the host's address (a reverse proxy's
-        # public name, for example).
-        command: ["--webui-password-file", "/run/secrets/njmule_webui_password", "--webui-lan"]
-        # command: ["--webui-password-file", "/run/secrets/njmule_webui_password", "--webui-lan",
-        #           "--webui-guest-password-file", "/run/secrets/njmule_webui_guest_password"]
+            # - njmule_api_token
 
 volumes:
     njmule:
@@ -39,3 +41,5 @@ secrets:
         file: ./webui_password.txt
     # njmule_webui_guest_password:
     #     file: ./webui_guest_password.txt
+    # njmule_api_token:
+    #     file: ./api_token.txt
