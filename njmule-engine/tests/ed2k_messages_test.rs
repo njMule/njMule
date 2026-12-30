@@ -18,7 +18,8 @@ use njmule_engine::protocol::ed2k::client_version::{self, NJMULE_COMPAT};
 use njmule_engine::protocol::ed2k::file_entry::FileEntry;
 use njmule_engine::protocol::ed2k::hello::{
     Hello, MISC1_AICH_SHIFT, MISC1_NO_VIEW_SHARED_FILES, MISC1_UDP_VERSION_SHIFT, MISC1_UNICODE, MISC2_SUPPORTS_CRYPT,
-    MOD_MISC_EXTENDED_SX, MOD_MISC_IPV6, MOD_MISC_QUIC_TRAVERSAL, MOD_MISC_UTP_TRAVERSAL, Ours,
+    MOD_MISC_EXTENDED_SX, MOD_MISC_EXTXS_SKIPTAGS, MOD_MISC_IPV6, MOD_MISC_QUIC_TRAVERSAL, MOD_MISC_UTP_TRAVERSAL,
+    Ours,
 };
 use njmule_engine::protocol::ed2k::server_datagrams::{self, Status, UDP_OBFUSCATION};
 use njmule_engine::protocol::ed2k::server_messages::{
@@ -607,7 +608,11 @@ fn should_tell_router_traversal_in_the_hello_alongside_ipv6() {
 
     assert_eq!(
         decoded.mod_misc_options(),
-        MOD_MISC_UTP_TRAVERSAL | MOD_MISC_QUIC_TRAVERSAL | MOD_MISC_IPV6 | MOD_MISC_EXTENDED_SX
+        MOD_MISC_UTP_TRAVERSAL
+            | MOD_MISC_QUIC_TRAVERSAL
+            | MOD_MISC_IPV6
+            | MOD_MISC_EXTENDED_SX
+            | MOD_MISC_EXTXS_SKIPTAGS
     );
 }
 
@@ -618,8 +623,9 @@ fn should_carry_our_ipv6_address_in_the_hello() {
     let decoded = Hello::decode(&our_hello().with_ipv6(&address).encode(true).unwrap()).unwrap();
 
     assert_eq!(decoded.ipv6(), Some(address));
-    assert_eq!(decoded.mod_misc_options(), MOD_MISC_IPV6 | MOD_MISC_EXTENDED_SX);
+    assert_eq!(decoded.mod_misc_options(), MOD_MISC_IPV6 | MOD_MISC_EXTENDED_SX | MOD_MISC_EXTXS_SKIPTAGS);
     assert!(decoded.supports_extended_source_exchange());
+    assert!(decoded.supports_extxs_skiptags());
 }
 
 #[test]
