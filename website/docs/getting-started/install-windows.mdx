@@ -1,15 +1,17 @@
 ---
 title: Install on Windows
-description: Install njMule on Windows from its MSI installer (double-click or msiexec), with Scoop, or from the zip archive; for administrators, an installation for every user, as a service or unattended.
+description: Install njMule on Windows from its MSI installer (double-click or msiexec), with WinGet or Scoop, or from the zip archive; for administrators, an installation for every user, as a service or unattended.
 ---
 
 import Tabs from '@theme/Tabs';
 import TabItem from '@theme/TabItem';
 
-njMule for Windows comes as an MSI installer, a [Scoop](https://scoop.sh) package and a zip archive,
-all for x64 processors. The installer is the usual choice: a double-click or one command installs
-it, with no administrator rights, adds shortcuts and keeps njMule up to date. Scoop manages the same
-programs from the command line, and the zip runs from any folder, a USB drive included.
+njMule for Windows comes as an MSI installer, a
+[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule) package, a
+[Scoop](https://scoop.sh) package and a zip archive, all for x64 processors. The installer is the
+usual choice: a double-click or one command installs it, with no administrator rights, adds
+shortcuts and keeps njMule up to date. WinGet and Scoop manage the same programs from the command
+line, and the zip runs from any folder, a USB drive included.
 
 ## Download
 
@@ -79,6 +81,18 @@ Your settings and downloads are not in the program folder: see
 [Data locations](../data/locations.mdx). By default, completed downloads go to
 `%USERPROFILE%\Downloads\njMule`.
 
+## Install with WinGet
+
+On Windows 10 and 11, install the official MSI through Windows Package Manager:
+
+```powershell
+winget install njMule.njMule
+```
+
+WinGet installs njMule for your user without administrator rights (pass `--scope machine` from an
+administrator terminal to install for every user), creates the Start menu and desktop shortcuts,
+and adds `njmule` and `njmule-gui` to your `PATH`.
+
 ## Install with Scoop
 
 If you use [Scoop](https://scoop.sh), add the official
@@ -139,6 +153,7 @@ programs)** in **Options → General**. See [eD2K links](../desktop/ed2k-links.m
 
 - **Installer**: double-click a newer MSI, or run `msiexec /i` on it; it replaces the old version
   and keeps your settings and downloads. An older MSI refuses to replace a newer version.
+- **WinGet**: run `winget upgrade njMule.njMule` (or let njMule install the new MSI itself).
 - **Scoop**: run `scoop update njmule` (njMule tells you when a new version is out, and Scoop
   handles the upgrade).
 - **Zip**: unpack the new archive in place of the old one, or let njMule do it.
@@ -158,7 +173,8 @@ Uninstall njMule from **Settings → Apps**, as any other program. The uninstall
   unticked to keep it for a later installation. It does not ask during an upgrade or a silent
   uninstall.
 
-Your completed downloads always stay. With Scoop, run `scoop uninstall njmule` (it closes a running
+Your completed downloads always stay. With WinGet, run `winget uninstall njMule.njMule` (a quiet
+uninstall keeps your profile). With Scoop, run `scoop uninstall njmule` (it closes a running
 njMule, gives ed2k links back and keeps your profile; run `njmule --remove-profile` first if you
 want your profile deleted too). For the zip, delete its folder; `njmule --remove-profile` deletes
 your profile first, after asking. See [Uninstall](../uninstall.mdx) and

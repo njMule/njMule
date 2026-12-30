@@ -437,7 +437,7 @@ function Stages(): ReactNode {
 // ---------------------------------------------------------------- install: pick a system, get its file and its steps
 
 type System = 'windows' | 'macos' | 'linux' | 'docker' | 'synology' | 'sources';
-type WindowsMethod = 'msi' | 'scoop';
+type WindowsMethod = 'msi' | 'winget' | 'scoop';
 type MacosMethod = 'dmg' | 'homebrew';
 type DockerMethod = 'docker' | 'unraid';
 type Package = 'deb' | 'rpm' | 'flatpak' | 'tar';
@@ -473,11 +473,37 @@ const SYSTEMS: {
     {
         key: 'windows',
         name: 'Windows',
-        formats: 'MSI · Scoop · zip',
+        formats: 'MSI · WinGet · Scoop · zip',
         icon: 'DESKTOP',
         page: '/docs/getting-started/install-windows',
         link: 'Installing on Windows',
         offer: (version, _linux, method) => {
+            if (method === 'winget') {
+                return {
+                    title: 'Installed with WinGet',
+                    command: 'winget install njMule.njMule',
+                    others: [],
+                    facts: [
+                        'x64, Arm64 in emulation',
+                        'No administrator rights',
+                        'Updated with winget upgrade njMule.njMule',
+                    ],
+                    shell: 'powershell',
+                    steps: [
+                        {
+                            text: 'Install njMule through Windows Package Manager:',
+                            command: 'winget install njMule.njMule',
+                        },
+                        {
+                            text: 'Start njMule from the Start menu or with njmule-gui: the first-start wizard offers to bring your eMule along.',
+                        },
+                        {
+                            text: 'Keep it up to date with njMule or from a terminal:',
+                            command: 'winget upgrade njMule.njMule',
+                        },
+                    ],
+                };
+            }
             if (method === 'scoop') {
                 return {
                     title: 'Installed with Scoop',
@@ -877,6 +903,7 @@ function Install(): ReactNode {
                                 label="Method"
                                 options={[
                                     ['msi', 'MSI'],
+                                    ['winget', 'WinGet'],
                                     ['scoop', 'Scoop'],
                                 ]}
                                 value={windows}
