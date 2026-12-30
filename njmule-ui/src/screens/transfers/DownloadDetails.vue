@@ -23,9 +23,10 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { ApiError, answer, api, type Schemas } from '../../api/client';
 import { CONFIDENCE_META, confidenceReasonsText, isFlagged } from '../../confidence';
 import ClientFilesDialog from '../../dialogs/ClientFilesDialog.vue';
-import { filesHere, preview } from '../../files';
+import { filesHere, isMediaFile, preview } from '../../files';
 import { duration, percent, rate, size } from '../../format';
 import { t } from '../../i18n';
+import { mediaRows } from '../../media';
 import { categories, folders, sources, type Download, type Source } from '../../model/engine';
 import { withShortcutKey } from '../../places';
 import type { Platform } from '../../platform';
@@ -109,6 +110,7 @@ const archive = shallowRef<ArchiveListing | null>(null);
 const archiveLoading = ref(false);
 const archiveError = ref('');
 const recoveringArchive = ref(false);
+const mediaInfo = shallowRef<Schemas['MediaInfo'] | null>(null);
 const pickedSource = ref<string | null>(null);
 const pickedName = ref<string | null>(null);
 const newName = ref('');
@@ -195,8 +197,11 @@ const facts = computed(() => {
         ...(d.confidence === undefined
             ? []
             : [[withoutColon(t('nj.confidence.column')), t(CONFIDENCE_META[d.confidence].key)]]),
+        ...mediaFacts.value,
     ];
 });
+
+const mediaFacts = computed<[string, string][]>(() => mediaRows(mediaInfo.value, t));
 
 function count(tab: Tab): number | null {
     switch (tab) {
@@ -242,6 +247,7 @@ watch(
         comments.value = null;
         archive.value = null;
         archiveError.value = '';
+        mediaInfo.value = null;
         if (hash === undefined) {
             return;
         }
@@ -251,6 +257,17 @@ watch(
         if (hash !== renaming) {
             renaming = hash;
             newName.value = one.value!.name;
+        }
+        if (isMediaFile(one.value!.name)) {
+            void answer(api().GET('/downloads/{hash}/media', { params: { path: { hash } } }))
+                .then((found) => {
+                    if (one.value?.hash === hash) {
+                        mediaInfo.value = found;
+                    }
+                })
+                .catch(() => {
+                    // Not a media container or not readable yet.
+                });
         }
         try {
             const found = await answer(api().GET('/downloads/{hash}/comments', { params: { path: { hash } } }));

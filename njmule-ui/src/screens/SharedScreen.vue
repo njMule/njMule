@@ -49,6 +49,7 @@ import CollectionCreateDialog from '../dialogs/CollectionCreateDialog.vue';
 import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
 import MassRenameDialog from '../dialogs/MassRenameDialog.vue';
+import MediaInfoDialog from '../dialogs/MediaInfoDialog.vue';
 import DataTable, { type ColumnMeta } from '../ui/DataTable.vue';
 import EmptyState from '../ui/EmptyState.vue';
 import FileIcon from '../ui/FileIcon.vue';
@@ -498,6 +499,15 @@ const commented = ref<SharedFile | null>(null);
 const creatingCollection = ref(false);
 const openingCollection = ref(false);
 const massRenaming = ref(false);
+const inspectingMedia = ref(false);
+const mediaFile = ref<SharedFile | null>(null);
+
+function inspectMedia(): void {
+    if (chosen.value.length === 1) {
+        mediaFile.value = chosen.value[0]!;
+        inspectingMedia.value = true;
+    }
+}
 
 function comment(): void {
     if (chosen.value.length === 1) {
@@ -785,6 +795,13 @@ onMounted(() => void readDirectories());
                     >
                         <Icon name="LINK" />{{ t('nj.preview.copyStreamLink') }}
                     </ContextMenuItem>
+                    <ContextMenuItem
+                        class="menu-item"
+                        :disabled="chosen.length !== 1 || !isMediaFile(chosen[0]!.name)"
+                        @select="inspectMedia"
+                    >
+                        <Icon name="INFO" />{{ t('nj.media.menu') }}
+                    </ContextMenuItem>
                     <ContextMenuItem class="menu-item" :disabled="chosen.length !== 1" @select="rename">
                         <Icon name="EDIT" />{{ t('IDS_RENAME') }}
                     </ContextMenuItem>
@@ -862,6 +879,7 @@ onMounted(() => void readDirectories());
         <CollectionCreateDialog v-model:open="creatingCollection" :files="chosen" />
         <CollectionViewDialog v-model:open="openingCollection" />
         <MassRenameDialog v-model:open="massRenaming" :items="chosen" target="shared" />
+        <MediaInfoDialog v-model:open="inspectingMedia" :file="mediaFile" shared />
     </div>
 </template>
 

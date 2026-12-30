@@ -13,6 +13,7 @@ pub mod disk_load_limiter;
 pub mod file_comments;
 pub mod file_types;
 pub mod hash;
+pub mod media_info;
 pub mod part_file;
 pub mod part_file_storage;
 pub mod share_exclude;
