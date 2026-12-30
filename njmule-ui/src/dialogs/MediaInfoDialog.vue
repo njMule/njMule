@@ -6,8 +6,8 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot } from 'reka-ui';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { ApiError, answer, api, type Schemas } from '../api/client';
-import { duration } from '../format';
 import { t } from '../i18n';
+import { mediaRows } from '../media';
 import DialogHeader from '../ui/DialogHeader.vue';
 import Icon from '../ui/Icon.vue';
 
@@ -42,41 +42,7 @@ watch(
     },
 );
 
-const rows = computed<[string, string][]>(() => {
-    const m = info.value;
-    if (m === null) {
-        return [];
-    }
-    const out: [string, string][] = [[t('nj.media.container'), m.container.toUpperCase()]];
-    if (m.durationSeconds != null) {
-        out.push([t('nj.media.duration'), duration(m.durationSeconds)]);
-    }
-    if (m.bitrateKbps != null) {
-        out.push([t('nj.media.bitrate'), `${m.bitrateKbps} kb/s`]);
-    }
-    if (m.videoCodec || (m.width && m.height)) {
-        const parts = [m.videoCodec, m.width && m.height ? `${m.width}×${m.height}` : null].filter(Boolean);
-        out.push([t('nj.media.video'), parts.join(' · ')]);
-    }
-    if (m.audioCodec || m.channels || m.sampleRate) {
-        const parts = [
-            m.audioCodec,
-            m.channels ? `${m.channels} ch` : null,
-            m.sampleRate ? `${m.sampleRate} Hz` : null,
-        ].filter(Boolean);
-        out.push([t('nj.media.audio'), parts.join(' · ')]);
-    }
-    if (m.title) {
-        out.push([t('nj.media.title'), m.title]);
-    }
-    if (m.artist) {
-        out.push([t('nj.media.artist'), m.artist]);
-    }
-    if (m.album) {
-        out.push([t('nj.media.album'), m.album]);
-    }
-    return out;
-});
+const rows = computed<[string, string][]>(() => mediaRows(info.value, t));
 </script>
 
 <template>

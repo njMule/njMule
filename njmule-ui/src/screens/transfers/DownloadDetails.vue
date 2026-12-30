@@ -26,6 +26,7 @@ import ClientFilesDialog from '../../dialogs/ClientFilesDialog.vue';
 import { filesHere, isMediaFile, preview } from '../../files';
 import { duration, percent, rate, size } from '../../format';
 import { t } from '../../i18n';
+import { mediaRows } from '../../media';
 import { categories, folders, sources, type Download, type Source } from '../../model/engine';
 import { withShortcutKey } from '../../places';
 import type { Platform } from '../../platform';
@@ -200,41 +201,7 @@ const facts = computed(() => {
     ];
 });
 
-const mediaFacts = computed<[string, string][]>(() => {
-    const m = mediaInfo.value;
-    if (m === null) {
-        return [];
-    }
-    const out: [string, string][] = [[t('nj.media.container'), m.container.toUpperCase()]];
-    if (m.durationSeconds != null) {
-        out.push([t('nj.media.duration'), duration(m.durationSeconds)]);
-    }
-    if (m.bitrateKbps != null) {
-        out.push([t('nj.media.bitrate'), `${m.bitrateKbps} kb/s`]);
-    }
-    if (m.videoCodec || (m.width && m.height)) {
-        const video = [m.videoCodec, m.width && m.height ? `${m.width}×${m.height}` : null].filter(Boolean);
-        out.push([t('nj.media.video'), video.join(' · ')]);
-    }
-    if (m.audioCodec || m.channels || m.sampleRate) {
-        const audio = [
-            m.audioCodec,
-            m.channels ? `${m.channels} ch` : null,
-            m.sampleRate ? `${m.sampleRate} Hz` : null,
-        ].filter(Boolean);
-        out.push([t('nj.media.audio'), audio.join(' · ')]);
-    }
-    if (m.title) {
-        out.push([t('nj.media.title'), m.title]);
-    }
-    if (m.artist) {
-        out.push([t('nj.media.artist'), m.artist]);
-    }
-    if (m.album) {
-        out.push([t('nj.media.album'), m.album]);
-    }
-    return out;
-});
+const mediaFacts = computed<[string, string][]>(() => mediaRows(mediaInfo.value, t));
 
 function count(tab: Tab): number | null {
     switch (tab) {
