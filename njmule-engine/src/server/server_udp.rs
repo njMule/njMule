@@ -16,6 +16,7 @@ use tokio::task::JoinHandle;
 use crate::net::traffic;
 use crate::net::udp_route::{self, UdpRoute};
 use crate::protocol::crypt::datagram_obfuscation;
+use crate::protocol::ed2k::server_nat_messages::PrNatMessage;
 use crate::protocol::packet::{Packet, protocol, udp_framing};
 use crate::server::server_route::ServerRoute;
 
@@ -67,6 +68,11 @@ impl ServerUdp {
     /// Sends `packet` to `to`, unless the route holds it.
     pub fn send(&self, to: SocketAddr, packet: &Packet) -> io::Result<()> {
         self.transmit(to, &udp_framing::encode(packet))
+    }
+
+    /// Sends a `PR_NAT` (`0xF1`) framed UDP rendezvous message to `to`.
+    pub fn send_pr_nat(&self, to: SocketAddr, message: &PrNatMessage) -> io::Result<()> {
+        self.transmit(to, &message.encode_datagram())
     }
 
     /// Sends `packet` along `route`: obfuscated with the server's key when the route has one.
@@ -139,6 +145,17 @@ async fn receive(socket: Arc<UdpSocket>, shared: Arc<Shared>, receiver: Receiver
         let Some((sender, payload)) = route.incoming(from, data) else {
             continue;
         };
+        if payload.first().copied() == Some(protocol::NAT) {
+            match PrNatMessage::decode_datagram(payload) {
+                Ok(message) => {
+                    if receiver.send((sender, message.to_packet())).is_err() {
+                        return;
+                    }
+                }
+                Err(_) => tracing::debug!("Dropping a malformed PR_NAT datagram from {sender}"),
+            }
+            continue;
+        }
         let key = (shared.keys.lock().unwrap_or_else(PoisonError::into_inner))(sender);
         match datagram_obfuscation::decode_from_server(payload, key) {
             Ok(received) if received.packet.protocol() == protocol::EDONKEY => {

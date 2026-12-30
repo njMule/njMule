@@ -1556,6 +1556,31 @@ impl Network {
             }
             Notice::Updated(server) => self.server_updated(&server),
             Notice::CallbackRequested(request) => self.callback_requested(&request, preferences),
+            Notice::ServerNatConfig(tags) => {
+                tracing::debug!("Server NAT-T config: token={}, proof={}", tags.token.is_some(), tags.proof_required);
+            }
+            Notice::LowIdHolePunchInfo(info) => {
+                tracing::debug!(
+                    "Server LowID hole-punch info: peer {}:{} role={:?}",
+                    Ipv4Addr::from(info.peer_ip),
+                    info.peer_udp_port,
+                    info.role
+                );
+            }
+            Notice::LowIdHolePunchFail(fail) => {
+                tracing::debug!("Server LowID hole-punch failed for target {}: reason {}", fail.target_id, fail.reason);
+            }
+            Notice::NatCallbackRequested(req) => {
+                tracing::debug!(
+                    "Server NAT callback requested from {}:{} (requester_id={})",
+                    Ipv4Addr::from(req.ip),
+                    req.udp_port,
+                    req.requester_id
+                );
+            }
+            Notice::NatWake(wake) => {
+                tracing::debug!("Server PR_NAT wake-up requested (families=0x{:02X})", wake.families);
+            }
             Notice::ServerList { server, servers } => {
                 if preferences.add_servers_from_server {
                     self.servers_learnt(&servers, &server_list::address_of(&server).to_string());

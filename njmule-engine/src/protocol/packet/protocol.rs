@@ -13,6 +13,8 @@ pub const KAD_PACKED: u8 = 0xE5;
 /// Reserved so that obfuscated UDP packets can be told apart from plain ones.
 pub const UDP_RESERVED_1: u8 = 0xA3;
 pub const UDP_RESERVED_2: u8 = 0xB2;
+/// Server-assisted NAT rendezvous protocol (UDP, big-endian endpoint framing).
+pub const NAT: u8 = 0xF1;
 
 /// The protocols that may start a plain TCP stream.
 pub const fn is_tcp(protocol: u8) -> bool {

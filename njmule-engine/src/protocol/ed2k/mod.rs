@@ -14,4 +14,5 @@ pub mod low_id_messages;
 pub mod nat_traversal_messages;
 pub mod server_datagrams;
 pub mod server_messages;
+pub mod server_nat_messages;
 pub mod source_exchange;

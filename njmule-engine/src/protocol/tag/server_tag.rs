@@ -23,6 +23,10 @@ pub const UDPKEY: u8 = 0x95;
 pub const UDPKEYIP: u8 = 0x96;
 pub const TCPPORTOBFUSCATION: u8 = 0x97;
 pub const UDPPORTOBFUSCATION: u8 = 0x98;
+/// Server requires HMAC-SHA256 proof in `SERVER_NATT_KEEPALIVE` (`0x9F`) when set to 1.
+pub const NATT_PROOF: u8 = 0xA9;
+/// 16-byte server-issued token authenticating `SERVER_NATT_KEEPALIVE` (`0x9F`) datagrams.
+pub const NATT_TOKEN: u8 = 0xAC;
 
 pub const USERS: &[u8] = b"users";
 pub const FILES: &[u8] = b"files";

@@ -39,6 +39,8 @@ pub const MOD_MISC_EXTENDED_SX: u32 = 1;
 pub const MOD_MISC_UTP_TRAVERSAL: u32 = 1 << 1;
 pub const MOD_MISC_IPV6: u32 = 1 << 2;
 pub const MOD_MISC_QUIC_TRAVERSAL: u32 = 1 << 4;
+/// Extended source exchange reader skips unknown tags and supports LowID route tags / buddy offers.
+pub const MOD_MISC_EXTXS_SKIPTAGS: u32 = 1 << 5;
 
 /// The client id of a client with no IPv4 address, reached over IPv6 only.
 pub const NO_IPV4: u32 = u32::MAX;
@@ -96,9 +98,14 @@ impl Hello {
     /// This greeting with our public IPv6 address, at which clients may reach us, and the extended source exchange,
     /// which carries the IPv6 addresses of sources.
     pub fn with_ipv6(&self, ours: &Ipv6Addr) -> Self {
-        let mut more = self.with_mod_options(MOD_MISC_IPV6 | MOD_MISC_EXTENDED_SX);
+        let mut more = self.with_mod_options(MOD_MISC_IPV6 | MOD_MISC_EXTENDED_SX | MOD_MISC_EXTXS_SKIPTAGS);
         more.tags.push(Tag::Hash { name: TagName::id(client_tag::MOD_IP_V6), value: ours.octets() });
         more
+    }
+
+    /// This greeting announcing extended source exchange and safe unknown-tag skipping (including LowID routes).
+    pub fn with_extended_source_exchange(&self) -> Self {
+        self.with_mod_options(MOD_MISC_EXTENDED_SX | MOD_MISC_EXTXS_SKIPTAGS)
     }
 
     /// This greeting saying that we reach firewalled clients, and are reached, through routers over uTP and QUIC.
@@ -233,6 +240,17 @@ impl Hello {
     /// Whether the client exchanges sources the extended way, IPv6 addresses included.
     pub fn supports_extended_source_exchange(&self) -> bool {
         self.mod_misc_options() & MOD_MISC_EXTENDED_SX != 0
+    }
+
+    /// Whether the client safely skips unknown tags in extended source exchange and honours LowID route tags / buddy
+    /// offers (`MOD_MISC_EXTXS_SKIPTAGS`, bit 5).
+    pub fn supports_extxs_skiptags(&self) -> bool {
+        self.mod_misc_options() & MOD_MISC_EXTXS_SKIPTAGS != 0
+    }
+
+    /// Whether the client supports QUIC-based router traversal (`MOD_MISC_QUIC_TRAVERSAL`, bit 4).
+    pub fn supports_quic_traversal(&self) -> bool {
+        self.mod_misc_options() & MOD_MISC_QUIC_TRAVERSAL != 0
     }
 
     /// The public IPv6 address the client gives, if it gives one peers on the Internet can reach.

@@ -41,12 +41,22 @@ opcodes! {
         SERVERSTATUS = 0x34,
         CALLBACKREQUESTED = 0x35,
         CALLBACK_FAIL = 0x36,
+        /// Server asks a LowID client to start a UDP NAT callback or wake up for a foreign requester.
+        NAT_CALLBACKREQUESTED = 0x37,
         SERVERMESSAGE = 0x38,
         IDCHANGE = 0x40,
         SERVERIDENT = 0x41,
         FOUNDSOURCES = 0x42,
         USERS_LIST = 0x43,
         FOUNDSOURCES_OBFU = 0x44,
+        /// Server wakes a LowID client to register on its NAT rendezvous UDP channel (`PR_NAT`).
+        NAT_WAKE = 0x46,
+        /// LowID client requests a server-mediated hole punch towards another LowID client.
+        LOWID_HOLEPUNCH_REQUEST = 0x60,
+        /// Server notifies both LowID peers of each other's observed UDP endpoints and role.
+        LOWID_HOLEPUNCH_INFO = 0x61,
+        /// Server reports that a LowID hole-punch request cannot be fulfilled.
+        LOWID_HOLEPUNCH_FAIL = 0x62,
     }
 }
 
@@ -64,11 +74,17 @@ opcodes! {
         GLOBFOUNDSOURCES = 0x9B,
         GLOBCALLBACKREQ = 0x9C,
         INVALID_LOWID = 0x9E,
+        /// LowID client UDP keepalive to keep its external UDP port mapping fresh on the server.
+        SERVER_NATT_KEEPALIVE = 0x9F,
         SERVER_LIST_REQ = 0xA0,
         SERVER_LIST_RES = 0xA1,
         SERVER_DESC_REQ = 0xA2,
         SERVER_DESC_RES = 0xA3,
         SERVER_LIST_REQ2 = 0xA4,
+        /// UDP NAT callback request (same-server or foreign-server when `our_id == 0`).
+        NAT_CALLBACKREQUEST = 0xA6,
+        /// Server UDP answer carrying the peer's observed UDP endpoint for a NAT callback.
+        NAT_CALLBACKREQUESTED_UDP = 0xA7,
     }
 }
 
@@ -148,6 +164,8 @@ opcodes! {
         MULTIPACKETANSWER_EXT2 = 0xB0,
         HASHSETREQUEST2 = 0xB1,
         HASHSETANSWER2 = 0xB2,
+        /// LowID client claims, or open client accepts/refuses, a Kad buddy slot over an open TCP link.
+        BUDDYCLAIM = 0xBD,
     }
 }
 
@@ -166,6 +184,8 @@ opcodes! {
         HOLEPUNCH = 0xA1,
         /// A buddy tells a rendezvous requester the address it sees the target at.
         NATT_ENDPOINT_HINT = 0xAA,
+        /// Peer echoes back the source IPv4/UDP port of an undecodable datagram (split TCP/UDP NAT detection).
+        NATT_ADDR_ECHO = 0xAB,
         PORTTEST = 0xFE,
     }
 }
@@ -199,5 +219,20 @@ opcodes! {
         PING = 0x60,
         PONG = 0x61,
         FIREWALLUDP = 0x62,
+    }
+}
+
+opcodes! {
+    /// Server-assisted NAT rendezvous over UDP ([`NAT`](crate::protocol::packet::protocol::NAT)).
+    nat {
+        SYNC = 0xE1,
+        REGISTER = 0xE4,
+        FAILED = 0xE5,
+        KEEPALIVE = 0xE6,
+        SYNC_EX = 0xE7,
+        PING = 0xE8,
+        SYNC2 = 0xE9,
+        REGISTER_ACK_V6 = 0xEC,
+        SYNC_IPV6 = 0xED,
     }
 }

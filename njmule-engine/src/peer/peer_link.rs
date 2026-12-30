@@ -37,7 +37,11 @@ pub fn side_of(packet: &Packet) -> Side {
         protocol::EMULE
             if matches!(
                 opcode,
-                extended::BUDDYPING | extended::BUDDYPONG | extended::CALLBACK | extended::REASKCALLBACKTCP
+                extended::BUDDYPING
+                    | extended::BUDDYPONG
+                    | extended::CALLBACK
+                    | extended::REASKCALLBACKTCP
+                    | extended::BUDDYCLAIM
             ) =>
         {
             Side::Buddy
