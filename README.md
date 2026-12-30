@@ -72,6 +72,8 @@ minisign signature and software bill of materials; the Docker image is on the
 Then follow the [first start](https://njmule.github.io/njMule/docs/getting-started/first-run), and
 [check your download](https://njmule.github.io/njMule/docs/getting-started/verify-downloads) if you
 like. The executables are not code-signed yet: Windows SmartScreen and macOS Gatekeeper ask once.
+Windows code signing will come from SignPath Foundation: see the
+[Code signing policy](https://njmule.github.io/njMule/docs/about/code-signing).
 
 ### Quick start with Docker
 

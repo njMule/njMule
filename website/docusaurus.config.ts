@@ -180,6 +180,7 @@ const config: Config = {
                     items: [
                         { label: 'Changelog', to: '/docs/about/changelog' },
                         { label: 'License and credits', to: '/docs/about/license' },
+                        { label: 'Code signing policy', to: '/docs/about/code-signing' },
                         { label: 'Buy me a coffee', href: 'https://buymeacoffee.com/scoppolap' },
                     ],
                 },

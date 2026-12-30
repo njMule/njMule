@@ -1038,6 +1038,9 @@ function Install(): ReactNode {
                     <Link to="/docs/getting-started/verify-downloads">
                         How to check a download <NjIcon name="ARROW_FORWARD" size={18} />
                     </Link>
+                    <Link to="/docs/about/code-signing">
+                        Code signing policy <NjIcon name="ARROW_FORWARD" size={18} />
+                    </Link>
                     <Link href={`${REPOSITORY}/releases`}>
                         Every version on GitHub <NjIcon name="OPEN_EXTERNAL" size={18} />
                     </Link>
