@@ -3,6 +3,8 @@
 
 //! Files: their hashes and parts.
 
+pub mod archive_listing;
+pub mod archive_recovery;
 pub mod cancelled_files;
 pub mod comment_filter;
 pub mod container_sniffer;

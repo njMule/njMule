@@ -20,7 +20,7 @@ import {
     DropdownMenuTrigger,
 } from 'reka-ui';
 import { computed, ref, shallowRef, watch } from 'vue';
-import { answer, api, type Schemas } from '../../api/client';
+import { ApiError, answer, api, type Schemas } from '../../api/client';
 import { CONFIDENCE_META, confidenceReasonsText, isFlagged } from '../../confidence';
 import ClientFilesDialog from '../../dialogs/ClientFilesDialog.vue';
 import { filesHere, preview } from '../../files';
@@ -30,7 +30,7 @@ import { categories, folders, sources, type Download, type Source } from '../../
 import { withShortcutKey } from '../../places';
 import type { Platform } from '../../platform';
 import { guest } from '../../role';
-import { problem } from '../../toasts';
+import { message, problem } from '../../toasts';
 import {
     headActions,
     kindIcon,
@@ -74,14 +74,16 @@ import Country from './Country.vue';
 const props = defineProps<{ chosen: Download[]; platform: Platform }>();
 const emit = defineEmits<{ close: []; comment: [download: Download] }>();
 
-type Tab = 'sources' | 'facts' | 'names' | 'comments';
+type Tab = 'sources' | 'facts' | 'names' | 'comments' | 'archive';
 type Comment = Schemas['Comment'];
+type ArchiveListing = Schemas['ArchiveListing'];
 
 const TABS: { tab: Tab; key: string }[] = [
     { tab: 'sources', key: 'IDS_DL_SOURCES' },
     { tab: 'facts', key: 'IDS_DETAILS' },
     { tab: 'names', key: 'IDS_SOURCENAMES' },
     { tab: 'comments', key: 'IDS_COMMENT' },
+    { tab: 'archive', key: 'nj.archive.tab' },
 ];
 const ACTIONS: Record<HeadAction, { key: string; icon: 'PAUSE' | 'PLAY' | 'STOP' | 'PERSON_ADD' | 'FOLDER_OPEN' }> = {
     pause: { key: 'IDS_DL_PAUSE', icon: 'PAUSE' },
@@ -103,6 +105,10 @@ const NAME_END = 12;
 const tab = ref<Tab>('sources');
 const parts = shallowRef<Schemas['PartMap'] | null>(null);
 const comments = shallowRef<Comment[] | null>(null);
+const archive = shallowRef<ArchiveListing | null>(null);
+const archiveLoading = ref(false);
+const archiveError = ref('');
+const recoveringArchive = ref(false);
 const pickedSource = ref<string | null>(null);
 const pickedName = ref<string | null>(null);
 const newName = ref('');
@@ -200,6 +206,8 @@ function count(tab: Tab): number | null {
             return names.value.length;
         case 'comments':
             return comments.value?.length ?? null;
+        case 'archive':
+            return archive.value?.entries.length ?? null;
         default:
             return null;
     }
@@ -232,8 +240,13 @@ watch(
         pickedSource.value = null;
         pickedName.value = null;
         comments.value = null;
+        archive.value = null;
+        archiveError.value = '';
         if (hash === undefined) {
             return;
+        }
+        if (tab.value === 'archive') {
+            void loadArchive(hash);
         }
         if (hash !== renaming) {
             renaming = hash;
@@ -331,6 +344,53 @@ async function renameShown(): Promise<void> {
     const name = newName.value.trim();
     if (one.value !== null && name !== '') {
         await rename(one.value, name);
+    }
+}
+
+const canRecoverArchive = computed(() => {
+    const kind = archive.value?.kind;
+    return !guest && (kind === 'zip' || kind === 'tar' || kind === 'rar' || kind === 'iso');
+});
+
+async function loadArchive(hash: string): Promise<void> {
+    archiveLoading.value = true;
+    archiveError.value = '';
+    try {
+        const result = await answer(api().GET('/downloads/{hash}/archive', { params: { path: { hash } } }));
+        if (one.value?.hash === hash) {
+            archive.value = result;
+        }
+    } catch (e) {
+        if (one.value?.hash === hash) {
+            archive.value = null;
+            archiveError.value = e instanceof ApiError ? e.message : String(e);
+        }
+    } finally {
+        archiveLoading.value = false;
+    }
+}
+
+watch(tab, (now) => {
+    if (now === 'archive' && one.value !== null && archive.value === null && !archiveLoading.value) {
+        void loadArchive(one.value.hash);
+    }
+});
+
+async function recoverArchiveCopy(): Promise<void> {
+    const d = one.value;
+    if (d === null || recoveringArchive.value) {
+        return;
+    }
+    recoveringArchive.value = true;
+    try {
+        const report = await answer(
+            api().POST('/downloads/{hash}/archive/recover', { params: { path: { hash: d.hash } } }),
+        );
+        message(t('nj.archive.recovered', report.fileName, report.recoveredEntries));
+    } catch (e) {
+        problem(e instanceof ApiError ? e.message : String(e));
+    } finally {
+        recoveringArchive.value = false;
     }
 }
 
@@ -671,7 +731,7 @@ defineExpose({ neededHeight });
                         </button>
                     </div>
                 </div>
-                <div v-else class="details-page">
+                <div v-else-if="tab === 'comments'" class="details-page">
                     <ul class="comment-list">
                         <li v-if="(comments ?? []).length === 0" class="muted">{{ t('IDS_CMT_NONE') }}</li>
                         <li v-for="(c, i) in comments ?? []" :key="i">
@@ -689,6 +749,66 @@ defineExpose({ neededHeight });
                             <Icon name="COMMENT" />{{ t('IDS_CMT_ADD') }}
                         </button>
                     </div>
+                </div>
+                <div v-else class="details-page">
+                    <div class="buttons">
+                        <button class="button" type="button" :disabled="archiveLoading" @click="loadArchive(one.hash)">
+                            <Icon name="REFRESH" />{{ t('nj.archive.refresh') }}
+                        </button>
+                        <button
+                            v-if="!guest"
+                            class="button"
+                            type="button"
+                            :disabled="!canRecoverArchive || recoveringArchive"
+                            @click="recoverArchiveCopy"
+                        >
+                            <Icon name="FILE_ARCHIVE" />{{ t('nj.archive.recover') }}
+                        </button>
+                        <span v-if="archive && archive.kind !== 'unknown'" class="state-chip neutral">
+                            <Icon name="FILE_ARCHIVE" />{{ archive.kind.toUpperCase() }}
+                        </span>
+                    </div>
+                    <p v-if="archiveError" class="details-note danger">
+                        <Icon name="ERROR" /><span>{{ archiveError }}</span>
+                    </p>
+                    <p v-else-if="archive?.note" class="muted small">{{ archive.note }}</p>
+                    <div
+                        v-if="archive && archive.entries.length > 0"
+                        class="names"
+                        role="grid"
+                        :aria-label="t('nj.archive.tab')"
+                    >
+                        <div class="names-head" role="row">
+                            <span role="columnheader">{{ t('IDS_DL_FILENAME') }}</span>
+                            <span role="columnheader" class="count">{{ t('IDS_DL_SIZE') }}</span>
+                        </div>
+                        <div class="names-body">
+                            <div
+                                v-for="(entry, idx) in archive.entries"
+                                :key="`${entry.name}-${idx}`"
+                                class="names-row"
+                                role="row"
+                            >
+                                <span class="name-cell" role="gridcell">
+                                    <Icon v-if="entry.isDirectory" name="FOLDER_OPEN" />
+                                    <FileIcon v-else :name="entry.name" />
+                                    <span class="ellipsis" dir="auto">{{ entry.name }}</span>
+                                    <span v-if="entry.encrypted" class="state-chip neutral">
+                                        <Icon name="LOCK" />{{ t('nj.archive.encrypted') }}
+                                    </span>
+                                    <span v-if="!entry.complete" class="state-chip neutral">
+                                        <Icon name="HOURGLASS" />{{ t('nj.archive.partial') }}
+                                    </span>
+                                </span>
+                                <span class="count" role="gridcell" dir="ltr">
+                                    {{ entry.isDirectory ? '—' : size(entry.size) }}
+                                </span>
+                            </div>
+                        </div>
+                    </div>
+                    <p v-else-if="!archiveLoading && !archiveError" class="muted">
+                        {{ t('nj.archive.empty') }}
+                    </p>
                 </div>
             </div>
         </template>

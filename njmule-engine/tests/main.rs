@@ -38,6 +38,7 @@ mod api_reader_test;
 mod api_specification_test;
 mod app_directories_test;
 mod apply_plan_test;
+mod archive_preview_test;
 mod archives_test;
 mod arr_bridge_test;
 mod atomic_files_test;
