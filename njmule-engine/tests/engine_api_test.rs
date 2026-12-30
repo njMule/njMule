@@ -108,6 +108,12 @@ async fn should_refuse_adding_a_download_for_a_file_that_is_already_shared() {
     api.then_it_is_refused_as_already_shared(outcome, "shared.bin").await;
 }
 
+#[test]
+fn should_format_add_download_errors() {
+    assert_eq!(AddDownloadError::AlreadyShared("film.mkv".to_owned()).to_string(), "Already shared: film.mkv");
+    assert_eq!(AddDownloadError::Failed("disk full".to_owned()).to_string(), "disk full");
+}
+
 #[tokio::test]
 async fn should_rate_a_lookalike_of_a_search_result_marked_as_spam() {
     let mut api = EngineApi::new();

@@ -1353,6 +1353,17 @@ async fn should_tell_its_name_and_version_with_a_trailing_slash() {
 }
 
 #[tokio::test]
+async fn should_tell_its_name_and_version_with_a_trailing_slash_and_query() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("GET", "/api/v1/?from=ui", "").await;
+
+    api.then_the_status_is(200);
+    api.then_the_body_contains(&["\"name\":\"njMule\"", "\"api\":1"]);
+}
+
+#[tokio::test]
 async fn should_refuse_post_on_the_api_root_with_a_trailing_slash() {
     let mut api = Api::new();
     api.given_the_api_runs().await;
@@ -1377,6 +1388,16 @@ async fn should_skip_already_shared_files_when_adding_downloads() {
 }
 
 #[tokio::test]
+async fn should_report_server_error_when_adding_a_download_fails() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("POST", "/api/v1/downloads", &format!("{{\"links\":[\"{LINK}\"]}}")).await;
+
+    api.then_the_status_is(500);
+}
+
+#[tokio::test]
 async fn should_refuse_downloading_an_already_shared_search_result_with_conflict() {
     let mut api = Api::new();
     api.given_the_api_runs().await;
@@ -1391,6 +1412,20 @@ async fn should_refuse_downloading_an_already_shared_search_result_with_conflict
 
     api.then_the_status_is(409);
     api.then_the_body_contains(&["Already shared"]);
+}
+
+#[tokio::test]
+async fn should_report_server_error_when_downloading_a_search_result_fails() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_searches_as(7);
+    api.given_a_search_started("{\"query\":\"talk\",\"scope\":\"kad\"}", "\"id\":7").await;
+    api.given_the_engine_finds(7, "talk.bin");
+    api.given_the_results_came("/api/v1/searches/7", "talk.bin").await;
+
+    api.when_called("POST", "/api/v1/searches/7/download", &format!("{{\"hash\":\"{HASH}\"}}")).await;
+
+    api.then_the_status_is(500);
 }
 
 #[tokio::test]
