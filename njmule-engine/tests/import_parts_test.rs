@@ -191,7 +191,182 @@ async fn should_import_parts_and_scan_local_copies_via_rest_api() {
         .body(Body::from(r#"{"paths":["relative/folder"]}"#))
         .unwrap();
     bad.extensions_mut().insert(Caller::Admin);
-    assert_eq!(app.oneshot(bad).await.unwrap().status(), StatusCode::BAD_REQUEST);
+    assert_eq!(app.clone().oneshot(bad).await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+    // 5. Invalid download hash and unknown download hash return 400 / 404.
+    let mut bad_hash = Request::builder()
+        .method(Method::POST)
+        .uri("/downloads/not-a-hash/import-parts")
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "path": src1.to_string_lossy() })).unwrap()))
+        .unwrap();
+    bad_hash.extensions_mut().insert(Caller::Admin);
+    assert_eq!(app.clone().oneshot(bad_hash).await.unwrap().status(), StatusCode::BAD_REQUEST);
+
+    let missing_hex = "00112233445566778899AABBCCDDEEFF";
+    let mut not_found = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/downloads/{missing_hex}/import-parts"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "path": src1.to_string_lossy() })).unwrap()))
+        .unwrap();
+    not_found.extensions_mut().insert(Caller::Admin);
+    assert_eq!(app.clone().oneshot(not_found).await.unwrap().status(), StatusCode::NOT_FOUND);
+
+    // 6. Multi-part download without hash set recovers its hash set and parts via REST API.
+    let mp_size = (njmule_engine::files::hash::ed2k::PARTSIZE as usize) + 1024;
+    let mut mp_data = vec![0x77u8; mp_size];
+    for (idx, b) in mp_data.iter_mut().enumerate().skip(njmule_engine::files::hash::ed2k::PARTSIZE as usize) {
+        *b = (idx & 0xFF) as u8;
+    }
+    let part0 = njmule_engine::files::hash::ed2k::md4(&mp_data[..njmule_engine::files::hash::ed2k::PARTSIZE as usize]);
+    let part1 = njmule_engine::files::hash::ed2k::md4(&mp_data[njmule_engine::files::hash::ed2k::PARTSIZE as usize..]);
+    let mp_root = njmule_engine::files::hash::ed2k::file_hash(&[part0, part1]).unwrap();
+    let mp_src = temp.path().join("multipart.bin");
+    fs::write(&mp_src, &mp_data).unwrap();
+    engine.add_download(FileLink::of("mp.bin", mp_size as u64, mp_root).unwrap(), Some(true)).await.unwrap();
+
+    let mp_hex = data_encoding::HEXUPPER.encode(&mp_root);
+    let mut req_mp = Request::builder()
+        .method(Method::POST)
+        .uri(format!("/downloads/{mp_hex}/import-parts"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(serde_json::to_vec(&json!({ "path": mp_src.to_string_lossy() })).unwrap()))
+        .unwrap();
+    req_mp.extensions_mut().insert(Caller::Admin);
+    assert!(matches!(app.clone().oneshot(req_mp).await.unwrap().status(), StatusCode::OK | StatusCode::ACCEPTED));
+
+    for _ in 0..80 {
+        let mut sreq =
+            Request::builder().method(Method::GET).uri("/downloads/import-status").body(Body::empty()).unwrap();
+        sreq.extensions_mut().insert(Caller::Admin);
+        let sres = app.clone().oneshot(sreq).await.unwrap();
+        let status: Value =
+            serde_json::from_slice(&axum::body::to_bytes(sres.into_body(), 1024 * 1024).await.unwrap()).unwrap();
+        if status["running"] == false {
+            assert_eq!(status["importedParts"], 2);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 
     engine.stop().await;
+}
+
+#[test]
+fn should_cover_multipart_hashset_discovery_partial_matches_and_edge_cases() {
+    use njmule_engine::files::hash::ed2k;
+
+    let temp = TempDir::new().unwrap();
+    let cancel = AtomicBool::new(false);
+
+    // Empty source file is rejected.
+    let empty_file = temp.path().join("empty.bin");
+    fs::write(&empty_file, []).unwrap();
+    let dummy_target = ImportPartsTarget {
+        hash: [1u8; 16],
+        name: "dummy.bin".to_owned(),
+        size: 1024,
+        part_hashes: Vec::new(),
+        missing_parts: vec![0],
+    };
+    assert!(import_parts::scan_matching_parts(&empty_file, &dummy_target, &cancel, |_| {}, |_| Ok(())).is_err());
+
+    // Build a two-part file (PARTSIZE + 2048 bytes).
+    let part_len = ed2k::PARTSIZE as usize;
+    let total_len = part_len + 2048;
+    let mut full_data = vec![0xA5u8; total_len];
+    for b in &mut full_data[part_len..] {
+        *b = 0x5A;
+    }
+    let h0 = ed2k::md4(&full_data[..part_len]);
+    let h1 = ed2k::md4(&full_data[part_len..]);
+    let root = ed2k::file_hash(&[h0, h1]).unwrap();
+
+    let scan_dir = temp.path().join("multi_scan");
+    fs::create_dir_all(&scan_dir).unwrap();
+    let full_copy = scan_dir.join("full.bin");
+    fs::write(&full_copy, &full_data).unwrap();
+
+    // Partial copy: part 0 matches, part 1 differs.
+    let mut partial_data = full_data.clone();
+    partial_data[part_len] ^= 0xFF;
+    let partial_copy = scan_dir.join("partial.bin");
+    fs::write(&partial_copy, &partial_data).unwrap();
+
+    // Truncated copy (smaller than total_len).
+    let short_copy = temp.path().join("short.bin");
+    fs::write(&short_copy, &full_data[..1024]).unwrap();
+
+    // 1. Multi-part target without hash set: wrong size and wrong root fail cleanly.
+    let no_hashset_target = ImportPartsTarget {
+        hash: root,
+        name: "multi.bin".to_owned(),
+        size: total_len as u64,
+        part_hashes: Vec::new(),
+        missing_parts: vec![0, 1],
+    };
+    assert!(import_parts::scan_matching_parts(&short_copy, &no_hashset_target, &cancel, |_| {}, |_| Ok(())).is_err());
+    assert!(import_parts::scan_matching_parts(&partial_copy, &no_hashset_target, &cancel, |_| {}, |_| Ok(())).is_err());
+
+    // 2. Same-size exact copy recovers the hash set and imports both parts.
+    let mut parts_got = Vec::new();
+    let report = import_parts::scan_matching_parts(
+        &full_copy,
+        &no_hashset_target,
+        &cancel,
+        |_| {},
+        |p| {
+            parts_got.push(p.part);
+            Ok(())
+        },
+    )
+    .unwrap();
+    assert_eq!(report.discovered_hash_set, Some(vec![h0, h1]));
+    assert_eq!(report.imported_parts, 2);
+    assert_eq!(parts_got, vec![0, 1]);
+
+    // 3. Target with hash set and short/out-of-range parts skips them cleanly.
+    let with_hashset = ImportPartsTarget {
+        hash: root,
+        name: "multi.bin".to_owned(),
+        size: total_len as u64,
+        part_hashes: vec![h0, h1],
+        missing_parts: vec![0, 1, 5],
+    };
+    let short_report =
+        import_parts::scan_matching_parts(&short_copy, &with_hashset, &cancel, |_| {}, |_| Ok(())).unwrap();
+    assert_eq!(short_report.imported_parts, 0);
+    assert_eq!(short_report.skipped_parts, 3);
+
+    // 4. LocalCopyScan: empty target list returns immediately; multi-part scan finds both full & partial matches.
+    let empty_scan = local_copy_scan::scan_folders(std::slice::from_ref(&scan_dir), &[], &cancel, |_| {});
+    assert_eq!(empty_scan.scanned_files, 0);
+
+    let scan_full = local_copy_scan::scan_folders(
+        std::slice::from_ref(&scan_dir),
+        std::slice::from_ref(&no_hashset_target),
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(scan_full.matches.len(), 1);
+    assert!(scan_full.matches[0].full_match);
+    assert_eq!(scan_full.matches[0].discovered_hash_set, Some(vec![h0, h1]));
+
+    let scan_partial = local_copy_scan::scan_folders(
+        std::slice::from_ref(&scan_dir),
+        std::slice::from_ref(&with_hashset),
+        &cancel,
+        |_| {},
+    );
+    assert_eq!(scan_partial.matches.len(), 2);
+    assert!(scan_partial.matches.iter().any(|m| m.full_match));
+    assert!(scan_partial.matches.iter().any(|m| !m.full_match));
+
+    // 5. Exact PARTSIZE multiple appends EMPTY_PART_HASH.
+    let exact_one_part = temp.path().join("exact_part.bin");
+    fs::write(&exact_one_part, &full_data[..part_len]).unwrap();
+    let mut f = fs::File::open(&exact_one_part).unwrap();
+    let exact_hashes = import_parts::hash_file_parts(&mut f, ed2k::PARTSIZE, &cancel).unwrap();
+    assert_eq!(exact_hashes, vec![h0, ed2k::EMPTY_PART_HASH]);
 }

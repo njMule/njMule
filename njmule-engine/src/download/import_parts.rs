@@ -9,8 +9,6 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use md4::{Digest, Md4};
-
 use crate::files::hash::ed2k;
 
 /// Snapshot of an incomplete download needed to verify and import missing parts off-thread.
@@ -140,7 +138,7 @@ pub fn scan_matching_parts(
         file.seek(SeekFrom::Start(offset)).map_err(|e| format!("seek failed at {offset}: {e}"))?;
         let mut buf = vec![0u8; len];
         file.read_exact(&mut buf).map_err(|e| format!("read failed for part {part}: {e}"))?;
-        let actual: [u8; 16] = Md4::digest(&buf).into();
+        let actual = ed2k::md4(&buf);
         if actual == expected {
             on_match(VerifiedPart { part, offset, data: buf })?;
             imported_parts = imported_parts.saturating_add(1);
@@ -168,31 +166,31 @@ pub fn hash_file_parts(file: &mut File, size: u64, cancel: &AtomicBool) -> Resul
     file.seek(SeekFrom::Start(0)).map_err(|e| format!("seek failed: {e}"))?;
     let mut hashes = Vec::new();
     let mut remaining = size;
-    let mut chunk = vec![0u8; 256 * 1024];
+    let mut part_buf = Vec::new();
     while remaining > 0 {
         if cancel.load(Ordering::Relaxed) {
             return Ok(Vec::new());
         }
-        let mut part_left = remaining.min(ed2k::PARTSIZE);
-        let mut hasher = Md4::new();
-        while part_left > 0 {
+        let part_len = usize::try_from(remaining.min(ed2k::PARTSIZE)).unwrap_or(0);
+        part_buf.resize(part_len, 0);
+        let mut filled = 0usize;
+        while filled < part_len {
             if cancel.load(Ordering::Relaxed) {
                 return Ok(Vec::new());
             }
-            let want = usize::try_from(part_left).unwrap_or(chunk.len()).min(chunk.len());
-            let Some(buf) = chunk.get_mut(..want) else {
+            let step = (part_len.saturating_sub(filled)).min(256 * 1024);
+            let Some(slice) = part_buf.get_mut(filled..filled.saturating_add(step)) else {
                 break;
             };
-            file.read_exact(buf).map_err(|e| format!("read failed while hashing: {e}"))?;
-            hasher.update(buf);
-            part_left = part_left.saturating_sub(want as u64);
+            file.read_exact(slice).map_err(|e| format!("read failed while hashing: {e}"))?;
+            filled = filled.saturating_add(step);
         }
-        hashes.push(hasher.finalize().into());
-        remaining = remaining.saturating_sub(remaining.min(ed2k::PARTSIZE));
+        hashes.push(ed2k::md4(&part_buf));
+        remaining = remaining.saturating_sub(part_len as u64);
     }
     if size > 0 && size.checked_rem(ed2k::PARTSIZE) == Some(0) {
         // Standard eD2K trailing empty-part MD4 hash for exact multiples of PARTSIZE.
-        hashes.push(Md4::digest([]).into());
+        hashes.push(ed2k::EMPTY_PART_HASH);
     }
     Ok(hashes)
 }
