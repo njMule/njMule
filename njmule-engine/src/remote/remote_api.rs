@@ -46,6 +46,7 @@ use crate::config::schedule::Schedule;
 use crate::engine::NotesError;
 use crate::engine::ip_filter_lists;
 use crate::engine::network::{ConnectError, MoreAnswer};
+use crate::files::{archive_listing, archive_recovery};
 use crate::remote::api_specification::{self, ApiSpecification};
 use crate::remote::conversations::Conversations;
 use crate::remote::desktop_integration::{Change as DesktopChange, DesktopError, DesktopIntegration};
@@ -125,7 +126,7 @@ const SECONDS_IN_A_MINUTE: usize = 60;
 
 // What a guest of the web interface may read: the transfers, the searches made, the servers, Kad and the statistics;
 // never the settings, the log, the chats, the shared files or the files' data.
-const GUEST_READS: [&str; 18] = [
+const GUEST_READS: [&str; 19] = [
     "getApi",
     "getStatus",
     "getLimits",
@@ -134,6 +135,7 @@ const GUEST_READS: [&str; 18] = [
     "listDownloads",
     "getDownload",
     "getDownloadParts",
+    "getDownloadArchive",
     "listPeerComments",
     "listSources",
     "listUploads",
@@ -337,6 +339,8 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/downloads/{hash}/stop", post(stop_download::<E>))
         .route("/downloads/{hash}/restore", post(restore_download::<E>))
         .route("/downloads/{hash}/parts", get(download_parts::<E>))
+        .route("/downloads/{hash}/archive", get(download_archive::<E>))
+        .route("/downloads/{hash}/archive/recover", post(recover_download_archive::<E>))
         .route("/downloads/{hash}/data", get(download_data::<E>))
         .route("/downloads/{hash}/comments", get(peer_comments::<E>))
         .route("/downloads/{hash}/preview", get(stream_download_preview::<E>).put(set_download_preview::<E>))
@@ -1940,6 +1944,53 @@ async fn download_parts<E: NjMuleEngine>(
 ) -> Result<Json<Value>, ApiError> {
     let info = known_download(&engine, file_hash(&hash)?).await?;
     Ok(Json(api_json::download_parts(&info)))
+}
+
+/// Lists the entries inside a downloaded or partial archive without modifying the `.part` file.
+async fn download_archive<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let parsed = file_hash(&hash)?;
+    let info = known_download(&engine, parsed).await?;
+    let target = engine
+        .preview_target(parsed, false)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Download data is not available yet."))?;
+    let missing = if target.complete { Vec::new() } else { info.parts.missing.clone() };
+    let path = target.path;
+    let name = target.name;
+    let size = target.size;
+    let listing = tokio::task::spawn_blocking(move || archive_listing::inspect_archive(&path, &name, size, &missing))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Archive inspection failed: {e}")))?
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot inspect archive: {e}")))?;
+    Ok(Json(api_json::archive_listing(&listing)))
+}
+
+/// Non-destructively recovers intact entries of a partial or complete archive to `<stem>-rec.<ext>`.
+async fn recover_download_archive<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let parsed = file_hash(&hash)?;
+    let info = known_download(&engine, parsed).await?;
+    let target = engine
+        .preview_target(parsed, false)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Download data is not available yet."))?;
+    let missing = if target.complete { Vec::new() } else { info.parts.missing.clone() };
+    let path = target.path;
+    let name = target.name;
+    let size = target.size;
+    let target_dir = engine.directories().downloads.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        archive_recovery::recover_archive(&path, &target_dir, &name, size, &missing)
+    })
+    .await
+    .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Archive recovery task failed: {e}")))?
+    .map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
+    Ok(Json(api_json::archive_recovery(&report)))
 }
 
 // A download as it is now; an unknown one is not found.

@@ -970,6 +970,42 @@ paths:
           $ref: "#/components/responses/NotFound"
         default:
           $ref: "#/components/responses/Error"
+  /downloads/{hash}/archive:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: getDownloadArchive
+      tags: [downloads]
+      summary: Gap-aware content listing of a partial or complete archive download.
+      responses:
+        "200":
+          description: Detected archive kind and discovered file entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveListing"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
+  /downloads/{hash}/archive/recover:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    post:
+      operationId: recoverDownloadArchive
+      tags: [downloads]
+      summary: Recovers intact entries from an archive download into a separate `<stem>-rec.<ext>` copy in incoming.
+      responses:
+        "200":
+          description: Recovery summary with the newly created copy's path and recovered entry counts.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArchiveRecovery"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
   /downloads/{hash}/preview:
     parameters:
       - $ref: "#/components/parameters/Hash"
@@ -4649,3 +4685,72 @@ components:
       properties:
         download:
           $ref: "#/components/schemas/Download"
+    ArchiveKind:
+      type: string
+      enum: [zip, tar, rar, "7z", iso, unknown]
+    ArchiveEntry:
+      type: object
+      required: [name, size, isDirectory, encrypted, complete]
+      properties:
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+        packedSize:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        isDirectory:
+          type: boolean
+        encrypted:
+          type: boolean
+        crc:
+          type: string
+          nullable: true
+        offset:
+          type: integer
+          format: int64
+          minimum: 0
+          nullable: true
+        complete:
+          type: boolean
+    ArchiveListing:
+      type: object
+      required: [kind, partial, truncated, entries]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ArchiveKind"
+        partial:
+          type: boolean
+        truncated:
+          type: boolean
+        note:
+          type: string
+          nullable: true
+        entries:
+          type: array
+          items:
+            $ref: "#/components/schemas/ArchiveEntry"
+    ArchiveRecovery:
+      type: object
+      required: [kind, fileName, outputPath, recoveredEntries, skippedEntries, bytesWritten]
+      properties:
+        kind:
+          $ref: "#/components/schemas/ArchiveKind"
+        fileName:
+          type: string
+        outputPath:
+          type: string
+        recoveredEntries:
+          type: integer
+          minimum: 0
+        skippedEntries:
+          type: integer
+          minimum: 0
+        bytesWritten:
+          type: integer
+          format: int64
+          minimum: 0

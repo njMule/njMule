@@ -37,6 +37,8 @@ use crate::api::upload_info::{BanInfo, UploadInfo};
 use crate::config::bind_interface::Candidate;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule, time_text};
+use crate::files::archive_listing::ArchiveListing;
+use crate::files::archive_recovery::RecoveryReport;
 use crate::files::container_sniffer::ContainerVerdict;
 use crate::files::file_types;
 use crate::files::part_file::PartMap;
@@ -904,4 +906,43 @@ pub fn friend(friend: &Friend) -> Value {
 /// The friend served before anyone else, null for none.
 pub fn friend_slot(friend: Option<[u8; 16]>) -> Value {
     json!({"userHash": friend.as_ref().map(hash)})
+}
+
+/// Gap-aware listing of an archive's entries (complete or partial download).
+pub fn archive_listing(listing: &ArchiveListing) -> Value {
+    let entries: Vec<Value> = listing
+        .entries
+        .iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "size": entry.size,
+                "packedSize": entry.packed_size,
+                "isDirectory": entry.is_directory,
+                "encrypted": entry.encrypted,
+                "crc": entry.crc.map(|c| format!("{c:08X}")),
+                "offset": entry.offset,
+                "complete": entry.complete,
+            })
+        })
+        .collect();
+    json!({
+        "kind": listing.kind.name(),
+        "partial": listing.partial,
+        "truncated": listing.truncated,
+        "note": listing.note,
+        "entries": entries,
+    })
+}
+
+/// Outcome of non-destructive archive recovery into `<stem>-rec.<ext>`.
+pub fn archive_recovery(report: &RecoveryReport) -> Value {
+    json!({
+        "kind": report.kind.name(),
+        "fileName": report.file_name,
+        "outputPath": report.output_path.to_string_lossy(),
+        "recoveredEntries": report.recovered_entries,
+        "skippedEntries": report.skipped_entries,
+        "bytesWritten": report.bytes_written,
+    })
 }
