@@ -12,8 +12,9 @@ Design notes live in `docs/`, which is **local only**: it is git-ignored by the 
 decision and must never be committed.
 
 **Language: everything in the repository is written in English** — source code, comments, commit
-messages, PR texts, documentation (`docs/`, README, changelog). Only the UI translations (the
-`emule[_<lang>].properties` and `nj[_<lang>].properties` bundles) are in other languages.
+messages, PR texts, documentation (`docs/`, `README.md`, changelog). Only the UI translations (the
+`emule[_<lang>].properties` and `nj[_<lang>].properties` bundles) and the localised README files
+(`i18n/README.<lang>.md`) are in other languages.
 
 ## Git conventions (mandatory)
 
