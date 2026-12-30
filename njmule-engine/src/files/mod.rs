@@ -17,4 +17,5 @@ pub mod part_file;
 pub mod part_file_storage;
 pub mod share_exclude;
 pub mod shared_files;
+pub mod similar_names;
 pub mod source_availability;

@@ -12,6 +12,16 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- UX & runtime tuning improvements:
+  - **Mass rename** dialog (`MassRenameDialog.vue`, `mass-rename.ts`) for batch-renaming shared
+    files and unfinished downloads with prefix/suffix, plain/regex find-and-replace, separator
+    cleanup, case transforms, sequential numbering, live preview and collision checks.
+  - **Similar file name lookup** (`files/similar_names.rs`, trigram Dice + containment) exposed at
+    `GET /api/v1/files/similar`.
+  - **Desktop taskbar / Dock progress bar** wired through Tauri's native window progress API while
+    downloads are active (Windows `ITaskbarList3`, macOS Dock, Linux D-Bus launcher).
+  - **Dynamic TCP send-buffer sizer** (`net/send_buffer_sizer.rs`, `SO_SNDBUF` up to 8 MiB via
+    `socket2::SockRef`) and lightweight **`HeartbeatWatchdog`** stall detector.
 - Server-assisted NAT traversal and extended source exchange (`ExtSX`):
   - Wire codecs for same-server LowID hole punching (`0x60`/`0x61`/`0x62` + `0x9F` plain, token
     and HMAC-SHA256 proof keepalives), Lugdunum and foreign-server NAT callbacks

@@ -48,6 +48,7 @@ import { kindIcon } from '../transfers';
 import CollectionCreateDialog from '../dialogs/CollectionCreateDialog.vue';
 import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
+import MassRenameDialog from '../dialogs/MassRenameDialog.vue';
 import DataTable, { type ColumnMeta } from '../ui/DataTable.vue';
 import EmptyState from '../ui/EmptyState.vue';
 import FileIcon from '../ui/FileIcon.vue';
@@ -496,6 +497,7 @@ const commenting = ref(false);
 const commented = ref<SharedFile | null>(null);
 const creatingCollection = ref(false);
 const openingCollection = ref(false);
+const massRenaming = ref(false);
 
 function comment(): void {
     if (chosen.value.length === 1) {
@@ -786,6 +788,9 @@ onMounted(() => void readDirectories());
                     <ContextMenuItem class="menu-item" :disabled="chosen.length !== 1" @select="rename">
                         <Icon name="EDIT" />{{ t('IDS_RENAME') }}
                     </ContextMenuItem>
+                    <ContextMenuItem class="menu-item" :disabled="chosen.length < 2" @select="massRenaming = true">
+                        <Icon name="EDIT" />{{ t('nj.massRename.menu') }}
+                    </ContextMenuItem>
                     <ContextMenuItem class="menu-item" :disabled="chosen.length !== 1" @select="comment"
                         ><Icon name="COMMENT" />{{ t('IDS_CMT_ADD') }}</ContextMenuItem
                     >
@@ -856,6 +861,7 @@ onMounted(() => void readDirectories());
         <CommentDialog v-model:open="commenting" :file="commented" :download="false" />
         <CollectionCreateDialog v-model:open="creatingCollection" :files="chosen" />
         <CollectionViewDialog v-model:open="openingCollection" />
+        <MassRenameDialog v-model:open="massRenaming" :items="chosen" target="shared" />
     </div>
 </template>
 

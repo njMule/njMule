@@ -57,8 +57,8 @@ export interface Platform {
     showFolder(path: string): Promise<void>;
     /** Runs {@code handler} with what was chosen in the tray's menu or MiniMule that the window does itself. */
     onTray(handler: (chosen: TrayChoice) => void): void;
-    /** The tray icon's tooltip, and njMule at a glance for its menu and MiniMule. */
-    trayState(state: { tooltip: string; glance: Glance; stateLine?: string }): void;
+    /** The tray icon's tooltip, njMule at a glance for its menu and MiniMule, and optional taskbar progress (0..100). */
+    trayState(state: { tooltip: string; glance: Glance; stateLine?: string; progress?: number }): void;
     /** The localized labels of the Linux notification area's D-Bus menu. */
     trayMenuTexts(words: TrayMenuWords): void;
     /** Plays the WAV file at {@code path} of this computer, unless a sound plays already. */

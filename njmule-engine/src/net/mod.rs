@@ -9,6 +9,7 @@ pub mod http_route;
 pub mod public_ipv6;
 pub mod relay_keeper;
 pub mod routes;
+pub mod send_buffer_sizer;
 pub mod socks5;
 pub mod socks5_udp;
 pub mod tcp_connection;

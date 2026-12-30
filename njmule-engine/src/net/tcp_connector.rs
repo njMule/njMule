@@ -50,6 +50,7 @@ pub async fn connect_to_server(
     random: &mut (impl CryptoRng + Send),
 ) -> io::Result<Connection> {
     let stream = open(address, limit, routes).await?;
+    let _ = crate::net::send_buffer_sizer::apply_send_buffer(&stream, crate::net::send_buffer_sizer::MIN_SEND_BUFFER);
     let local = local_of(&stream);
     let (mut input, mut output) = stream.into_split();
     if !obfuscated {
@@ -74,6 +75,7 @@ pub async fn connect_to_client(
     random: &mut (impl CryptoRng + Send),
 ) -> io::Result<Connection> {
     let stream = open(address, limit, routes).await?;
+    let _ = crate::net::send_buffer_sizer::apply_send_buffer(&stream, crate::net::send_buffer_sizer::MIN_SEND_BUFFER);
     let local = local_of(&stream);
     let (mut input, mut output) = stream.into_split();
     let Some(user_hash) = obfuscate_for else {
