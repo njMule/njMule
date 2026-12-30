@@ -25,8 +25,10 @@ use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::share_exclude::ShareExcludeFilter;
 use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, SavedTrees, Sharing};
+use crate::files::source_availability::SourceAvailability;
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
+use crate::upload::power_share::{self, PowerShareFileMode, PowerSharePolicy, PowerShareState};
 use crate::upload::upload_manager::{FileCounts, UploadManager};
 
 /// A file that changed while it was hashed is looked at again this long after, once a copy is done.
@@ -63,6 +65,11 @@ pub(super) struct SharesSide {
     // The upload priorities chosen for the files shared, which the upload queue reads; and what it counted of them
     // since the shared files last took it.
     priorities: Arc<Mutex<HashMap<[u8; 16], UploadPriority>>>,
+    // Shared file hashes currently actively PowerShared, read by the upload queue.
+    power_share_active: Arc<Mutex<HashSet<[u8; 16]>>>,
+    power_share: PowerShareState,
+    power_share_file: PathBuf,
+    availability: SourceAvailability,
     counted: Arc<Mutex<HashMap<[u8; 16], Tally>>>,
     // Log and live-status state for scans and hashing batches.
     first_scan_logged: bool,
@@ -151,7 +158,9 @@ impl Drop for SharesSide {
 impl SharesSide {
     /// Starts the hasher, whose hashes come back as ticks. It runs on a thread of its own, not on one of the runtime's,
     /// so that a large file being hashed holds up neither the scans nor the engine's stop.
-    pub(super) fn new(ticks: mpsc::UnboundedSender<Tick>, hashing_disk_load: u32) -> Self {
+    pub(super) fn new(ticks: mpsc::UnboundedSender<Tick>, hashing_disk_load: u32, config: &Path) -> Self {
+        let power_share_file = config.join(power_share::FILE_NAME);
+        let power_share = PowerShareState::load(&power_share_file);
         let watch = Watch::start(ticks.clone())
             .map_err(|e| tracing::warn!("Changes in the shared folders show at the next rescan only: {e}"))
             .ok()
@@ -191,6 +200,10 @@ impl SharesSide {
             watch,
             folders: (Vec::new(), Vec::new()),
             priorities: Arc::default(),
+            power_share_active: Arc::default(),
+            power_share,
+            power_share_file,
+            availability: SourceAvailability::default(),
             counted: Arc::default(),
             first_scan_logged: false,
             user_scan_requested: false,
@@ -212,6 +225,9 @@ impl SharesSide {
         uploads.set_priorities(move |file| {
             priorities.lock().unwrap_or_else(PoisonError::into_inner).get(file).copied().unwrap_or(UploadPriority::Auto)
         });
+        let power_shared = Arc::clone(&self.power_share_active);
+        uploads
+            .set_power_shared(move |file| power_shared.lock().unwrap_or_else(PoisonError::into_inner).contains(file));
         uploads.count_in(Box::new(Counter(Arc::clone(&self.counted))));
     }
 }
@@ -485,9 +501,13 @@ impl Network {
         self.scan_shares();
     }
 
-    /// The files shared, with their priority and what they were asked for and sent.
+    /// The files shared, with their priority, PowerShare status, estimated complete sources and
+    /// what they were asked for and sent.
     pub(super) fn shared_file_infos(&mut self) -> Vec<SharedFileInfo> {
         self.take_counts();
+        self.refresh_power_share();
+        let now = Instant::now();
+        let active = self.shares.power_share_active.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let files = &self.shared_files;
         files
             .files()
@@ -497,6 +517,9 @@ impl Network {
                 size: file.size,
                 path: file.path.clone(),
                 priority: files.priority(&file.hash),
+                power_share: self.shares.power_share.mode(&file.hash),
+                power_share_active: active.contains(&file.hash),
+                complete_sources: self.shares.availability.complete_sources(&file.hash, now),
                 statistics: files.statistics(&file.hash),
             })
             .collect()
@@ -527,6 +550,61 @@ impl Network {
         set
     }
 
+    /// Sets the per-file PowerShare mode of a shared file; false for a file not shared.
+    pub(super) fn set_power_share(&mut self, hash: &[u8; 16], mode: PowerShareFileMode) -> bool {
+        if self.shared_files.get(hash).is_none() {
+            return false;
+        }
+        self.shares.power_share.set_mode(*hash, mode);
+        if let Err(e) = self.shares.power_share.save(&self.shares.power_share_file) {
+            tracing::warn!("Cannot save PowerShare settings: {e}");
+        }
+        self.refresh_power_share();
+        true
+    }
+
+    /// Recomputes which shared files are actively PowerShared under the current preferences and
+    /// source availability observations.
+    pub(super) fn refresh_power_share(&mut self) {
+        let prefs = self.preferences();
+        let policy = PowerSharePolicy::from_raw(
+            prefs.power_share,
+            prefs.power_share_slot_percent,
+            prefs.power_share_stop_copies,
+            &prefs.power_share_keywords,
+        );
+        self.uploads.set_power_share_slot_percent(policy.slot_percent);
+        let now = Instant::now();
+        let mut active = HashSet::new();
+        let mut shared_hashes = HashSet::new();
+        for file in self.shared_files.files() {
+            shared_hashes.insert(file.hash);
+            let stats = self.shared_files.statistics(&file.hash);
+            let complete = self.shares.availability.complete_sources(&file.hash, now);
+            if self.shares.power_share.evaluate(
+                file.hash,
+                &file.name,
+                file.size,
+                stats.total_transferred,
+                complete,
+                &policy,
+                now,
+            ) {
+                active.insert(file.hash);
+            }
+        }
+        self.shares.power_share.retain_auto_for(&shared_hashes);
+        self.shares.availability.retain_shared(&shared_hashes, now);
+        *self.shares.power_share_active.lock().unwrap_or_else(PoisonError::into_inner) = active;
+    }
+
+    /// Records a server-reported complete source count if `hash` is among our shared files.
+    pub(super) fn note_server_complete_sources(&mut self, hash: [u8; 16], complete: u32) {
+        if self.shared_files.get(&hash).is_some() {
+            self.shares.availability.record_server(hash, complete, Instant::now());
+        }
+    }
+
     pub(super) fn shares_changed(&mut self, changes: Changes) {
         if !changes.sharing.is_empty() {
             if self.shared_files.hashing_count() > 0 {
@@ -542,6 +620,9 @@ impl Network {
             match sharing {
                 Sharing::Shared(file) | Sharing::Unshared(file) => self.follow_priority(&file.hash),
             }
+        }
+        if !changes.sharing.is_empty() {
+            self.refresh_power_share();
         }
         for found in changes.to_hash {
             if self.shares.to_hash.send(found).is_err() {

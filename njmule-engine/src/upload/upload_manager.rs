@@ -30,6 +30,7 @@ use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
 use crate::upload::credits::{self, Credits, CreditsSnapshot};
+use crate::upload::power_share;
 use crate::upload::repeat_chunk_guard::{self, RepeatChunkGuard};
 use crate::upload::request_tracker::{Key, RequestTracker};
 use crate::upload::upload_session::{Block, RecoveryAsked, Request, UploadSession, Visible};
@@ -160,6 +161,7 @@ pub struct UploadState {
 }
 
 type Priorities = Box<dyn Fn(&[u8; 16]) -> UploadPriority + Send>;
+type PowerShared = Box<dyn Fn(&[u8; 16]) -> bool + Send>;
 
 /// Our complete file of a hash.
 pub use crate::upload::upload_session::Find;
@@ -272,6 +274,8 @@ pub struct UploadManager {
     credits: Credits,
     wait_times: WaitTimes,
     priorities: Priorities,
+    power_shared: PowerShared,
+    power_share_slot_percent: u32,
     next_credits_save: Option<Instant>,
     defer_credits_save: bool,
     pending_credits_save: Option<CreditsSnapshot>,
@@ -313,6 +317,8 @@ impl UploadManager {
             credits,
             wait_times: WaitTimes::in_memory(credits::system_clock()),
             priorities: Box::new(|_| UploadPriority::Auto),
+            power_shared: Box::new(|_| false),
+            power_share_slot_percent: power_share::DEFAULT_SLOT_PERCENT,
             next_credits_save: None,
             defer_credits_save: false,
             pending_credits_save: None,
@@ -369,6 +375,17 @@ impl UploadManager {
     /// Where the upload priority of a shared file comes from; without it every file is [`UploadPriority::Auto`].
     pub fn set_priorities(&mut self, priorities: impl Fn(&[u8; 16]) -> UploadPriority + Send + 'static) {
         self.priorities = Box::new(priorities);
+    }
+
+    /// Tells which shared files are currently actively PowerShared.
+    pub fn set_power_shared(&mut self, power_shared: impl Fn(&[u8; 16]) -> bool + Send + 'static) {
+        self.power_shared = Box::new(power_shared);
+    }
+
+    /// Sets the maximum share (percentage) of upload slots that PowerShare may occupy while
+    /// normal-queue peers are waiting.
+    pub fn set_power_share_slot_percent(&mut self, percent: u32) {
+        self.power_share_slot_percent = percent.clamp(power_share::MIN_SLOT_PERCENT, power_share::MAX_SLOT_PERCENT);
     }
 
     /// Counts the requests by name, the slots and the bytes sent of each file in `counts`.
@@ -691,9 +708,9 @@ impl UploadManager {
             })
             .collect();
         let scoring = Scoring::new(self, now);
-        let mut waiting: Vec<(&Client, f64)> =
-            self.waiting.values().map(|client| (client, scoring.of(client))).collect();
-        waiting.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut waiting: Vec<(&Client, (u8, f64))> =
+            self.waiting.values().map(|client| (client, scoring.rank_key(client))).collect();
+        waiting.sort_by(|a, b| b.1.0.cmp(&a.1.0).then_with(|| b.1.1.total_cmp(&a.1.1)));
         all.extend(waiting.into_iter().map(|(client, _)| state(client, None, 0, now)));
         all
     }
@@ -1360,24 +1377,46 @@ impl UploadManager {
 
     // The best client we can reach gets the slot; a LowID that is not connected cannot be called, so when it would have
     // been the best it gets a slot when it asks again. A HighID that is not connected is called.
+    // Lanes are served in order: FriendSlot -> PowerShare (capped so at least 1 normal slot stays free) -> Normal.
     fn fill_slots(&mut self, now: Instant) {
         while !self.waiting.is_empty() && self.can_open_slot(false, now) {
+            let total_slots = self.target_slots(false, now);
             let scoring = Scoring::new(self, now);
-            let mut best: Option<([u8; 16], f64)> = None;
-            let mut away: Option<([u8; 16], f64)> = None;
+            let normal_waiting = self.waiting.values().any(|client| {
+                !client.connecting
+                    && (!client.low_id || client.link.is_some_and(|link| self.is_open(link)))
+                    && scoring.lane(client) == LANE_NORMAL
+            });
+            let ps_cap = power_share::max_power_share_slots(total_slots, self.power_share_slot_percent, normal_waiting);
+            let ps_allowed = self.power_share_slots_open() < ps_cap;
+            let effective_lane = |lane: u8| -> u8 {
+                if lane == LANE_POWERSHARE && !ps_allowed {
+                    // Cap reached while normal peers wait: let normal peers take the remaining normal slot(s).
+                    return 0;
+                }
+                match lane {
+                    LANE_FRIEND => 3,
+                    LANE_POWERSHARE => 2,
+                    _ => 1,
+                }
+            };
+            let mut best: Option<([u8; 16], (u8, f64))> = None;
+            let mut away: Option<([u8; 16], (u8, f64))> = None;
             for client in self.waiting.values().filter(|client| !client.connecting) {
-                let score = scoring.of(client);
+                let key = (effective_lane(scoring.lane(client)), scoring.of(client));
                 let connected = client.link.is_some_and(|link| self.is_open(link));
                 if !client.low_id || connected {
-                    if best.is_none_or(|(_, top)| score > top) {
-                        best = Some((client.user_hash, score));
+                    if best.is_none_or(|(_, top)| key.0 > top.0 || (key.0 == top.0 && key.1 > top.1)) {
+                        best = Some((client.user_hash, key));
                     }
-                } else if !client.next_connect && away.is_none_or(|(_, top)| score > top) {
-                    away = Some((client.user_hash, score));
+                } else if !client.next_connect
+                    && away.is_none_or(|(_, top)| key.0 > top.0 || (key.0 == top.0 && key.1 > top.1))
+                {
+                    away = Some((client.user_hash, key));
                 }
             }
-            if let Some((user_hash, score)) = away
-                && best.is_none_or(|(_, top)| score > top)
+            if let Some((user_hash, key)) = away
+                && best.is_none_or(|(_, top)| key.0 > top.0 || (key.0 == top.0 && key.1 > top.1))
                 && let Some(client) = self.waiting.get_mut(&user_hash)
             {
                 client.next_connect = true;
@@ -1445,12 +1484,15 @@ impl UploadManager {
     fn can_open_slot(&mut self, extra: bool, now: Instant) -> bool {
         let calling = self.waiting.values().filter(|client| client.connecting).count();
         let open = self.slots.len().saturating_add(calling);
+        open < self.target_slots(extra, now)
+    }
+
+    fn target_slots(&mut self, extra: bool, now: Instant) -> usize {
+        let calling = self.waiting.values().filter(|client| client.connecting).count();
+        let open = self.slots.len().saturating_add(calling);
         let extra = usize::from(extra);
         let configured_cap = self.settings.max_slots > 0;
         let hard_cap = if configured_cap { self.settings.max_slots.min(MAX_SLOTS) } else { MAX_SLOTS };
-        if open >= hard_cap {
-            return false;
-        }
         let limit = u64::from(self.settings.max_upload_kibps);
         let slot_speed = u64::from(self.settings.slot_speed_kibps);
         let bonus = if configured_cap { 0 } else { extra };
@@ -1468,22 +1510,40 @@ impl UploadManager {
                     .max(1)
                     .saturating_add(bonus)
             };
-            return open < allowed.min(hard_cap);
-        }
-        if open < MIN_SLOTS {
-            return true;
+            return allowed.min(hard_cap);
         }
         if limit == 0 && configured_cap {
-            return open < hard_cap;
+            return hard_cap;
         }
         if target_kibps == 0 {
-            return open < UNLIMITED_SLOTS.saturating_add(bonus);
+            return UNLIMITED_SLOTS.saturating_add(bonus).min(hard_cap);
         }
         let open_now = u64::try_from(open).unwrap_or(u64::MAX);
         let per_slot = if open <= 3 { 3_072 } else { open_now.saturating_mul(1_024).min(25_600) };
         let allowed = usize::try_from(target_kibps.saturating_mul(1_024).checked_div(per_slot).unwrap_or(0))
             .unwrap_or(usize::MAX);
-        open < allowed.max(MIN_SLOTS).saturating_add(bonus).min(hard_cap)
+        allowed.max(MIN_SLOTS).saturating_add(bonus).min(hard_cap)
+    }
+
+    fn power_share_slots_open(&self) -> usize {
+        let active = self
+            .slots
+            .iter()
+            .filter(|slot| {
+                let trusted = self.sessions.get(&slot.link).map_or(slot.client.trusted, UploadSession::is_trusted);
+                !self.has_friend_slot(&slot.client.user_hash, trusted) && (self.power_shared)(&slot.client.file)
+            })
+            .count();
+        let calling = self
+            .waiting
+            .values()
+            .filter(|client| {
+                client.connecting
+                    && !self.has_friend_slot(&client.user_hash, client.trusted)
+                    && (self.power_shared)(&client.file)
+            })
+            .count();
+        active.saturating_add(calling)
     }
 
     fn is_open(&self, link: LinkId) -> bool {
@@ -1492,11 +1552,17 @@ impl UploadManager {
 
     fn rank(&self, client: &Client, now: Instant) -> usize {
         let scoring = Scoring::new(self, now);
-        let score = scoring.of(client);
+        let key = scoring.rank_key(client);
         let better = self
             .waiting
             .values()
-            .filter(|other| other.user_hash != client.user_hash && scoring.of(other) > score)
+            .filter(|other| {
+                if other.user_hash == client.user_hash {
+                    return false;
+                }
+                let other_key = scoring.rank_key(other);
+                other_key.0 > key.0 || (other_key.0 == key.0 && other_key.1 > key.1)
+            })
             .count();
         better.saturating_add(1)
     }
@@ -1580,6 +1646,10 @@ impl UploadManager {
     }
 }
 
+const LANE_NORMAL: u8 = 0;
+const LANE_POWERSHARE: u8 = 1;
+const LANE_FRIEND: u8 = 2;
+
 /// Scores at one moment: waiting time times credits times the factor of the file's priority. The factors, which count
 /// the clients of each file, are worked out once, so a pass over the queue costs a score per client.
 struct Scoring<'a> {
@@ -1598,6 +1668,24 @@ impl<'a> Scoring<'a> {
             *count = count.saturating_add(1);
         }
         Self { manager, now, requesters }
+    }
+
+    fn lane(&self, client: &Client) -> u8 {
+        let trusted = client
+            .link
+            .and_then(|link| self.manager.sessions.get(&link))
+            .map_or(client.trusted, UploadSession::is_trusted);
+        if !client.low_id && self.manager.has_friend_slot(&client.user_hash, trusted) {
+            return LANE_FRIEND;
+        }
+        if (self.manager.power_shared)(&client.file) {
+            return LANE_POWERSHARE;
+        }
+        LANE_NORMAL
+    }
+
+    fn rank_key(&self, client: &Client) -> (u8, f64) {
+        (self.lane(client), self.of(client))
     }
 
     fn of(&self, client: &Client) -> f64 {

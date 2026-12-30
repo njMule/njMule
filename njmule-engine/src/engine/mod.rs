@@ -927,6 +927,11 @@ impl Engine {
         self.ask(|reply| Command::SetUploadPriority(hash, priority, reply)).await.unwrap_or(false)
     }
 
+    /// Sets the per-file PowerShare mode of a shared file; false for a file not shared.
+    pub async fn set_power_share(&self, hash: [u8; 16], mode: crate::upload::power_share::PowerShareFileMode) -> bool {
+        self.ask(|reply| Command::SetPowerShare(hash, mode, reply)).await.unwrap_or(false)
+    }
+
     /// Adds a download, paused when `paused` says so or, without it, as the preferences say.
     pub async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.add_download_in(link, None, paused).await
@@ -1591,6 +1596,14 @@ impl NjMuleEngine for Engine {
 
     fn set_upload_priority(&self, hash: [u8; 16], priority: UploadPriority) -> impl Future<Output = bool> + Send {
         Engine::set_upload_priority(self, hash, priority)
+    }
+
+    fn set_power_share(
+        &self,
+        hash: [u8; 16],
+        mode: crate::upload::power_share::PowerShareFileMode,
+    ) -> impl Future<Output = bool> + Send {
+        Engine::set_power_share(self, hash, mode)
     }
 
     fn add_download(

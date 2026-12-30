@@ -1668,6 +1668,32 @@ paths:
           $ref: "#/components/responses/NotFound"
         default:
           $ref: "#/components/responses/Error"
+  /shared/{hash}/powershare:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    put:
+      operationId: setPowerShare
+      tags: [uploads]
+      summary: Sets the per-file PowerShare mode of a shared file.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [mode]
+              properties:
+                mode:
+                  $ref: "#/components/schemas/PowerShareFileMode"
+      responses:
+        "200":
+          $ref: "#/components/responses/Ok"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
 
   /servers:
     get:
@@ -3418,9 +3444,13 @@ components:
           type: [string, "null"]
           pattern: "^[a-z]{2}$"
           description: The client's country (ISO 3166-1, lower case), when the countries are shown and it is known.
+    PowerShareFileMode:
+      type: string
+      enum: [default, off, auto, on]
+      description: Per-file PowerShare override (`default` follows the global preference).
     SharedFile:
       type: object
-      required: [hash, name, size, path, priority, link, statistics]
+      required: [hash, name, size, path, priority, powerShare, powerShareActive, link, statistics]
       properties:
         hash:
           $ref: "#/components/schemas/Hash"
@@ -3433,6 +3463,15 @@ components:
           type: string
         priority:
           $ref: "#/components/schemas/UploadPriority"
+        powerShare:
+          $ref: "#/components/schemas/PowerShareFileMode"
+        powerShareActive:
+          type: boolean
+          description: Whether PowerShare is currently active for this file.
+        completeSources:
+          type: [integer, "null"]
+          minimum: 0
+          description: Estimated number of complete sources on the network, when known.
         link:
           type: string
         statistics:

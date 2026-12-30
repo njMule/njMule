@@ -68,3 +68,16 @@ each.
 
 While a [scheduler](scheduler.mdx) rule holds, the limits it sets replace these; the values of this
 page stay as they are and apply again when no rule holds.
+
+## PowerShare
+
+PowerShare lets rare shared files jump ahead of the normal upload queue (`FriendSlot → PowerShare →
+Normal`) while always reserving at least one upload slot for normal peers whenever non-PowerShare
+clients are waiting.
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **PowerShare mode** | **Off** | Global policy for shared files whose per-file override is **Default**: **Off**, **Auto** (activates when estimated complete sources are ≤ 2 and deactivates at ≥ 5 with 30-minute hysteresis), or **On**. Key `upload.powerShare`: `OFF`, `AUTO` or `ON`. Also in the web interface. |
+| **Max. PowerShare upload slots (%)** | `75` | Maximum share of open upload slots PowerShare may occupy while normal peers wait (10–95%, always keeping at least one normal slot free). Key `upload.powerShareSlotPercent`. Also in the web interface. |
+| **Stop Auto PowerShare after copies** | `3` | Deactivates automatic PowerShare for a file once this many complete copies have been uploaded (0–100; `0` = no limit). Key `upload.powerShareStopCopies`. Also in the web interface. |
+| **Auto PowerShare keywords** | empty | Optional comma- or pipe-separated words: when set, automatic PowerShare activates only for files whose name matches at least one keyword. Key `upload.powerShareKeywords`. Also in the web interface. |

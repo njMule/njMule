@@ -52,6 +52,7 @@ use crate::files::container_sniffer::ContainerVerdict;
 use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
+use crate::upload::power_share::PowerShareFileMode;
 
 /// The events of an engine for one follower: those it missed, the latest log lines and the server's state, then those
 /// that come.
@@ -245,6 +246,11 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
 
     /// Sets the upload priority of a shared file; false for a file not shared.
     fn set_upload_priority(&self, hash: [u8; 16], priority: UploadPriority) -> impl Future<Output = bool> + Send;
+
+    /// Sets the per-file PowerShare mode of a shared file; false for a file not shared.
+    fn set_power_share(&self, _hash: [u8; 16], _mode: PowerShareFileMode) -> impl Future<Output = bool> + Send {
+        std::future::ready(false)
+    }
 
     /// Adds a download, paused when `paused` says so or, without it, as the preferences say.
     fn add_download(

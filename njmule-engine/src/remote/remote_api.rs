@@ -57,6 +57,7 @@ use crate::remote::stream_tokens::{self, ParsedRange, StreamTokenStore};
 use crate::remote::{api_json, api_reader, api_token, event_streams};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
+use crate::upload::power_share::PowerShareFileMode;
 
 // The searches started through the API, with the results the engine's events bring.
 type Searches = Arc<Mutex<SearchCollector>>;
@@ -318,6 +319,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/shared", get(shared_files::<E>))
         .route("/shared/{hash}/name", put(rename_shared_file::<E>))
         .route("/shared/{hash}/priority", put(set_upload_priority::<E>))
+        .route("/shared/{hash}/powershare", put(set_power_share::<E>))
         .route("/shared/{hash}/preview-link", get(shared_preview_link::<E>))
         .route("/shared/{hash}/preview", get(stream_shared_preview::<E>))
         .route(
@@ -636,6 +638,19 @@ async fn set_upload_priority<E: NjMuleEngine>(
     let priority = UploadPriority::of_name(asked.trim())
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("Unknown value: {asked}")))?;
     shared_known(engine.set_upload_priority(hash, priority).await)
+}
+
+/// Sets the per-file PowerShare mode of a shared file: `default`, `off`, `auto` or `on`.
+async fn set_power_share<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Body(body): Body,
+) -> Result<Json<Value>, ApiError> {
+    let hash = file_hash(&hash)?;
+    let asked = text(&body, "mode")?;
+    let mode = PowerShareFileMode::of_name(asked.trim())
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("Unknown value: {asked}")))?;
+    shared_known(engine.set_power_share(hash, mode).await)
 }
 
 fn shared_known(known: bool) -> Result<Json<Value>, ApiError> {

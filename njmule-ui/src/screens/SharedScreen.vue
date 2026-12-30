@@ -60,6 +60,7 @@ const props = defineProps<{ platform: Platform }>();
 
 type Counter = 'session' | 'total';
 type Priority = Schemas['UploadPriority'];
+type PowerShareMode = Schemas['PowerShareFileMode'];
 
 const directories = shallowRef<SharedDirectory[]>([]);
 const chosenPlace = ref<{ kind: Place['kind']; path: string }>({ kind: 'all', path: '' });
@@ -78,6 +79,18 @@ const PRIORITIES: { value: Priority; key: string }[] = [
     { value: 'release', key: 'IDS_PRIORELEASE' },
     { value: 'auto', key: 'IDS_PRIOAUTO' },
 ];
+
+const POWER_SHARE_MODES: { value: PowerShareMode; key: string }[] = [
+    { value: 'default', key: 'nj.powerShare.default' },
+    { value: 'auto', key: 'nj.powerShare.auto' },
+    { value: 'on', key: 'nj.powerShare.on' },
+    { value: 'off', key: 'nj.powerShare.off' },
+];
+
+function powerShareLabel(file: SharedFile): string {
+    const base = t(POWER_SHARE_MODES.find((m) => m.value === file.powerShare)?.key ?? 'nj.powerShare.default');
+    return file.powerShareActive ? `${base} (${t('nj.powerShare.active')})` : base;
+}
 
 const COUNTERS = computed(() => [
     { value: 'session' as const, title: t('IDS_STATS_SESSION') },
@@ -231,6 +244,25 @@ const columns: ColumnDef<any, SharedFile, any>[] = [
             ),
         size: 95,
         cell: ({ getValue }: any) => t(PRIORITIES[getValue() as number]!.key),
+    },
+    {
+        id: 'powerShare',
+        header: t('nj.shared.powerShare'),
+        accessorFn: (f: SharedFile) => (f.powerShareActive ? 2 : f.powerShare === 'default' ? 0 : 1),
+        size: 120,
+        meta: { hidden: true } satisfies ColumnMeta,
+        cell: ({ row }: any) => powerShareLabel(row.original as SharedFile),
+    },
+    {
+        id: 'completeSources',
+        header: t('nj.shared.completeSources'),
+        accessorFn: (f: SharedFile) => f.completeSources ?? -1,
+        size: 110,
+        meta: { numeric: true, hidden: true } satisfies ColumnMeta,
+        cell: ({ row }: any) => {
+            const n = (row.original as SharedFile).completeSources;
+            return n === null || n === undefined ? '—' : count(n);
+        },
     },
     {
         id: 'requests',
@@ -389,6 +421,19 @@ async function prioritize(priority: Priority): Promise<void> {
         try {
             await answer(
                 api().PUT('/shared/{hash}/priority', { params: { path: { hash: f.hash } }, body: { priority } }),
+            );
+        } catch (e) {
+            problem((e as Error).message);
+        }
+    }
+    await readShared();
+}
+
+async function setPowerShare(mode: PowerShareMode): Promise<void> {
+    for (const f of chosen.value) {
+        try {
+            await answer(
+                api().PUT('/shared/{hash}/powershare', { params: { path: { hash: f.hash } }, body: { mode } }),
             );
         } catch (e) {
             problem((e as Error).message);
@@ -683,6 +728,24 @@ onMounted(() => void readDirectories());
                                     @select="prioritize(p.value)"
                                 >
                                     {{ t(p.key) }}
+                                </ContextMenuItem>
+                            </ContextMenuSubContent>
+                        </ContextMenuPortal>
+                    </ContextMenuSub>
+                    <ContextMenuSub>
+                        <ContextMenuSubTrigger class="menu-item" :disabled="chosen.length === 0">
+                            <Icon name="ARROW_UP" />{{ t('nj.shared.powerShare')
+                            }}<Icon class="menu-end" name="CHEVRON_RIGHT" />
+                        </ContextMenuSubTrigger>
+                        <ContextMenuPortal>
+                            <ContextMenuSubContent class="menu">
+                                <ContextMenuItem
+                                    v-for="m in POWER_SHARE_MODES"
+                                    :key="m.value"
+                                    class="menu-item"
+                                    @select="setPowerShare(m.value)"
+                                >
+                                    {{ t(m.key) }}
                                 </ContextMenuItem>
                             </ContextMenuSubContent>
                         </ContextMenuPortal>

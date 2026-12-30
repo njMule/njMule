@@ -1190,6 +1190,9 @@ fn demo_shared_files() -> Vec<SharedFileInfo> {
                 size,
                 path: PathBuf::from(format!(r"D:\Shared\{folder}\{name}")),
                 priority,
+                power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
+                power_share_active: false,
+                complete_sources: None,
                 statistics: SharedStatistics::default(),
             }
         })

@@ -436,6 +436,62 @@ export const PAGES: Page[] = [
                     ),
                 ],
             },
+            {
+                title: 'nj.settings.powerShare.section',
+                rows: [
+                    one(
+                        {
+                            key: 'upload.powerShare',
+                            kind: 'choice',
+                            options: [
+                                { value: 'OFF', label: 'nj.powerShare.off' },
+                                { value: 'AUTO', label: 'nj.powerShare.auto' },
+                                { value: 'ON', label: 'nj.powerShare.on' },
+                            ],
+                        },
+                        { label: 'nj.settings.powerShare', hint: 'nj.settings.powerShareHint' },
+                    ),
+                    one(
+                        {
+                            key: 'upload.powerShareSlotPercent',
+                            kind: 'number',
+                            min: 10,
+                            max: 95,
+                            unit: '%',
+                        },
+                        {
+                            label: 'nj.settings.powerShareSlotPercent',
+                            hint: 'nj.settings.powerShareSlotPercentHint',
+                        },
+                    ),
+                    one(
+                        {
+                            key: 'upload.powerShareStopCopies',
+                            kind: 'number',
+                            min: 0,
+                            max: 100,
+                        },
+                        {
+                            label: 'nj.settings.powerShareStopCopies',
+                            hint: 'nj.settings.powerShareStopCopiesHint',
+                        },
+                    ),
+                    one(
+                        {
+                            key: 'upload.powerShareKeywords',
+                            kind: 'text',
+                            max: 4096,
+                            grow: true,
+                            columns: 28,
+                        },
+                        {
+                            label: 'nj.settings.powerShareKeywords',
+                            hint: 'nj.settings.powerShareKeywordsHint',
+                            wide: true,
+                        },
+                    ),
+                ],
+            },
         ],
     },
     {

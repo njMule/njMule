@@ -12,6 +12,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Manual and automatic **PowerShare** for shared files (`upload.powerShare`,
+  `upload.powerShareSlotPercent`, `upload.powerShareStopCopies`, `upload.powerShareKeywords` under
+  **Options → Bandwidth → PowerShare**, off by default, with per-file overrides persisted in
+  `powershare.properties` and editable via `PUT /api/v1/shared/{hash}/powershare` and the Shared
+  Files context menu):
+  - Enforces `FriendSlot → PowerShare → Normal` upload queue lanes while capping PowerShare slots
+    by percentage (default 75%) and always reserving at least one normal-queue slot when normal
+    peers wait.
+  - Estimates complete network sources (`SourceAvailability`, combining local, server and
+    partial-adjusted Kad readings with 12 h freshness / 36 h expiry) and applies automatic
+    activation/deactivation thresholds (`≤ 2` / `≥ 5` complete sources) with 30-minute hysteresis,
+    uploaded-copy stop limits and optional keyword filtering.
 - Warning-only container magic-byte sniffer (`ContainerSniffer`), fake-file confidence detector
   (`FakeFileDetector` with optional `FakeFileFilter.dat` rules), and pure-Rust bounded
   `SeenFileIndex` (`seen_files.dat`, 200k entries, 180-day TTL, 512 KiB in-memory Bloom filter):
