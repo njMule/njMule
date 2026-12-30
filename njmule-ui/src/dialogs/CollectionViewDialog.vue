@@ -214,7 +214,9 @@ async function downloadSelected(): Promise<void> {
             <DialogOverlay class="scrim" />
             <DialogContent class="dialog collection-view" :aria-describedby="undefined">
                 <DialogHeader :title="t('nj.collection.openTitle')" />
+                <label for="collection-file-input" class="sr-only">{{ t('nj.collection.chooseFile') }}</label>
                 <input
+                    id="collection-file-input"
                     ref="fileInput"
                     type="file"
                     accept=".emulecollection,.txt"
