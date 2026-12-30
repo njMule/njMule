@@ -43,9 +43,11 @@ use crate::api::{nj_mule_info, search_request};
 use crate::config::bind_interface;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::Schedule;
+use crate::crypto::rsa_keys;
 use crate::engine::NotesError;
 use crate::engine::ip_filter_lists;
 use crate::engine::network::{ConnectError, MoreAnswer};
+use crate::files::collection::{self, Collection, CollectionFile, SignatureStatus};
 use crate::files::{archive_listing, archive_recovery};
 use crate::remote::api_specification::{self, ApiSpecification};
 use crate::remote::conversations::Conversations;
@@ -57,6 +59,7 @@ use crate::remote::settings_file::{ChangeError, SettingsFile, WebChange};
 use crate::remote::stream_tokens::{self, ParsedRange, StreamTokenStore};
 use crate::remote::{api_json, api_reader, api_token, event_streams};
 use crate::search::search_manager::{Scope, StartError};
+use crate::security::path_sanitizer;
 use crate::server::server_list::{Address, Priority};
 use crate::upload::power_share::PowerShareFileMode;
 
@@ -358,6 +361,8 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/bans/{address}", axum::routing::delete(unban::<E>))
         .route("/files/{hash}/notes", get(list_kad_notes::<E>).post(search_kad_notes::<E>))
         .route("/files/{hash}/comment", get(file_comment::<E>).put(set_file_comment::<E>))
+        .route("/collections/inspect", post(inspect_collection))
+        .route("/collections/create", post(create_collection::<E>))
         .route(
             "/friends",
             get(|State(engine): State<E>| async move {
@@ -2515,4 +2520,199 @@ async fn network_interfaces() -> Result<Response, ApiError> {
         .map_err(|e| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, format!("The interfaces cannot be listed: {e}")))?;
     let choices: Vec<Value> = bind_interface::choices(&found).into_iter().map(api_json::network_interface).collect();
     Ok(Json(choices).into_response())
+}
+
+const MAX_COLLECTION_BYTES: usize = 8 * 1024 * 1024;
+
+/// Inspects an `.emulecollection` file given as Base64 bytes or an absolute path on disk.
+async fn inspect_collection(Body(body): Body) -> Result<Json<Value>, ApiError> {
+    let explicit_name = body.get("name").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let content_b64 = body.get("contentBase64").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let file_path = body.get("path").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+
+    let (bytes, fallback_name) = match (content_b64, file_path) {
+        (Some(b64), _) => {
+            let compact: String = b64.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+            let decoded = data_encoding::BASE64
+                .decode(compact.as_bytes())
+                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid Base64 collection: {e}")))?;
+            if decoded.len() > MAX_COLLECTION_BYTES {
+                return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Collection exceeds the 8 MiB limit."));
+            }
+            (decoded, explicit_name.unwrap_or("Collection").to_owned())
+        }
+        (None, Some(path_text)) => {
+            let path = std::path::Path::new(path_text);
+            if !path.is_absolute() {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "Collection path must be absolute."));
+            }
+            let meta = tokio::fs::metadata(path)
+                .await
+                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot read collection file: {e}")))?;
+            if !meta.is_file() {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, "Collection path is not a regular file."));
+            }
+            if meta.len() > MAX_COLLECTION_BYTES as u64 {
+                return Err(ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "Collection exceeds the 8 MiB limit."));
+            }
+            let raw = tokio::fs::read(path)
+                .await
+                .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot read collection file: {e}")))?;
+            let fallback = explicit_name
+                .map(str::to_owned)
+                .or_else(|| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+                .unwrap_or_else(|| "Collection".to_owned());
+            (raw, fallback)
+        }
+        (None, None) => {
+            return Err(ApiError::new(
+                StatusCode::BAD_REQUEST,
+                "Provide either contentBase64 or path to inspect a collection.",
+            ));
+        }
+    };
+
+    let parsed = Collection::parse(&bytes, &fallback_name)
+        .map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid collection: {reason}")))?;
+    Ok(Json(api_json::collection(&parsed)))
+}
+
+/// Creates a text or binary (optionally RSA-signed) `.emulecollection` from hashes and/or eD2K links.
+async fn create_collection<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Body(body): Body,
+) -> Result<Json<Value>, ApiError> {
+    let raw_name = owned_text(&body, "name")?;
+    let base_name = collection::display_name(&raw_name);
+    if base_name.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Collection name must not be empty."));
+    }
+    let text_format = body.get("textFormat").and_then(Value::as_bool).unwrap_or(false);
+    let sign = body.get("sign").and_then(Value::as_bool).unwrap_or(false);
+    let save_to_incoming = body.get("saveToIncoming").and_then(Value::as_bool).unwrap_or(false);
+
+    let mut files: Vec<CollectionFile> = Vec::new();
+    let mut seen: HashSet<[u8; 16]> = HashSet::new();
+
+    if let Some(hash_values) = body.get("hashes").and_then(Value::as_array)
+        && !hash_values.is_empty()
+    {
+        let shared = engine.shared_files().await;
+        let downloads = engine.downloads().await;
+        for entry in hash_values {
+            let text_hash = entry
+                .as_str()
+                .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Each hash must be a hex string."))?;
+            let hash = file_hash(text_hash)
+                .map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid file hash: {text_hash}")))?;
+            if !seen.insert(hash) {
+                continue;
+            }
+            let found = shared
+                .iter()
+                .find(|s| s.hash == hash)
+                .map(|s| (s.name.clone(), s.size))
+                .or_else(|| downloads.iter().find(|d| d.hash == hash).map(|d| (d.name.clone(), d.size)));
+            let Some((name, size)) = found else {
+                return Err(ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    format!("Unknown shared or downloaded file: {text_hash}"),
+                ));
+            };
+            let comment = engine.file_comment(hash).await;
+            let (comment_text, rating) = match comment {
+                Some(c) if !c.text().is_empty() || c.rating() > 0 => {
+                    (if c.text().is_empty() { None } else { Some(c.text().to_owned()) }, u32::from(c.rating()))
+                }
+                _ => (None, 0),
+            };
+            files.push(CollectionFile {
+                hash,
+                size,
+                name,
+                file_type: None,
+                aich_hash: None,
+                comment: comment_text,
+                rating,
+            });
+        }
+    }
+
+    if let Some(link_values) = body.get("links").and_then(Value::as_array) {
+        for entry in link_values {
+            let text_link = entry
+                .as_str()
+                .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Each link must be an eD2K URI string."))?;
+            let Some(Ed2kLink::File(link)) = Ed2kLink::try_parse(text_link.trim()) else {
+                return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Not an eD2K file link: {text_link}")));
+            };
+            if seen.insert(link.hash) {
+                files.push(CollectionFile::from_link(&link));
+            }
+        }
+    }
+
+    if files.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "A collection must contain at least one file."));
+    }
+
+    let col = Collection {
+        name: base_name.clone(),
+        text_format,
+        author_name: None,
+        author_key_hash: None,
+        signature: SignatureStatus::Unsigned,
+        files,
+    };
+
+    let (bytes, signature, author_key_hash) = if text_format {
+        let encoded = col
+            .encode_text()
+            .map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot encode collection: {reason}")))?;
+        (encoded, SignatureStatus::Unsigned, None)
+    } else if sign {
+        let config_dir = engine.directories().config.clone();
+        let author_name = {
+            let nick = engine.preferences().nick;
+            if nick.trim().is_empty() { "njMule".to_owned() } else { nick }
+        };
+        let key = tokio::task::spawn_blocking(move || collection::load_or_create_key(&config_dir))
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Signing task failed: {e}")))?
+            .map_err(|e| {
+                ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot load collection key: {e}"))
+            })?;
+        let key_hash = collection::author_key_hash(&rsa_keys::encode_public(&key.public_key()));
+        let encoded = col
+            .encode_binary(Some((&author_name, &key)))
+            .map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot encode collection: {reason}")))?;
+        (encoded, SignatureStatus::Valid, Some(key_hash))
+    } else {
+        let encoded = col
+            .encode_binary(None)
+            .map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot encode collection: {reason}")))?;
+        (encoded, SignatureStatus::Unsigned, None)
+    };
+
+    let safe_stem = path_sanitizer::file_name(&base_name);
+    let file_name = format!("{safe_stem}{}", collection::EXTENSION);
+    let saved_path = if save_to_incoming {
+        let target = path_sanitizer::resolve_inside(&engine.directories().downloads, &file_name)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid collection file name: {e}")))?;
+        tokio::fs::write(&target, &bytes)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot save collection: {e}")))?;
+        Some(target.to_string_lossy().into_owned())
+    } else {
+        None
+    };
+
+    Ok(Json(api_json::created_collection(
+        &file_name,
+        &bytes,
+        saved_path.as_deref(),
+        signature,
+        author_key_hash.as_deref(),
+        col.files.len(),
+    )))
 }

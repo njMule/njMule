@@ -39,6 +39,7 @@ use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule, time_text};
 use crate::files::archive_listing::ArchiveListing;
 use crate::files::archive_recovery::RecoveryReport;
+use crate::files::collection::{Collection, SignatureStatus};
 use crate::files::container_sniffer::ContainerVerdict;
 use crate::files::file_types;
 use crate::files::part_file::PartMap;
@@ -944,5 +945,54 @@ pub fn archive_recovery(report: &RecoveryReport) -> Value {
         "recoveredEntries": report.recovered_entries,
         "skippedEntries": report.skipped_entries,
         "bytesWritten": report.bytes_written,
+    })
+}
+
+/// A parsed `.emulecollection` file, its author verification status and its file entries.
+pub fn collection(col: &Collection) -> Value {
+    let files: Vec<Value> = col
+        .files
+        .iter()
+        .map(|f| {
+            let link = f.to_link().map(|l| l.to_uri()).unwrap_or_default();
+            let aich = f.aich_hash.map(|h| data_encoding::BASE32_NOPAD.encode(&h));
+            json!({
+                "hash": hash(&f.hash),
+                "name": f.name,
+                "size": f.size,
+                "fileType": f.file_type,
+                "aich": aich,
+                "comment": f.comment,
+                "rating": f.rating,
+                "link": link,
+            })
+        })
+        .collect();
+    json!({
+        "name": col.name,
+        "textFormat": col.text_format,
+        "authorName": col.author_name,
+        "authorKeyHash": col.author_key_hash,
+        "signature": col.signature.name(),
+        "files": files,
+    })
+}
+
+/// Outcome of creating an `.emulecollection` file.
+pub fn created_collection(
+    file_name: &str,
+    bytes: &[u8],
+    saved_path: Option<&str>,
+    signature: SignatureStatus,
+    author_key_hash: Option<&str>,
+    file_count: usize,
+) -> Value {
+    json!({
+        "fileName": file_name,
+        "contentBase64": data_encoding::BASE64.encode(bytes),
+        "savedPath": saved_path,
+        "signature": signature.name(),
+        "authorKeyHash": author_key_hash,
+        "fileCount": file_count,
     })
 }

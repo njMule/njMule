@@ -6,6 +6,7 @@
 use ::rsa::traits::PublicKeyParts;
 use rand::rngs::SysRng;
 use sha1::Sha1;
+use sha2::Sha256;
 
 /// Key size used on the eD2K network.
 pub const NETWORK_KEY_BITS: usize = 384;
@@ -86,4 +87,9 @@ pub fn sign(key: &PrivateKey, message: &[u8]) -> Result<Vec<u8>, String> {
 /// Whether `signature` is `key`'s of `message`; a signature of another size is refused at once.
 pub fn verify(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool {
     signature.len() == key.size_bytes() && key.key.pkcs1v15_verify::<Sha1>(message, signature).is_ok()
+}
+
+/// Whether `signature` is `key`'s RSASSA-PKCS1-v1_5 SHA-256 signature of `message`.
+pub fn verify_sha256(key: &PublicKey, message: &[u8], signature: &[u8]) -> bool {
+    signature.len() == key.size_bytes() && key.key.pkcs1v15_verify::<Sha256>(message, signature).is_ok()
 }

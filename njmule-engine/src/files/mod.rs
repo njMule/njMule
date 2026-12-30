@@ -6,6 +6,7 @@
 pub mod archive_listing;
 pub mod archive_recovery;
 pub mod cancelled_files;
+pub mod collection;
 pub mod comment_filter;
 pub mod container_sniffer;
 pub mod disk_load_limiter;
