@@ -72,6 +72,8 @@ Copy these together, or not at all: a user hash with another key fails every ide
 | `emfriends.met` | Your friends. | eMule |
 | `StoredSearches.met` | The search tabs left open at exit, with their results. | eMule |
 | `SearchSpam.met` | What you marked as spam in search results, and what the spam filter learnt from it. | eMule |
+| `seen_files.dat` | Bounded index of previously seen search file hashes and their observed names (up to 200,000 hashes, 180-day retention, 512 KiB in-memory Bloom filter) used for **Seen before** and conflicting-name warnings. | njMule |
+| `FakeFileFilter.dat` | Optional user-maintained warning rules (`hash:<32hex>`, `name:<substring>`, `size:<bytes>` or `size:<min>..<max>`, `#` comments) evaluated alongside built-in fake-file heuristics. | njMule |
 
 ### Statistics and history
 

@@ -64,6 +64,7 @@ use crate::engine::switches::Switches;
 use crate::engine::totals::{self, Totals};
 use crate::engine::{ServerContext, Shared};
 use crate::files::cancelled_files::{self, CancelledFiles};
+use crate::files::container_sniffer::{self, ContainerVerdict};
 use crate::files::file_comments::{self, FileComments};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::part_file::PartFile;
@@ -94,9 +95,11 @@ use crate::protocol::ed2k::server_messages::{self, CallbackRequested, Endpoint, 
 use crate::protocol::packet::opcodes::{client, extended, server_udp};
 use crate::protocol::packet::{Packet, frame_limits, protocol};
 use crate::protocol::tag::server_tag;
+use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{
     Effect as SearchEffect, KadSearches, Scope, SearchManager, SpamRater, StartError, Timer,
 };
+use crate::search::seen_file_index::{self, SeenFileIndex};
 use crate::search::spam_filter::{self, SpamFilter};
 use crate::search::stored_searches;
 use crate::security::connection_guard::{Admission, ConnectionGuard, Limits, Permit};
@@ -178,6 +181,10 @@ pub enum Command {
     StopSearch(u64, oneshot::Sender<()>),
     /// Rates results for spam by the marks as they are now; off in the preferences, nothing is spam.
     RateSpam(Vec<SearchResult>, oneshot::Sender<Vec<SearchResult>>),
+    /// Evaluates search results for fake-file heuristics and previously seen hashes.
+    AssessSearchResults(Vec<SearchResult>, oneshot::Sender<Vec<(Assessment, bool)>>),
+    /// Evaluates downloads for fake-file heuristics and sniffed container headers.
+    AssessDownloads(Vec<DownloadInfo>, oneshot::Sender<Vec<(Assessment, ContainerVerdict)>>),
     /// Marks results as spam, or as not spam, and keeps the marks.
     MarkSpam(Vec<SearchResult>, bool, oneshot::Sender<SpamMarks>),
     SpamMarks(oneshot::Sender<SpamMarks>),
@@ -497,6 +504,9 @@ pub struct Network {
     searches: SearchManager,
     known_searches: HashSet<u64>,
     spam: SpamFilter,
+    seen_files: SeenFileIndex,
+    fake_rules: FakeRules,
+    sniff_cache: HashMap<[u8; 16], ContainerVerdict>,
     cancelled: CancelledFiles,
     // Our ratings and comments of files, which Kad notes and the clients asking for a file carry.
     comments: Arc<Mutex<FileComments>>,
@@ -655,6 +665,8 @@ pub async fn start(
     // The guard's clock.
     let started = Instant::now();
     let guard_state = Arc::new(RwLock::new(GuardState { limits: guard_limits(&applied), ..GuardState::default() }));
+    let seen_files = SeenFileIndex::load(&dirs.config.join(seen_file_index::FILE_NAME), unix_now());
+    let fake_rules = FakeRules::load(&dirs.config.join(fake_file_detector::RULES_FILE_NAME));
     let mut network = Network {
         shared,
         servers,
@@ -726,6 +738,9 @@ pub async fn start(
         searches: SearchManager::default().without_udp(),
         known_searches: HashSet::new(),
         spam,
+        seen_files,
+        fake_rules,
+        sniff_cache: HashMap::new(),
         cancelled,
         comments: Arc::new(Mutex::new(comments)),
         friends,
@@ -975,6 +990,66 @@ impl Network {
                     })
                     .collect();
                 let _ = answer.send(rated);
+            }
+            Command::AssessSearchResults(results, answer) => {
+                let now_unix = unix_now();
+                let assessed = results
+                    .iter()
+                    .map(|r| {
+                        let seen_conflicting = self.seen_files.conflicting_names_count(&r.hash, &r.name);
+                        let seen_before = self.seen_files.get(&r.hash).is_some_and(|entry| {
+                            entry.last_seen > entry.first_seen
+                                || entry.names.len() > 1
+                                || now_unix.saturating_sub(entry.first_seen) >= 60
+                        });
+                        let input = AssessmentInput {
+                            hash: r.hash,
+                            name: &r.name,
+                            size: r.size,
+                            complete_sources: r.complete_sources,
+                            has_aich: r.aich_hash.is_some(),
+                            aich_variants: usize::from(r.aich_hash.is_some()),
+                            spam_rating: r.spam_rating,
+                            media: &r.media,
+                            alt_names: &r.names,
+                            seen_conflicting_names: seen_conflicting,
+                            container_verdict: ContainerVerdict::Unknown,
+                            fake_ratings: 0,
+                        };
+                        (fake_file_detector::assess(&input, &self.fake_rules), seen_before)
+                    })
+                    .collect();
+                let _ = answer.send(assessed);
+            }
+            Command::AssessDownloads(downloads, answer) => {
+                let empty_media = crate::api::search_result::Media::default();
+                let assessed = downloads
+                    .iter()
+                    .map(|d| {
+                        let verdict = self.sniff_download_cached(d);
+                        let fake_ratings = u32::try_from(
+                            self.downloads.comments(&d.hash).iter().filter(|c| c.comment.rating() == 1).count(),
+                        )
+                        .unwrap_or(u32::MAX);
+                        let seen_conflicting = self.seen_files.conflicting_names_count(&d.hash, &d.name);
+                        let input = AssessmentInput {
+                            hash: d.hash,
+                            name: &d.name,
+                            size: d.size,
+                            complete_sources: None,
+                            has_aich: false,
+                            aich_variants: 0,
+                            spam_rating: 0,
+                            media: &empty_media,
+                            alt_names: &[],
+                            seen_conflicting_names: seen_conflicting,
+                            container_verdict: verdict,
+                            fake_ratings,
+                        };
+                        (fake_file_detector::assess(&input, &self.fake_rules), verdict)
+                    })
+                    .collect();
+                let _ = answer.send(assessed);
             }
             Command::MarkSpam(results, is_spam, answer) => {
                 for result in &results {
@@ -2063,6 +2138,10 @@ impl Network {
                     }
                 }
                 SearchEffect::Results { search, changed } => {
+                    let now_unix = unix_now();
+                    for result in &changed {
+                        self.seen_files.record(result.hash, &result.name, result.size, now_unix);
+                    }
                     self.publish(EngineEvent::SearchResults { search, results: changed });
                 }
                 SearchEffect::Ended { search, results } => self.publish(EngineEvent::SearchEnded { search, results }),
@@ -3068,6 +3147,35 @@ impl Network {
         if let Err(e) = self.spam.save(&spam_file) {
             tracing::warn!("Cannot save {}: {e}", spam_file.display());
         }
+        let seen_file = self.shared.dirs.config.join(seen_file_index::FILE_NAME);
+        if let Err(e) = self.seen_files.save(&seen_file) {
+            tracing::warn!("Cannot save {}: {e}", seen_file.display());
+        }
+    }
+
+    fn sniff_download_cached(&mut self, info: &DownloadInfo) -> ContainerVerdict {
+        if let Some(&verdict) = self.sniff_cache.get(&info.hash) {
+            return verdict;
+        }
+        let min_bytes = u64::try_from(container_sniffer::MIN_SNIFF_BYTES).unwrap_or(12);
+        if info.completed < min_bytes || info.parts.missing.iter().any(|&(start, _)| start < min_bytes) {
+            return ContainerVerdict::Unknown;
+        }
+        let path = self
+            .downloads
+            .preview_target(&info.hash)
+            .map(|target| target.path)
+            .or_else(|| self.shared_files.get(&info.hash).map(|file| file.path.clone()));
+        let Some(path) = path else {
+            return ContainerVerdict::Unknown;
+        };
+        let verdict = container_sniffer::sniff_file_as(&info.name, &path)
+            .map(|res| res.verdict)
+            .unwrap_or(ContainerVerdict::Unknown);
+        if verdict != ContainerVerdict::Unknown {
+            self.sniff_cache.insert(info.hash, verdict);
+        }
+        verdict
     }
 
     // As the desktop app picks it: the network connected, Kad with both unless the server is a static or a big one.
@@ -3496,4 +3604,8 @@ fn guard_limits(preferences: &Preferences) -> Limits {
 /// What the user's log tells while the network interface the preferences bind to is gone.
 pub(crate) fn offline(choice: &str) -> String {
     format!("The network interface {choice} is not available: njMule stays offline until it is back")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

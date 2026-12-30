@@ -21,6 +21,7 @@ import {
 } from 'reka-ui';
 import { computed, ref, shallowRef, watch } from 'vue';
 import { answer, api, type Schemas } from '../../api/client';
+import { CONFIDENCE_META, confidenceReasonsText, isFlagged } from '../../confidence';
 import ClientFilesDialog from '../../dialogs/ClientFilesDialog.vue';
 import { filesHere, preview } from '../../files';
 import { duration, percent, rate, size } from '../../format';
@@ -115,6 +116,18 @@ let renaming = '';
 const one = computed(() => (props.chosen.length === 1 ? props.chosen[0]! : null));
 const state = computed(() => (one.value === null ? null : shown(one.value)));
 const note = computed(() => (state.value === null ? null : stateNote(state.value)));
+const confidenceWarning = computed(() => {
+    const d = one.value;
+    if (d === null || !isFlagged(d.confidence)) {
+        return null;
+    }
+    return {
+        danger: d.confidence === 'fake',
+        text: confidenceReasonsText(d.confidence, d.confidenceReasons, d.containerVerdict, false, t)
+            .split('\n')
+            .join(' · '),
+    };
+});
 const itsSources = computed(() => (one.value === null ? [] : sources.value.filter((s) => s.file === one.value!.hash)));
 const names = computed(() => (one.value === null ? [] : sourceNames(sources.value, one.value.hash)));
 // A finished download has its file already.
@@ -173,6 +186,9 @@ const facts = computed(() => {
         [withoutColon(t('IDS_PRIORITY')), t(priorityKey(d))],
         [withoutColon(t('IDS_CAT')), categoryName(d.category)],
         [withoutColon(t('IDS_DL_REMAINS')), remainingText(d)],
+        ...(d.confidence === undefined
+            ? []
+            : [[withoutColon(t('nj.confidence.column')), t(CONFIDENCE_META[d.confidence].key)]]),
     ];
 });
 
@@ -381,6 +397,15 @@ defineExpose({ neededHeight });
                     />
                     <p v-if="note" class="details-note" :class="note.problem ? 'danger' : 'warning'">
                         <Icon :name="note.problem ? 'ERROR' : 'WARNING'" /><span>{{ t(note.key) }}</span>
+                    </p>
+                    <p
+                        v-if="confidenceWarning"
+                        class="details-note"
+                        :class="confidenceWarning.danger ? 'danger' : 'warning'"
+                    >
+                        <Icon :name="confidenceWarning.danger ? 'ERROR' : 'WARNING'" /><span>{{
+                            confidenceWarning.text
+                        }}</span>
                     </p>
                     <div class="action-row">
                         <div class="to-do">

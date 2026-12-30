@@ -48,6 +48,8 @@ use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
 use crate::engine::NotesError;
 use crate::engine::network::{ConnectError, MoreAnswer};
+use crate::files::container_sniffer::ContainerVerdict;
+use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
 
@@ -367,6 +369,65 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
 
     /// Rates results for spam by the marks as they are now; off in the preferences, nothing is spam.
     fn rate_spam(&self, results: Vec<SearchResult>) -> impl Future<Output = Vec<SearchResult>> + Send;
+
+    /// Evaluates search results for fake-file heuristics and previously seen hashes (`(assessment, seen_before)`).
+    fn assess_search_results(
+        &self,
+        results: Vec<SearchResult>,
+    ) -> impl Future<Output = Vec<(Assessment, bool)>> + Send {
+        let rules = FakeRules::default();
+        let assessed = results
+            .iter()
+            .map(|r| {
+                let input = AssessmentInput {
+                    hash: r.hash,
+                    name: &r.name,
+                    size: r.size,
+                    complete_sources: r.complete_sources,
+                    has_aich: r.aich_hash.is_some(),
+                    aich_variants: usize::from(r.aich_hash.is_some()),
+                    spam_rating: r.spam_rating,
+                    media: &r.media,
+                    alt_names: &r.names,
+                    seen_conflicting_names: 0,
+                    container_verdict: ContainerVerdict::Unknown,
+                    fake_ratings: 0,
+                };
+                (fake_file_detector::assess(&input, &rules), false)
+            })
+            .collect();
+        std::future::ready(assessed)
+    }
+
+    /// Evaluates downloads for fake-file heuristics and container sniffing (`(assessment, container_verdict)`).
+    fn assess_downloads(
+        &self,
+        downloads: Vec<DownloadInfo>,
+    ) -> impl Future<Output = Vec<(Assessment, ContainerVerdict)>> + Send {
+        let rules = FakeRules::default();
+        let empty_media = crate::api::search_result::Media::default();
+        let assessed = downloads
+            .iter()
+            .map(|d| {
+                let input = AssessmentInput {
+                    hash: d.hash,
+                    name: &d.name,
+                    size: d.size,
+                    complete_sources: None,
+                    has_aich: false,
+                    aich_variants: 0,
+                    spam_rating: 0,
+                    media: &empty_media,
+                    alt_names: &[],
+                    seen_conflicting_names: 0,
+                    container_verdict: ContainerVerdict::Unknown,
+                    fake_ratings: 0,
+                };
+                (fake_file_detector::assess(&input, &rules), ContainerVerdict::Unknown)
+            })
+            .collect();
+        std::future::ready(assessed)
+    }
 
     /// Marks results as spam, or as not spam, and keeps the marks; answers them all.
     fn mark_spam(&self, results: Vec<SearchResult>, is_spam: bool) -> impl Future<Output = SpamMarks> + Send;

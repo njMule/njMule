@@ -104,6 +104,7 @@ which also stops its search.
 | **Complete** | The share of the sources that have the whole file, `?` when the network does not tell (Kad, a client's list), **Yes** for a file of one part. |
 | **Type** | The kind of file the network gives: **Audio**, **Video**, **Picture**, **Document** or **Program**. The network counts archives and disc images as programs: their extension makes them **Archive** or **CD-Image**. Empty when the network gives no type. |
 | **Status** | What you did with the file, on a chip with an icon: **Downloading**, **Shared**, **Downloaded**, **Cancelled** or **Spam**. |
+| **Confidence** | Warning-only trust assessment (**Genuine**, **Suspicious**, **Likely fake**, **Fake**, **Spam**, or **Seen before**), shown with an icon, text label and explanatory tooltip listing every matched signal. |
 | **File ID** | The file's hash (hidden at first). |
 | **Artist**, **Album**, **Title**, **Length**, **Bitrate**, **Codec** | The media details servers and Kad give. |
 
@@ -135,6 +136,11 @@ The box right of the tabs filters the tab shown, on one column: at first the fil
 shows in the empty box. It keeps the results whose column holds every word you type, whatever the
 case; a word after a minus leaves results out. The magnifier at its left (**Choose the column to
 filter on**) picks another of the columns shown; <kbd>Esc</kbd> or the cross empties the box.
+
+Above the table, two quick toggle chips narrow results further:
+
+- **Hide seen**: hides hashes already recorded in `seen_files.dat` from earlier searches.
+- **Flagged**: keeps only results flagged as **Suspicious**, **Likely fake**, **Fake** or **Spam**.
 
 ### Other names
 
@@ -177,6 +183,20 @@ are rated again at once.
 The marks are kept in `SearchSpam.met`, in eMule's format (an eMule profile's marks come with the
 import). The filter is on by default: turn it off with **Enable spam filter for search results** in
 the [IP filter options](../settings/ip-filter.mdx).
+
+## Fake-file warnings and seen-file index
+
+Alongside the spam filter, njMule evaluates every search result transparently without ever hiding
+or blocking downloads on its own. Each warning chip carries an icon, a label and a tooltip naming
+the exact reasons:
+
+- double executable extensions (such as `.mp4.exe`),
+- unrelated names reported for the same hash in the current search or remembered from earlier
+  searches in `seen_files.dat` (bounded to 200,000 hashes, 180-day retention, fronted by an
+  in-memory Bloom filter),
+- mismatched media duration and bitrate relative to file size, or unusually tiny video files,
+- multiple conflicting AICH hashes, spam ratings, or custom rules you place in `FakeFileFilter.dat`
+  (`hash:<32hex>`, `name:<substring>`, `size:<bytes>` or `size:<min>..<max>`).
 
 ## Searches kept between restarts
 

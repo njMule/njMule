@@ -32,6 +32,7 @@ mod web_client;
 mod address_watch_test;
 mod aich_recovery_test;
 mod aich_votes_test;
+mod anti_fake_test;
 mod api_client_test;
 mod api_reader_test;
 mod api_specification_test;

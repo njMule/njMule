@@ -12,6 +12,18 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Warning-only container magic-byte sniffer (`ContainerSniffer`), fake-file confidence detector
+  (`FakeFileDetector` with optional `FakeFileFilter.dat` rules), and pure-Rust bounded
+  `SeenFileIndex` (`seen_files.dat`, 200k entries, 180-day TTL, 512 KiB in-memory Bloom filter):
+  - Inspects up to 512 leading bytes of active downloads and completed files to detect common
+    media, archive, PDF, HTML, PE/ELF/Mach-O headers and distinguish matching, mislabelled and
+    masquerading/fake containers.
+  - Exposes optional `confidence`, `confidenceReasons`, `containerVerdict` on downloads and
+    `confidence`, `confidenceReasons`, `seenBefore` on search results in the REST API and OpenAPI
+    specification.
+  - Adds accessible warning-only **Confidence** badges (icon + label + explanatory tooltip, never
+    colour alone) to Search and Transfers, warning banners in Download Details, and **Hide seen** /
+    **Flagged** quick filter chips in Search.
 - Opt-in Model Context Protocol (MCP) server over Streamable HTTP (`POST /mcp`, preference
   `mcp.enabled` under **Options → Extended → Model Context Protocol (MCP)**, off by default) and
   stdio bridge (`njmule --mcp-bridge`): authenticates with the API token (`Authorization: Bearer`

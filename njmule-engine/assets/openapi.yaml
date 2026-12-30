@@ -3221,6 +3221,14 @@ components:
           type: integer
           format: int64
           description: The files on Kad, as estimated from the contacts.
+    FileConfidence:
+      type: string
+      enum: [genuine, clean, suspicious, likely_fake, fake, spam]
+      description: Warning-only authenticity band for a file or search hit.
+    ContainerVerdict:
+      type: string
+      enum: [unknown, matches, mislabelled, fake]
+      description: Container magic-byte check against the file extension.
     Download:
       type: object
       required:
@@ -3237,6 +3245,15 @@ components:
         - previewFirst
         - link
       properties:
+        confidence:
+          $ref: "#/components/schemas/FileConfidence"
+        confidenceReasons:
+          type: array
+          items:
+            type: string
+          description: Machine-readable reasons contributing to the warning-only confidence band.
+        containerVerdict:
+          $ref: "#/components/schemas/ContainerVerdict"
         hash:
           $ref: "#/components/schemas/Hash"
         name:
@@ -3457,6 +3474,16 @@ components:
           type: string
           enum: [downloading, shared, downloaded, cancelled]
           description: What we know of the file, in the results of a search read through the API.
+        confidence:
+          $ref: "#/components/schemas/FileConfidence"
+        confidenceReasons:
+          type: array
+          items:
+            type: string
+          description: Machine-readable reasons contributing to the warning-only confidence band.
+        seenBefore:
+          type: boolean
+          description: True when this hash was observed in an earlier search or session.
         media:
           type: object
           description: What the file's publishers told of its content.

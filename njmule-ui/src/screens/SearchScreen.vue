@@ -23,6 +23,7 @@ import {
 } from 'reka-ui';
 import { computed, h, nextTick, onActivated, onMounted, onUnmounted, ref, shallowRef, watch, type VNode } from 'vue';
 import { answer, api, ApiError } from '../api/client';
+import { CONFIDENCE_META, confidenceRank, confidenceReasonsText, hasConfidenceBadge, isFlagged } from '../confidence';
 import { count, size } from '../format';
 import { language, t } from '../i18n';
 import type { IconName } from '../icons';
@@ -118,6 +119,8 @@ watch(categories, (now) => {
 const shownKey = ref(searches.value.at(-1)?.key ?? '');
 const filter = ref('');
 const filterColumn = ref('name');
+const hideSeen = ref(false);
+const flaggedOnly = ref(false);
 // Each search keeps its own table, with what is chosen in it and how far it scrolled.
 const selectedByTab = ref<Record<string, string[]>>({});
 // For each tab, the files found under several names that are open to show them.
@@ -197,6 +200,7 @@ const TEXTS: Record<string, { key: string; text: (r: Result) => string }> = {
     codec: { key: 'IDS_CODEC', text: (r) => r.media?.codec ?? '' },
     complete: { key: 'IDS_COMPLETE', text: (r) => completeness(r, t('IDS_YES')) },
     known: { key: 'nj.search.known', text: (r) => knownText(r) },
+    confidence: { key: 'nj.confidence.column', text: (r) => confidenceText(r) },
     length: { key: 'IDS_LENGTH', text: (r) => lengthText(r.media?.length ?? 0) },
     bitrate: { key: 'IDS_BITRATE', text: (r) => bitrateText(r.media?.bitrate ?? 0) },
 };
@@ -210,11 +214,19 @@ const rowsByTab = computed<Record<string, ResultRow[]>>(() => {
         searches.value.map((s) => [s.key, resultRows(s.results, new Set(openByTab.value[s.key]))]),
     );
 });
-// The filter beside the tabs narrows every list, by the text of the file each row shows.
+// The filter beside the tabs narrows every list, by the text of the file each row shows,
+// plus optional Hide seen / Flagged quick toggles.
 const visibleByTab = computed<Record<string, ResultRow[]>>(() => {
     const text = TEXTS[filterColumn.value]?.text ?? ((r: Result) => r.name);
+    const hide = hideSeen.value;
+    const onlyFlagged = flaggedOnly.value;
     return Object.fromEntries(
-        Object.entries(rowsByTab.value).map(([key, rows]) => [key, narrowed(rows, filter.value, (r) => text(r.file))]),
+        Object.entries(rowsByTab.value).map(([key, rows]) => {
+            const filtered = narrowed(rows, filter.value, (r) => text(r.file)).filter(
+                (r) => (!hide || !r.file.seenBefore) && (!onlyFlagged || isFlagged(r.file.confidence)),
+            );
+            return [key, filtered];
+        }),
     );
 });
 const counted = computed(() => {
@@ -247,6 +259,13 @@ function known(r: Result): Known | undefined {
 function knownText(r: Result): string {
     const k = known(r);
     return k === undefined ? '' : t(STATES[k].key);
+}
+
+function confidenceText(r: Result): string {
+    if (r.confidence !== undefined && hasConfidenceBadge(r.confidence)) {
+        return t(CONFIDENCE_META[r.confidence].key);
+    }
+    return r.seenBefore ? t('nj.confidence.seenBefore') : '';
 }
 
 function typeText(r: Result): string {
@@ -399,6 +418,32 @@ function columns(s: Search): ColumnDef<any, ResultRow, any>[] {
             },
         },
         {
+            id: 'confidence',
+            header: t('nj.confidence.column'),
+            accessorFn: (r: ResultRow) => r.result.confidence ?? 'clean',
+            size: 130,
+            cell: ({ row }: any) => {
+                const r = (row.original as ResultRow).result;
+                const level = r.confidence;
+                if (!hasConfidenceBadge(level) && !r.seenBefore) {
+                    return '';
+                }
+                const meta = level !== undefined && hasConfidenceBadge(level) ? CONFIDENCE_META[level] : null;
+                const tip = confidenceReasonsText(level, r.confidenceReasons, undefined, r.seenBefore, t);
+                const chip =
+                    meta !== null
+                        ? h('span', { class: ['state-chip', meta.tone] }, [
+                              h(Icon, { name: meta.icon }),
+                              h('span', { class: 'ellipsis' }, t(meta.key)),
+                          ])
+                        : h('span', { class: ['state-chip', 'neutral'] }, [
+                              h(Icon, { name: 'CLOCK' }),
+                              h('span', { class: 'ellipsis' }, t('nj.confidence.seenBefore')),
+                          ]);
+                return tip === '' ? chip : h(Tip, { text: tip }, () => chip);
+            },
+        },
+        {
             id: 'hash',
             header: t('IDS_FILEID'),
             accessorFn: (r: ResultRow) => r.result.hash,
@@ -469,6 +514,7 @@ const ORDERS: Record<string, ColumnOrder> = {
     complete: { compare: (a, b) => completePercent(a) - completePercent(b) },
     type: { compare: (a, b) => byText(typeText(a), typeText(b)) || kindOrder(a, b) },
     known: { compare: (a, b) => KNOWN.indexOf(known(a)!) - KNOWN.indexOf(known(b)!) },
+    confidence: { compare: (a, b) => confidenceRank(a.confidence) - confidenceRank(b.confidence) },
     hash: { compare: (a, b) => (a.hash < b.hash ? -1 : a.hash > b.hash ? 1 : 0) },
     artist: {
         compare: (a, b) => byText(a.media?.artist ?? '', b.media?.artist ?? ''),
@@ -1329,7 +1375,27 @@ onUnmounted(() => {
                 </div>
             </div>
             <div class="results-bar">
-                <strong class="results-count">{{ t('nj.search.count', counted) }}</strong>
+                <div class="results-summary">
+                    <strong class="results-count">{{ t('nj.search.count', counted) }}</strong>
+                    <div class="filter-chips">
+                        <button
+                            type="button"
+                            class="filter-chip"
+                            :aria-pressed="hideSeen"
+                            @click="hideSeen = !hideSeen"
+                        >
+                            {{ t('nj.search.hideSeen') }}
+                        </button>
+                        <button
+                            type="button"
+                            class="filter-chip"
+                            :aria-pressed="flaggedOnly"
+                            @click="flaggedOnly = !flaggedOnly"
+                        >
+                            {{ t('nj.search.flaggedOnly') }}
+                        </button>
+                    </div>
+                </div>
                 <div v-if="!guest && categories.length > 0" class="download-category">
                     <span class="field-label">{{ t('IDS_CAT') }}</span>
                     <DotSelect
@@ -1546,7 +1612,8 @@ onUnmounted(() => {
     cursor: pointer;
 }
 
-.filter-chip[aria-checked='true'] {
+.filter-chip[aria-checked='true'],
+.filter-chip[aria-pressed='true'] {
     border-color: transparent;
     background: var(--color-accent-muted);
 }
@@ -1704,6 +1771,13 @@ onUnmounted(() => {
     justify-content: space-between;
     gap: 12px;
     margin-top: 2px;
+}
+
+.results-summary {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
 }
 
 .download-category {
