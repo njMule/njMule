@@ -26,6 +26,8 @@ pub const CAP_LARGEFILES: u32 = 0x0100;
 pub const CAP_SUPPORTS_CRYPT: u32 = 0x0200;
 pub const CAP_REQUESTS_CRYPT: u32 = 0x0400;
 pub const CAP_REQUIRES_CRYPT: u32 = 0x0800;
+/// Client supports server-assisted NAT traversal (`OP_NAT_CALLBACKREQUEST`, `OP_LOWID_HOLEPUNCH_*`).
+pub const CAP_NAT_TRAVERSAL: u32 = 0x1000;
 
 // Server flags sent with the id.
 pub const TCP_COMPRESSION: u32 = 0x0001;
@@ -35,6 +37,14 @@ pub const TCP_RELATED_SEARCH: u32 = 0x0040;
 pub const TCP_TYPE_TAG_INTEGER: u32 = 0x0080;
 pub const TCP_LARGEFILES: u32 = 0x0100;
 pub const TCP_OBFUSCATION: u32 = 0x0400;
+/// Server mediates LowID-to-LowID hole punching (`0x60`/`0x61`/`0x62` + `0x9F`).
+pub const TCP_LOWID_HOLEPUNCH: u32 = 0x0002_0000;
+/// Server supports IPv4 `PR_NAT` (`0xF1`) rendezvous and `OP_NAT_WAKE` (`0x46`).
+pub const TCP_NAT_PR_V4: u32 = 0x0004_0000;
+/// Server supports extended NAT-T info fields and foreign callbacks (`0xA6` with `our_id = 0`).
+pub const TCP_NATT_EXTENSION: u32 = 0x0010_0000;
+/// Server supports IPv6 `PR_NAT` (`0xF1`) rendezvous.
+pub const TCP_NAT_PR_V6: u32 = 0x0020_0000;
 /// Server supports `RECHECKFIREWALL` (`0x27`) to re-test our TCP port on the live session.
 pub const TCP_FIREWALL_RECHECK: u32 = 0x0080_0000;
 

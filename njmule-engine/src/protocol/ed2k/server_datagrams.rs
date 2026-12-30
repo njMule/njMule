@@ -24,6 +24,14 @@ pub const UDP_EXT_GETSOURCES2: u32 = 0x020;
 pub const UDP_LARGEFILES: u32 = 0x100;
 pub const UDP_OBFUSCATION: u32 = 0x200;
 pub const UDP_TCP_OBFUSCATION: u32 = 0x400;
+/// Server mediates LowID-to-LowID hole punching (`0x60`/`0x61`/`0x62` + `0x9F`).
+pub const UDP_LOWID_HOLEPUNCH: u32 = 0x0002_0000;
+/// Server offers IPv4 `PR_NAT` (`0xF1`) rendezvous.
+pub const UDP_NAT_PR_V4: u32 = 0x0004_0000;
+/// Server supports extended NAT-T info fields and foreign NAT callbacks (`0xA6` with `our_id = 0`).
+pub const UDP_NATT_EXTENSION: u32 = 0x0010_0000;
+/// Server offers IPv6 `PR_NAT` (`0xF1`) rendezvous.
+pub const UDP_NAT_PR_V6: u32 = 0x0020_0000;
 
 /// Bytes of a status answer up to the file counts, the shortest one accepted.
 pub const MIN_STATUS: usize = 12;

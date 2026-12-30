@@ -19,7 +19,30 @@ pub const FRAME_UTP: u8 = 0x00;
 pub const FRAME_QUIC: u8 = 0x01;
 pub const FRAME_CAPS: u8 = 0x02;
 pub const FRAME_CAPS_ACK: u8 = 0x03;
+/// Failure frame (`<id 16><reason 1>`): stops a requester waiting instead of hitting the 45 s timeout.
+pub const FRAME_FAILED: u8 = 0x04;
+/// Peer handoff frame (`<ver 1><flags 1><client_id 4><hash 16><opts 1><tcp_port 2>[<ipv6 16>]`).
+pub const FRAME_HANDOFF: u8 = 0x11;
 pub const FRAME_KEY: u8 = 0xFF;
+
+/// Failure frame reason: no shared NAT-T transport (neither QUIC nor IPv6).
+pub const FAIL_NO_SHARED_TRANSPORT: u8 = 1;
+/// Failure frame reason: temporarily refused due to rate limit or budget.
+pub const FAIL_RATE_LIMITED: u8 = 2;
+/// Failure frame reason: buddy serves no connected client with that buddy ID.
+pub const FAIL_NO_SUCH_BUDDY: u8 = 3;
+
+/// Handoff flag: a 16-byte global IPv6 address follows the TCP port.
+pub const HANDOFF_FLAG_IPV6: u8 = 0x01;
+/// Handoff flag: this is an answer (receiver must not reply again).
+pub const HANDOFF_FLAG_ANSWER: u8 = 0x02;
+/// Handoff flag: `connect_options` carries NAT-T transport bits (`0x40` = QUIC).
+pub const HANDOFF_FLAG_CAPS: u8 = 0x04;
+
+// TLV extension type in a Kad buddy rendezvous payload: requester's IPv6 UDP endpoint (`<ipv6 16><port u16 LE>`).
+const TLV_IPV6_ENDPOINT: u8 = 0x01;
+const TLV_IPV6_MIN_LEN: usize = 18;
+const HANDOFF_VERSION: u8 = 1;
 
 /// Connect options: the client reaches others through their routers over uTP.
 pub const OPTION_UTP: u8 = 0x80;
@@ -190,4 +213,152 @@ impl Caps {
             file: input.hash16()?,
         })
     }
+}
+
+/// Protocol `0xB2` failure frame (`0x04`): `<id 16><reason 1>`. Trailing bytes are ignored; a zero `id` is refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FailureFrame {
+    pub id: [u8; 16],
+    pub reason: u8,
+}
+
+impl FailureFrame {
+    pub fn encode(&self) -> Packet {
+        let mut out = PacketWriter::new();
+        out.hash16(&self.id).u8(self.reason);
+        Packet::written(protocol::UDP_RESERVED_2, FRAME_FAILED, out)
+    }
+
+    pub fn decode(packet: &Packet) -> Result<Self, DecodeError> {
+        if packet.protocol() != protocol::UDP_RESERVED_2 || packet.opcode() != FRAME_FAILED {
+            return Err(DecodeError::new("not a NAT-T failure frame"));
+        }
+        let mut input = packet.reader();
+        let id = input.hash16()?;
+        let reason = input.u8()?;
+        if id == ZERO_HASH {
+            return Err(DecodeError::new("NAT-T failure frame with zero id"));
+        }
+        Ok(Self { id, reason })
+    }
+}
+
+/// Protocol `0xB2` handoff frame (`0x11`): exchanges client identity, connect options, TCP port and optional global IPv6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Handoff {
+    pub flags: u8,
+    pub client_id: u32,
+    pub user_hash: [u8; 16],
+    pub connect_options: u8,
+    pub tcp_port: u16,
+    pub ipv6: Option<Ipv6Addr>,
+}
+
+impl Handoff {
+    pub fn is_answer(&self) -> bool {
+        self.flags & HANDOFF_FLAG_ANSWER != 0
+    }
+
+    pub fn has_caps(&self) -> bool {
+        self.flags & HANDOFF_FLAG_CAPS != 0
+    }
+
+    pub fn supports_quic(&self) -> bool {
+        self.has_caps() && self.connect_options & OPTION_QUIC != 0
+    }
+
+    pub fn encode(&self) -> Packet {
+        let flags = if self.ipv6.is_some() { self.flags | HANDOFF_FLAG_IPV6 } else { self.flags & !HANDOFF_FLAG_IPV6 };
+        let mut out = PacketWriter::new();
+        out.u8(HANDOFF_VERSION)
+            .u8(flags)
+            .u32(self.client_id)
+            .hash16(&self.user_hash)
+            .u8(self.connect_options)
+            .u16(self.tcp_port);
+        if let Some(ip6) = self.ipv6 {
+            out.hash16(&ip6.octets());
+        }
+        Packet::written(protocol::UDP_RESERVED_2, FRAME_HANDOFF, out)
+    }
+
+    pub fn decode(packet: &Packet) -> Result<Self, DecodeError> {
+        if packet.protocol() != protocol::UDP_RESERVED_2 || packet.opcode() != FRAME_HANDOFF {
+            return Err(DecodeError::new("not a NAT-T handoff frame"));
+        }
+        let mut input = packet.reader();
+        if input.u8()? != HANDOFF_VERSION {
+            return Err(DecodeError::new("unsupported NAT-T handoff version"));
+        }
+        let flags = input.u8()?;
+        let client_id = input.u32()?;
+        let user_hash = input.hash16()?;
+        let connect_options = input.u8()?;
+        let tcp_port = input.u16()?;
+        let ipv6 = if flags & HANDOFF_FLAG_IPV6 != 0 { Some(Ipv6Addr::from(input.hash16()?)) } else { None };
+        Ok(Self { flags, client_id, user_hash, connect_options, tcp_port, ipv6 })
+    }
+}
+
+/// Client UDP `NATT_ADDR_ECHO` (`0xC5 0xAB`): `<ip 4><port 2>` echoed back when a peer receives an undecodable datagram
+/// during a punch window (split TCP/UDP NAT detection).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AddrEcho {
+    /// Observed sender IPv4 (host order).
+    pub ip: u32,
+    pub port: u16,
+}
+
+impl AddrEcho {
+    pub fn encode(&self) -> Packet {
+        let mut out = PacketWriter::new();
+        out.u32(ipv4::to_ed2k(self.ip)).u16(self.port);
+        Packet::written(protocol::EMULE, client_udp::NATT_ADDR_ECHO, out)
+    }
+
+    pub fn decode(packet: &Packet) -> Result<Self, DecodeError> {
+        if packet.protocol() != protocol::EMULE || packet.opcode() != client_udp::NATT_ADDR_ECHO {
+            return Err(DecodeError::new("not a NAT-T address echo packet"));
+        }
+        let mut input = packet.reader();
+        Ok(Self { ip: ipv4::from_ed2k(input.u32()?), port: input.u16()? })
+    }
+}
+
+/// Encodes the optional TLV extension block appended after a buddy rendezvous tail (currently type `0x01` for an IPv6
+/// UDP endpoint).
+pub fn encode_rendezvous_ipv6_tlv(address: Ipv6Addr, udp_port: u16) -> Vec<u8> {
+    let mut out = PacketWriter::new();
+    out.u8(TLV_IPV6_ENDPOINT).u8(18).hash16(&address.octets()).u16(udp_port);
+    out.into_byte_array()
+}
+
+/// Parses a trailing TLV extension block (`<type 1><len 1><value len>` repeated), returning the first valid global
+/// IPv6 UDP endpoint (`0x01`) if present. A truncated element or lone trailing byte voids the whole block.
+pub fn decode_rendezvous_ipv6_tlv(block: &[u8]) -> Option<(Ipv6Addr, u16)> {
+    let mut input = PacketReader::of(block);
+    let mut found = None;
+    while input.has_remaining() {
+        if input.remaining() < 2 {
+            return None;
+        }
+        let kind = input.u8().ok()?;
+        let len = usize::from(input.u8().ok()?);
+        if input.remaining() < len {
+            return None;
+        }
+        let value = input.bytes(len).ok()?;
+        if kind == TLV_IPV6_ENDPOINT && found.is_none() && value.len() >= TLV_IPV6_MIN_LEN {
+            let mut octets = [0u8; 16];
+            octets.copy_from_slice(value.get(..16)?);
+            let port_bytes: [u8; 2] = value.get(16..18)?.try_into().ok()?;
+            let port = u16::from_le_bytes(port_bytes);
+            if port != 0
+                && let Some(ip6) = crate::util::ipv6::public_of(&octets)
+            {
+                found = Some((ip6, port));
+            }
+        }
+    }
+    found
 }

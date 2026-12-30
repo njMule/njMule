@@ -27,6 +27,9 @@ use crate::protocol::ed2k::server_datagrams;
 use crate::protocol::ed2k::server_messages::{
     self, CallbackRequested, Endpoint, FoundSources, IdChange, Login, SearchResults, ServerIdent, ServerStatus,
 };
+use crate::protocol::ed2k::server_nat_messages::{
+    HolePunchFail, HolePunchInfo, HolePunchRequest, NatCallbackRequested, NatWake, ServerNatTags,
+};
 use crate::protocol::packet::opcodes::server;
 use crate::protocol::packet::{Packet, frame_limits, packing, protocol};
 use crate::protocol::tag::{Tag, TagName, server_tag};
@@ -79,6 +82,11 @@ pub enum Notice {
     Message { server: Server, line: String },
     Updated(Server),
     CallbackRequested(CallbackRequested),
+    ServerNatConfig(ServerNatTags),
+    LowIdHolePunchInfo(HolePunchInfo),
+    LowIdHolePunchFail(HolePunchFail),
+    NatCallbackRequested(NatCallbackRequested),
+    NatWake(NatWake),
     SearchResults { server: Server, results: SearchResults },
     FoundSources(FoundSources),
     ServerList { server: Server, servers: Vec<Endpoint> },
@@ -202,6 +210,26 @@ impl ServerSession {
 
     pub fn is_recheck_pending(&self) -> bool {
         self.recheck_timeout.is_some()
+    }
+
+    /// Sends a TCP `LOWID_HOLEPUNCH_REQUEST` (`0x60`) on the active server session when the connected server supports
+    /// `TCP_LOWID_HOLEPUNCH`.
+    pub fn request_lowid_holepunch(&mut self, target_id: u32, udp_port: u16) -> bool {
+        let Some(session) = &mut self.session else {
+            return false;
+        };
+        if !session.id.is_some_and(|id| id.has(server_messages::TCP_LOWID_HOLEPUNCH)) {
+            return false;
+        }
+        let Some(packets) = &session.packets else {
+            return false;
+        };
+        if packets.send(HolePunchRequest { target_id, udp_port }.encode()).is_ok() {
+            session.last_sent = Instant::now();
+            true
+        } else {
+            false
+        }
     }
 
     /// Asks the connected server to re-test our TCP port for a HighID. Uses `RECHECKFIREWALL` (`0x27`) on the live
@@ -545,10 +573,27 @@ impl ServerSession {
                     tags.push(string(server_tag::DESCRIPTION, &server_list::without_control(description)));
                 }
                 self.update(number, &tags, ctx);
+                if let Ok(natt) = ServerNatTags::decode_from_server_ident(packet)
+                    && (natt.token.is_some() || natt.proof_required)
+                {
+                    ctx.notices.push(Notice::ServerNatConfig(natt));
+                }
             }),
             // What only the server we are logged in to may ask or answer.
             server::CALLBACKREQUESTED if in_session => {
                 CallbackRequested::decode(packet).map(|request| ctx.notices.push(Notice::CallbackRequested(request)))
+            }
+            server::LOWID_HOLEPUNCH_INFO if in_session => {
+                HolePunchInfo::decode(packet).map(|info| ctx.notices.push(Notice::LowIdHolePunchInfo(info)))
+            }
+            server::LOWID_HOLEPUNCH_FAIL if in_session => {
+                HolePunchFail::decode(packet).map(|fail| ctx.notices.push(Notice::LowIdHolePunchFail(fail)))
+            }
+            server::NAT_CALLBACKREQUESTED if in_session => {
+                NatCallbackRequested::decode(packet).map(|req| ctx.notices.push(Notice::NatCallbackRequested(req)))
+            }
+            server::NAT_WAKE if in_session => {
+                NatWake::decode(packet).map(|wake| ctx.notices.push(Notice::NatWake(wake)))
             }
             server::SEARCHRESULT if in_session => {
                 // Answers carry no search id, so one that cannot be read still answers the oldest search, as empty.
@@ -828,7 +873,8 @@ pub fn capabilities(mode: ObfuscationMode) -> u32 {
     let caps = server_messages::CAP_ZLIB
         | server_messages::CAP_NEWTAGS
         | server_messages::CAP_UNICODE
-        | server_messages::CAP_LARGEFILES;
+        | server_messages::CAP_LARGEFILES
+        | server_messages::CAP_NAT_TRAVERSAL;
     match mode {
         ObfuscationMode::Disabled => caps,
         ObfuscationMode::Supported => caps | server_messages::CAP_SUPPORTS_CRYPT,

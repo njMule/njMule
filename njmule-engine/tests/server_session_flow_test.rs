@@ -240,7 +240,8 @@ fn should_tell_in_the_capabilities_how_much_obfuscation_we_want() {
     let plain = server_messages::CAP_ZLIB
         | server_messages::CAP_NEWTAGS
         | server_messages::CAP_UNICODE
-        | server_messages::CAP_LARGEFILES;
+        | server_messages::CAP_LARGEFILES
+        | server_messages::CAP_NAT_TRAVERSAL;
     let supports = server_messages::CAP_SUPPORTS_CRYPT;
     let requests = server_messages::CAP_REQUESTS_CRYPT;
     let requires = server_messages::CAP_REQUIRES_CRYPT;
@@ -249,7 +250,7 @@ fn should_tell_in_the_capabilities_how_much_obfuscation_we_want() {
     assert_eq!(server_session::capabilities(ObfuscationMode::Supported), plain | supports);
     assert_eq!(server_session::capabilities(ObfuscationMode::Requested), plain | supports | requests);
     assert_eq!(server_session::capabilities(ObfuscationMode::Required), plain | supports | requests | requires);
-    assert_eq!(server_session::capabilities(ObfuscationMode::Requested), 0x719);
+    assert_eq!(server_session::capabilities(ObfuscationMode::Requested), 0x1719);
 }
 
 // Additional edge cases: the branches its other tests reach.

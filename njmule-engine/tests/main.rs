@@ -293,6 +293,7 @@ mod server_control_test;
 mod server_description_datagrams_test;
 mod server_flow_test;
 mod server_list_test;
+mod server_nat_extsx_test;
 mod server_pinger_test;
 mod server_route_test;
 mod server_session_flow_test;

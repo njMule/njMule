@@ -23,6 +23,7 @@ use crate::protocol::ed2k::client_reasks::{Relayed, ThroughBuddy};
 use crate::protocol::ed2k::hello::Hello;
 use crate::protocol::ed2k::low_id_messages::{self, Callback};
 use crate::protocol::ed2k::nat_traversal_messages::{Forward, Rendezvous};
+use crate::protocol::ed2k::server_nat_messages::{BuddyClaim, BuddyRefuseReason};
 use crate::protocol::packet::opcodes::{client_udp, extended};
 use crate::protocol::packet::{Packet, protocol};
 use crate::util::instants;
@@ -447,6 +448,47 @@ impl BuddyLink {
                 served.link.send(low_id_messages::buddy_pong());
             }
         }
+    }
+
+    /// Handles an incoming `OP_BUDDYCLAIM` (`0xBD`) on an already-open TCP link from a LowID peer.
+    ///
+    /// When `we_are_open` is false, refuses with [`BuddyRefuseReason::NotEligible`]. When the peer's IP already holds
+    /// a served slot, refuses with [`BuddyRefuseReason::AlreadyServed`]. When all served slots are full or the IP is
+    /// in silent cool-off, refuses with [`BuddyRefuseReason::Busy`]. Otherwise accepts the claim and starts serving
+    /// the peer immediately on `link`.
+    pub fn handle_tcp_buddy_claim(
+        &mut self,
+        link: LinkHandle,
+        peer_ip: u32,
+        claim: BuddyClaim,
+        we_are_open: bool,
+    ) -> BuddyClaim {
+        let BuddyClaim::Claim(raw_id) = claim else {
+            return BuddyClaim::Refuse(BuddyRefuseReason::NotEligible);
+        };
+        if !we_are_open {
+            let reply = BuddyClaim::Refuse(BuddyRefuseReason::NotEligible);
+            link.send(reply.encode());
+            return reply;
+        }
+        let now = (self.clock)();
+        self.forget_stale(now);
+        let buddy_id = UInt128::from_big_endian(raw_id);
+        if self.served.contains_key(&buddy_id) || self.served.values().any(|s| s.ip == peer_ip) {
+            let reply = BuddyClaim::Refuse(BuddyRefuseReason::AlreadyServed);
+            link.send(reply.encode());
+            return reply;
+        }
+        if self.served.len() >= self.served_limit || self.is_in_silent_cool_off(peer_ip, now) {
+            let reply = BuddyClaim::Refuse(BuddyRefuseReason::Busy);
+            link.send(reply.encode());
+            return reply;
+        }
+        link.set_timeout(LINK_TIMEOUT);
+        let reply = BuddyClaim::Accept;
+        link.send(reply.encode());
+        self.served.insert(buddy_id, ServedBuddy::new(link, peer_ip, now, now));
+        reply
     }
 
     /// `link` is closed.
