@@ -2798,6 +2798,85 @@ paths:
         default:
           $ref: "#/components/responses/Error"
 
+  /collections/inspect:
+    post:
+      operationId: inspectCollection
+      summary: Inspect an .emulecollection file
+      description: |
+        Parses a text or binary v1/v2 `.emulecollection` payload provided as Base64 (`contentBase64`)
+        or an absolute file path on the engine's computer (`path`), verifies any RSA author signature
+        and returns the collection metadata and file entries.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name:
+                  type: string
+                  description: Optional fallback collection name (for text collections).
+                contentBase64:
+                  type: string
+                  description: Base64-encoded `.emulecollection` bytes (max 8 MiB).
+                path:
+                  type: string
+                  description: Absolute path to an `.emulecollection` file on the engine's computer.
+      responses:
+        "200":
+          description: Parsed collection metadata and entries.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Collection"
+        default:
+          $ref: "#/components/responses/Error"
+
+  /collections/create:
+    post:
+      operationId: createCollection
+      summary: Create an .emulecollection file
+      description: |
+        Builds a text or binary v1/v2 `.emulecollection` (optionally RSA-signed with
+        `collectioncryptkey.dat`) from shared files, downloads or explicit eD2K links, optionally
+        saving it to the incoming folder.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                hashes:
+                  type: array
+                  items:
+                    $ref: "#/components/schemas/Hash"
+                links:
+                  type: array
+                  items:
+                    type: string
+                textFormat:
+                  type: boolean
+                  default: false
+                sign:
+                  type: boolean
+                  default: false
+                saveToIncoming:
+                  type: boolean
+                  default: false
+      responses:
+        "200":
+          description: Encoded collection file and optional saved path.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CreatedCollection"
+        default:
+          $ref: "#/components/responses/Error"
+
 components:
   securitySchemes:
     token:
@@ -4754,3 +4833,61 @@ components:
           type: integer
           format: int64
           minimum: 0
+    CollectionSignature:
+      type: string
+      enum: [unsigned, valid, invalid]
+    CollectionFile:
+      type: object
+      required: [hash, name, size, rating, link]
+      properties:
+        hash:
+          $ref: "#/components/schemas/Hash"
+        name:
+          type: string
+        size:
+          type: integer
+          format: int64
+        fileType:
+          type: [string, "null"]
+        aich:
+          type: [string, "null"]
+        comment:
+          type: [string, "null"]
+        rating:
+          type: integer
+        link:
+          type: string
+    Collection:
+      type: object
+      required: [name, textFormat, signature, files]
+      properties:
+        name:
+          type: string
+        textFormat:
+          type: boolean
+        authorName:
+          type: [string, "null"]
+        authorKeyHash:
+          type: [string, "null"]
+        signature:
+          $ref: "#/components/schemas/CollectionSignature"
+        files:
+          type: array
+          items:
+            $ref: "#/components/schemas/CollectionFile"
+    CreatedCollection:
+      type: object
+      required: [fileName, contentBase64, signature, fileCount]
+      properties:
+        fileName:
+          type: string
+        contentBase64:
+          type: string
+        savedPath:
+          type: [string, "null"]
+        signature:
+          $ref: "#/components/schemas/CollectionSignature"
+        authorKeyHash:
+          type: [string, "null"]
+        fileCount:
+          type: integer

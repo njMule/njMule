@@ -58,6 +58,7 @@ mod client_analyzer_test;
 mod client_history_test;
 mod client_messages_test;
 mod client_reasks_test;
+mod collection_test;
 mod command_run_test;
 mod comment_filter_test;
 mod config_backup_test;

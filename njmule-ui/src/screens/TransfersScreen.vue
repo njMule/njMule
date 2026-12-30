@@ -17,6 +17,8 @@ import {
 import { computed, h, nextTick, onActivated, onDeactivated, onUnmounted, ref, watch } from 'vue';
 import AddLinksDialog from '../dialogs/AddLinksDialog.vue';
 import CategoriesDialog from '../dialogs/CategoriesDialog.vue';
+import CollectionCreateDialog from '../dialogs/CollectionCreateDialog.vue';
+import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
 import { CONFIDENCE_META, confidenceRank, confidenceReasonsText, hasConfidenceBadge } from '../confidence';
 import { completedFile, copyStreamLink, filesHere, isMediaFile, openFile, preview, revealFile } from '../files';
@@ -106,6 +108,8 @@ const detailsShown = ref(readDetails());
 const adding = ref(false);
 const commenting = ref(false);
 const categorizing = ref(false);
+const creatingCollection = ref(false);
+const openingCollection = ref(false);
 const commented = ref<Download | null>(null);
 const filterBox = ref<HTMLInputElement | null>(null);
 const splitBox = ref<HTMLElement | null>(null);
@@ -587,6 +591,16 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
         <div class="tool-row">
             <Segments v-model="shelf" :items="shelves" :label="t('IDS_EM_TRANS')" />
             <div class="spacer" />
+            <Tip v-if="!guest" :text="t('nj.collection.openMenu')">
+                <button
+                    id="open-collection"
+                    class="button"
+                    :aria-label="t('nj.collection.openMenu')"
+                    @click="openingCollection = true"
+                >
+                    <Icon name="FILE_ARCHIVE" /><span class="tool-text">{{ t('nj.collection.openButton') }}</span>
+                </button>
+            </Tip>
             <Tip v-if="!guest" :text="t('nj.transfers.addLinks')">
                 <button
                     id="add-links"
@@ -876,6 +890,13 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
                         >
                             <Icon name="CODE" />{{ t('IDS_DL_LINK2') }}
                         </ContextMenuItem>
+                        <ContextMenuItem
+                            class="menu-item"
+                            :disabled="guest || chosen.length === 0"
+                            @select="creatingCollection = true"
+                        >
+                            <Icon name="FILE_ARCHIVE" />{{ t('nj.collection.createMenu') }}
+                        </ContextMenuItem>
                         <ContextMenuSeparator class="menu-separator" />
                         <ContextMenuItem class="menu-item" :disabled="guest || !anyComplete" @select="clearCompleted()">
                             <Icon name="CLEAR_ALL" />{{ t('IDS_DL_CLEAR') }}
@@ -899,6 +920,11 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
         <CategoriesDialog v-model:open="categorizing" :platform="platform" />
         <CommentDialog v-model:open="commenting" :file="commented" download />
         <AddLinksDialog v-model:open="adding" :category="category === SHOW_ALL ? undefined : category" />
+        <CollectionCreateDialog v-model:open="creatingCollection" :files="chosen" />
+        <CollectionViewDialog
+            v-model:open="openingCollection"
+            :category="category === SHOW_ALL ? undefined : category"
+        />
     </div>
 </template>
 

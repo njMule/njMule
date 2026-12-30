@@ -45,6 +45,8 @@ import {
 } from '../shared';
 import { message, problem } from '../toasts';
 import { kindIcon } from '../transfers';
+import CollectionCreateDialog from '../dialogs/CollectionCreateDialog.vue';
+import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
 import DataTable, { type ColumnMeta } from '../ui/DataTable.vue';
 import EmptyState from '../ui/EmptyState.vue';
@@ -492,6 +494,8 @@ async function setPowerShare(mode: PowerShareMode): Promise<void> {
 // Our comment and rating of one file, and what others said of it.
 const commenting = ref(false);
 const commented = ref<SharedFile | null>(null);
+const creatingCollection = ref(false);
+const openingCollection = ref(false);
 
 function comment(): void {
     if (chosen.value.length === 1) {
@@ -724,6 +728,9 @@ onMounted(() => void readDirectories());
                             <DropdownMenuItem class="menu-item" @select="copyLinks(true)"
                                 ><Icon name="CODE" />{{ t('IDS_DL_LINK2') }}</DropdownMenuItem
                             >
+                            <DropdownMenuItem class="menu-item" @select="creatingCollection = true"
+                                ><Icon name="FILE_ARCHIVE" />{{ t('nj.collection.createMenu') }}</DropdownMenuItem
+                            >
                             <DropdownMenuItem
                                 class="menu-item"
                                 :disabled="unshareableChosen.length === 0"
@@ -832,10 +839,23 @@ onMounted(() => void readDirectories());
                     <ContextMenuItem class="menu-item" :disabled="chosen.length === 0" @select="copyLinks(true)">
                         <Icon name="CODE" />{{ t('IDS_DL_LINK2') }}
                     </ContextMenuItem>
+                    <ContextMenuSeparator class="menu-separator" />
+                    <ContextMenuItem
+                        class="menu-item"
+                        :disabled="chosen.length === 0"
+                        @select="creatingCollection = true"
+                    >
+                        <Icon name="FILE_ARCHIVE" />{{ t('nj.collection.createMenu') }}
+                    </ContextMenuItem>
+                    <ContextMenuItem class="menu-item" @select="openingCollection = true">
+                        <Icon name="FOLDER_OPEN" />{{ t('nj.collection.openMenu') }}
+                    </ContextMenuItem>
                 </template>
             </DataTable>
         </section>
         <CommentDialog v-model:open="commenting" :file="commented" :download="false" />
+        <CollectionCreateDialog v-model:open="creatingCollection" :files="chosen" />
+        <CollectionViewDialog v-model:open="openingCollection" />
     </div>
 </template>
 
