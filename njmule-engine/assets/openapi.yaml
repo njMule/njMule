@@ -3475,6 +3475,14 @@ components:
           type: integer
           format: int64
           description: The bytes it sent, of all times.
+        analyzerScore:
+          type: number
+          description: Behavioural queue multiplier when `upload.clientAnalyzer` is enabled.
+        analyzerReasons:
+          type: array
+          items:
+            type: string
+          description: Machine-readable behavioural signals active for this client.
     Upload:
       type: object
       required:
@@ -3514,6 +3522,14 @@ components:
           type: [string, "null"]
           pattern: "^[a-z]{2}$"
           description: The client's country (ISO 3166-1, lower case), when the countries are shown and it is known.
+        analyzerScore:
+          type: number
+          description: Behavioural queue multiplier when `upload.clientAnalyzer` is enabled.
+        analyzerReasons:
+          type: array
+          items:
+            type: string
+          description: Machine-readable behavioural signals active for this client.
     PowerShareFileMode:
       type: string
       enum: [default, off, auto, on]

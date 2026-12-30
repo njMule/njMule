@@ -119,7 +119,7 @@ pub fn network_interface(candidate: &Candidate) -> Value {
 
 /// A client we upload to or that waits for its slot.
 pub fn upload(info: &UploadInfo) -> Value {
-    json!({
+    let mut out = json!({
         "address": info.address,
         "userHash": hash(&info.user_hash),
         "nick": info.nick,
@@ -130,7 +130,9 @@ pub fn upload(info: &UploadInfo) -> Value {
         "bytesPerSecond": info.bytes_per_second,
         "waitingSeconds": info.waiting_seconds,
         "country": info.country,
-    })
+    });
+    attach_analyzer(&mut out, info.analyzer_score_milli, &info.analyzer_reasons);
+    out
 }
 
 pub fn shared_directory(directory: &SharedDirectory) -> Value {
@@ -232,7 +234,7 @@ pub fn peer_info(info: &PeerInfo) -> Value {
 }
 
 pub fn known_client(client: &KnownClient) -> Value {
-    json!({
+    let mut out = json!({
         "userHash": hash(&client.user_hash),
         "nick": client.nick,
         "software": client.software,
@@ -241,7 +243,20 @@ pub fn known_client(client: &KnownClient) -> Value {
         "country": client.country,
         "uploaded": client.uploaded,
         "downloaded": client.downloaded,
-    })
+    });
+    attach_analyzer(&mut out, client.analyzer_score_milli, &client.analyzer_reasons);
+    out
+}
+
+fn attach_analyzer(out: &mut Value, score_milli: Option<u32>, reasons: &[String]) {
+    if let Value::Object(fields) = out {
+        if let Some(milli) = score_milli {
+            fields.insert("analyzerScore".to_owned(), json!(f64::from(milli) / 1000.0));
+        }
+        if !reasons.is_empty() {
+            fields.insert("analyzerReasons".to_owned(), json!(reasons));
+        }
+    }
 }
 
 /// A file a client shares, as its list gave it; none when no link can be made of it.

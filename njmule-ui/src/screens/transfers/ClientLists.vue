@@ -17,6 +17,7 @@ import { byName, withoutColon } from '../../transfers';
 import DataTable, { type ColumnMeta } from '../../ui/DataTable.vue';
 import FileIcon from '../../ui/FileIcon.vue';
 import Icon from '../../ui/Icon.vue';
+import Tip from '../../ui/Tip.vue';
 import Country from './Country.vue';
 
 // The clients we upload to, those waiting for a slot, the banned and the clients met: one list at a time.
@@ -57,6 +58,49 @@ const country = {
     size: 70,
     sortFn: byText,
     cell: ({ getValue }: any) => h(Country, { code: getValue() as string }),
+};
+
+const ANALYZER_REASON_KEYS: Record<string, string> = {
+    fast_reask: 'nj.analyzer.reason.fast_reask',
+    xs_spam: 'nj.analyzer.reason.xs_spam',
+    xs_exploit: 'nj.analyzer.reason.xs_exploit',
+    file_faker: 'nj.analyzer.reason.file_faker',
+    udp_fnf_faker: 'nj.analyzer.reason.udp_fnf_faker',
+    failed_downloads: 'nj.analyzer.reason.failed_downloads',
+    failed_uploads: 'nj.analyzer.reason.failed_uploads',
+    chat_spam: 'nj.analyzer.reason.chat_spam',
+    corrupt_sender: 'nj.analyzer.reason.corrupt_sender',
+    positive_ratio: 'nj.analyzer.reason.positive_ratio',
+};
+
+function scoreCell(score: number | undefined, reasons: readonly string[] | undefined) {
+    if (score === undefined) {
+        return '';
+    }
+    const label = `${score.toFixed(2)}×`;
+    const tone = score < 0.5 ? 'danger' : score < 0.9 ? 'warning' : score > 1.1 ? 'success' : 'neutral';
+    const icon = score < 0.5 ? 'ERROR' : score < 0.9 ? 'WARNING' : score > 1.1 ? 'CHECK_CIRCLE' : 'SHIELD';
+    const lines = [
+        `${t('nj.analyzer.score')}: ${label}`,
+        ...(reasons ?? []).map((code) => {
+            const key = ANALYZER_REASON_KEYS[code];
+            return `• ${key === undefined ? code : t(key)}`;
+        }),
+    ];
+    const chip = h('span', { class: ['state-chip', tone] }, [
+        h(Icon, { name: icon }),
+        h('span', { class: 'ellipsis', dir: 'ltr' }, label),
+    ]);
+    return h(Tip, { text: lines.join('\n') }, () => chip);
+}
+
+const scoreColumn = {
+    id: 'analyzerScore',
+    header: t('nj.analyzer.score'),
+    size: 96,
+    meta: { numeric: true, hidden: true } satisfies ColumnMeta,
+    accessorFn: (row: { analyzerScore?: number }) => row.analyzerScore ?? -1,
+    cell: ({ row }: any) => scoreCell(row.original.analyzerScore, row.original.analyzerReasons),
 };
 
 const uploadColumns: ColumnDef<any, Upload, any>[] = [
@@ -110,6 +154,7 @@ const uploadColumns: ColumnDef<any, Upload, any>[] = [
         meta: numeric,
         cell: ({ getValue }: any) => duration(getValue()),
     },
+    scoreColumn,
 ];
 
 const banColumns: ColumnDef<any, Ban, any>[] = [
@@ -180,6 +225,7 @@ const knownColumns: ColumnDef<any, KnownClient, any>[] = [
         meta: numeric,
         cell: ({ getValue }: any) => size(getValue()),
     },
+    scoreColumn,
 ];
 
 const uploading = computed(() => uploads.value.filter((u) => u.state === 'uploading'));

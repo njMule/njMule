@@ -113,6 +113,7 @@ use crate::server::server_session::{Context, Notice, Outcome, ServerSession};
 use crate::server::server_udp::ServerUdp;
 use crate::social::friends::Friends;
 use crate::social::messaging::{self, Messaging};
+use crate::upload::client_analyzer::ClientAnalyzer;
 use crate::upload::credits::{self, Credits};
 use crate::upload::upload_manager::{self, BlockRead, UploadManager};
 use crate::upload::upload_session;
@@ -663,6 +664,7 @@ pub async fn start(
     let friends = Friends::load(&dirs.config);
     let identities = Identities::new(Identity::of(identities::load_or_create_key(&dirs.config)?));
     let credits = Credits::load(&dirs.config, credits::system_clock());
+    let client_analyzer = ClientAnalyzer::load(&dirs.config, preferences.client_analyzer, unix_now());
     let wait_times = if preferences.save_upload_queue_wait_time {
         WaitTimes::load(&dirs.config, credits::system_clock())
     } else {
@@ -783,6 +785,7 @@ pub async fn start(
     network.shares.wire(&mut network.uploads);
     network.refresh_power_share();
     network.uploads.set_comments(network.comments_of());
+    network.uploads.set_client_analyzer(client_analyzer);
     network.uploads.set_wait_times(wait_times);
     network.uploads.defer_credits_save();
     network.attach(listener, udp);
@@ -1381,12 +1384,15 @@ impl Network {
     }
 
     fn known_clients(&mut self) -> Vec<KnownClient> {
+        let now_unix = unix_now();
         let credits = self.uploads.credits();
+        let analyzer = self.uploads.analyzer();
         self.history
             .clients(now_seconds())
             .into_iter()
             .map(|entry| {
                 let credit = credits.get(&entry.user_hash);
+                let summary = analyzer.summary(&entry.user_hash, true, now_unix);
                 KnownClient {
                     user_hash: entry.user_hash,
                     nick: entry.nick,
@@ -1396,6 +1402,10 @@ impl Network {
                     country: entry.country,
                     uploaded: credit.map_or(0, |credit| credit.uploaded),
                     downloaded: credit.map_or(0, |credit| credit.downloaded),
+                    analyzer_score_milli: summary.as_ref().map(|s| s.score_milli),
+                    analyzer_reasons: summary
+                        .map(|s| s.reasons.into_iter().map(|r| r.code().to_owned()).collect())
+                        .unwrap_or_default(),
                 }
             })
             .collect()
@@ -1808,6 +1818,7 @@ impl Network {
             self.after_downloads();
         }
         self.uploads.set_settings(upload_settings(&self.applied, self.friend_slot));
+        self.uploads.set_client_analyzer_enabled(self.applied.client_analyzer);
         self.after_uploads();
         if was.max_connections != self.applied.max_connections
             || was.new_connections_per_five_seconds != self.applied.new_connections_per_five_seconds
@@ -2298,9 +2309,11 @@ impl Network {
     }
 
     fn after_downloads(&mut self) {
+        let now_unix = unix_now();
         for (link, user_hash, transferred) in self.downloads.take_credited() {
             if self.trusted_peer(link) {
                 self.uploads.credits_mut().downloaded(user_hash, transferred);
+                self.uploads.analyzer_mut().record_download_bytes(user_hash, true, transferred, false, false, now_unix);
             }
         }
         for action in self.downloads.take_actions() {
@@ -3309,20 +3322,28 @@ impl Network {
     }
 
     fn upload_infos(&mut self) -> Vec<UploadInfo> {
+        let now_unix = unix_now();
         let uploads = self.uploads.uploads(Instant::now());
         uploads
             .into_iter()
-            .map(|upload| UploadInfo {
-                address: upload.address.to_string(),
-                user_hash: upload.user_hash,
-                nick: upload.nick,
-                software: upload.software,
-                file: self.file_name(&upload.file),
-                state: if upload.sent.is_some() { UploadState::Uploading } else { UploadState::Queued },
-                transferred: upload.sent.unwrap_or(0),
-                bytes_per_second: upload.rate,
-                waiting_seconds: upload.waited.as_secs(),
-                country: None,
+            .map(|upload| {
+                let summary = self.uploads.analyzer().summary(&upload.user_hash, false, now_unix);
+                UploadInfo {
+                    address: upload.address.to_string(),
+                    user_hash: upload.user_hash,
+                    nick: upload.nick,
+                    software: upload.software,
+                    file: self.file_name(&upload.file),
+                    state: if upload.sent.is_some() { UploadState::Uploading } else { UploadState::Queued },
+                    transferred: upload.sent.unwrap_or(0),
+                    bytes_per_second: upload.rate,
+                    waiting_seconds: upload.waited.as_secs(),
+                    country: None,
+                    analyzer_score_milli: summary.as_ref().map(|s| s.score_milli),
+                    analyzer_reasons: summary
+                        .map(|s| s.reasons.into_iter().map(|r| r.code().to_owned()).collect())
+                        .unwrap_or_default(),
+                }
             })
             .collect()
     }

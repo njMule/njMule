@@ -4,6 +4,7 @@
 //! Uploads: the clients that download from us.
 
 pub mod blocks;
+pub mod client_analyzer;
 pub mod credits;
 pub mod power_share;
 pub mod repeat_chunk_guard;

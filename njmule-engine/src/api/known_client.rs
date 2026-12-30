@@ -18,4 +18,8 @@ pub struct KnownClient {
     /// The bytes sent to it, and those it sent, of all times.
     pub uploaded: u64,
     pub downloaded: u64,
+    /// Behavioural score multiplied by 1000 when `upload.clientAnalyzer` is enabled.
+    pub analyzer_score_milli: Option<u32>,
+    /// Machine-readable behavioural reasons when `upload.clientAnalyzer` is enabled.
+    pub analyzer_reasons: Vec<String>,
 }

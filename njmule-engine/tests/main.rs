@@ -53,6 +53,7 @@ mod category_test;
 mod chat_filter_test;
 mod chat_messages_test;
 mod chat_test;
+mod client_analyzer_test;
 mod client_history_test;
 mod client_messages_test;
 mod client_reasks_test;

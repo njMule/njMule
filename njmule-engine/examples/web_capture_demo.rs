@@ -877,6 +877,8 @@ fn demo_uploads() -> Vec<UploadInfo> {
             bytes_per_second: 41_200,
             waiting_seconds: 0,
             country: None,
+            analyzer_score_milli: None,
+            analyzer_reasons: Vec::new(),
         },
         UploadInfo {
             address: "198.51.100.5:5662".to_owned(),
@@ -889,6 +891,8 @@ fn demo_uploads() -> Vec<UploadInfo> {
             bytes_per_second: 23_900,
             waiting_seconds: 0,
             country: None,
+            analyzer_score_milli: None,
+            analyzer_reasons: Vec::new(),
         },
         UploadInfo {
             address: "203.0.113.33:4672".to_owned(),
@@ -901,6 +905,8 @@ fn demo_uploads() -> Vec<UploadInfo> {
             bytes_per_second: 33_000,
             waiting_seconds: 0,
             country: None,
+            analyzer_score_milli: None,
+            analyzer_reasons: Vec::new(),
         },
     ];
     let queued = [
@@ -925,6 +931,8 @@ fn demo_uploads() -> Vec<UploadInfo> {
             bytes_per_second: 0,
             waiting_seconds: 300u64.saturating_add(i_u64.saturating_mul(977)),
             country: None,
+            analyzer_score_milli: None,
+            analyzer_reasons: Vec::new(),
         });
     }
     list

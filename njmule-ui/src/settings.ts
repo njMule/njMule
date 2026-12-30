@@ -386,6 +386,9 @@ export const PAGES: Page[] = [
                         },
                     ),
                     toggle('upload.saveWaitTime', 'nj.settings.saveWaitTime', { hint: 'nj.settings.saveWaitTimeHint' }),
+                    toggle('upload.clientAnalyzer', 'nj.settings.clientAnalyzer', {
+                        hint: 'nj.settings.clientAnalyzerHint',
+                    }),
                 ],
             },
         ],
