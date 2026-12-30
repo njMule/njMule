@@ -1,0 +1,45 @@
+# SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: WinGet Release
+
+# Publishes each stable GitHub release to microsoft/winget-pkgs (njMule.njMule) using the
+# WINGET_TOKEN repository secret (a classic PAT with public_repo scope for the fork).
+on:
+    release:
+        types: [published]
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: Release tag to publish to WinGet (e.g. v0.10.0)
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+concurrency:
+    group: winget-release
+    cancel-in-progress: false
+
+jobs:
+    publish:
+        name: publish to winget-pkgs
+        if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+        runs-on: ubuntu-24.04
+        steps:
+            - name: Check WINGET_TOKEN secret
+              env:
+                  WINGET_TOKEN: ${{ secrets.WINGET_TOKEN }}
+              run: |
+                  if [[ -z "${WINGET_TOKEN}" ]]; then
+                      echo "::error::WINGET_TOKEN repository secret is not set (classic PAT with public_repo scope)."
+                      exit 1
+                  fi
+            - name: Publish njMule.njMule to microsoft/winget-pkgs
+              uses: vedantmgoyal9/winget-releaser@b7370d4d152efdce803a26cc6ca9eee58cb2ad54 # v2
+              with:
+                  identifier: njMule.njMule
+                  installers-regex: '\.msi$'
+                  release-tag: ${{ inputs.tag || github.event.release.tag_name }}
+                  fork-user: salvatore-coppola
+                  token: ${{ secrets.WINGET_TOKEN }}
