@@ -8,6 +8,7 @@ pub mod app;
 pub mod config;
 pub mod crypto;
 pub mod download;
+pub mod ed3k;
 pub mod engine;
 pub mod files;
 pub mod kad;
