@@ -157,13 +157,12 @@ impl WebUi {
         let mcp = McpServer::new(engine.clone(), config.clone(), mcp_guard).router();
         let calls =
             remote_api::router_with_tokens(engine, exit, stop.subscribe(), Some(web), None, stream_tokens.clone());
-        let api = Router::new().nest(remote_api::PREFIX, calls.clone()).fallback(no_such_call);
+        let api = remote_api::mount(calls.clone()).fallback(no_such_call);
         // A wrong API token counts as a failed login of its address.
         let token_api = settings.api.then(|| {
             let counted = Arc::clone(&sessions);
             let guard: Guard = Arc::new(move |client| counted.may_try(&sessions::client_key(client)));
-            Router::new()
-                .nest(remote_api::PREFIX, calls)
+            remote_api::mount(calls)
                 .fallback(no_such_call)
                 .layer(middleware::from_fn_with_state(TokenHolders { config, guard }, remote_api::token_holders))
         });

@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use njmule_engine::api::ed2k_link::{Ed2kLink, FileLink};
 use njmule_engine::api::engine_event::EngineEvent;
 use njmule_engine::api::list_source::ListSource;
+use njmule_engine::api::nj_mule_engine::AddDownloadError;
 use njmule_engine::api::nj_mule_info;
 use njmule_engine::api::update_status::UpdateStatus;
 use njmule_engine::app::desktop_system::DesktopSystem;
@@ -805,7 +806,8 @@ async fn follow(engine: &Engine, link: Ed2kLink) {
     match link {
         Ed2kLink::File(file) => match engine.add_download(file, None).await {
             Ok(info) => tracing::info!("Download added: {}", info.name),
-            Err(e) => eprintln!("Cannot add the download: {e}"),
+            Err(AddDownloadError::AlreadyShared(name)) => tracing::warn!("Already shared: {name}"),
+            Err(AddDownloadError::Failed(e)) => eprintln!("Cannot add the download: {e}"),
         },
         Ed2kLink::Server(server) => {
             if let Some(address) = Address::parse(&format!("{}:{}", server.host, server.port)) {

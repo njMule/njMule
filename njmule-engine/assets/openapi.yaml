@@ -794,7 +794,7 @@ paths:
                     downloads paused says. Downloads already known keep their state.
       responses:
         "201":
-          description: The downloads of the links, new or already known.
+          description: The downloads of the links, new or already downloading; files already shared locally are skipped.
           content:
             application/json:
               schema:
@@ -2303,6 +2303,8 @@ paths:
           $ref: "#/components/responses/BadRequest"
         "404":
           $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
         default:
           $ref: "#/components/responses/Error"
   /categories:

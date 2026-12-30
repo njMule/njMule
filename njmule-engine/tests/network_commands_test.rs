@@ -30,7 +30,7 @@ use njmule_engine::api::kad_note::KadNote;
 use njmule_engine::api::kad_search_info::KadSearchInfo;
 use njmule_engine::api::known_client::KnownClient;
 use njmule_engine::api::list_source::{ListError, ListSource};
-use njmule_engine::api::nj_mule_engine::{NjMuleEngine, Subscription};
+use njmule_engine::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
 use njmule_engine::api::notification_result::NotificationResult;
 use njmule_engine::api::peer_comment::PeerComment;
 use njmule_engine::api::peer_info::{Identification, PeerInfo};
@@ -483,6 +483,29 @@ fn should_write_the_progress_of_a_download_a_quarter_done() {
     assert!(text.ends_with("0/0 sources  a.iso"), "{text:?}");
 }
 
+#[tokio::test]
+async fn should_skip_already_shared_links_when_downloading() {
+    let mut test = Scenario::new();
+    test.given_downloads_with_already_shared_and_failure();
+    let shared = file_link_uri("good.bin", 1000, 0xAA);
+
+    test.when_the_commands_run_with(&["--download", &shared]).await;
+
+    test.then_the_exit_code_is(network_commands::EXIT_OK);
+    test.then_the_output_contains(&["Already shared: good.bin"]);
+}
+
+#[tokio::test]
+async fn should_report_download_creation_failures() {
+    let mut test = Scenario::new();
+    test.given_downloads_with_already_shared_and_failure();
+    let bad = file_link_uri("bad.bin", 1000, 0xBB);
+
+    test.when_the_commands_run_with(&["--download", &bad]).await;
+
+    test.then_the_exit_code_is(network_commands::EXIT_FAILURE);
+}
+
 #[test]
 fn should_write_the_kad_state() {
     let state = kad(true, 5, 4, true);
@@ -537,6 +560,7 @@ enum DownloadMode {
     None,
     CompleteAtOnce,
     BadFails,
+    SharedAndFailed,
 }
 
 struct ScriptState {
@@ -773,7 +797,7 @@ impl NjMuleEngine for ScriptedEngine {
     fn set_upload_priority(&self, hash: [u8; 16], priority: UploadPriority) -> impl Future<Output = bool> + Send {
         self.base.set_upload_priority(hash, priority)
     }
-    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+    async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.add_download_in(link, None, paused).await
     }
     async fn add_download_in(
@@ -781,7 +805,7 @@ impl NjMuleEngine for ScriptedEngine {
         link: FileLink,
         _category: Option<u32>,
         _paused: Option<bool>,
-    ) -> Result<DownloadInfo, String> {
+    ) -> Result<DownloadInfo, AddDownloadError> {
         let mut s = self.state.lock().unwrap();
         s.calls.push(format!("addDownload[{}]", link.name));
         match s.download_mode {
@@ -824,6 +848,13 @@ impl NjMuleEngine for ScriptedEngine {
                     }
                 }
                 Ok(download_of(&link, if link.hash == BAD_HASH { 3 } else { 1 }))
+            }
+            DownloadMode::SharedAndFailed => {
+                if link.hash == GOOD_HASH {
+                    Err(AddDownloadError::AlreadyShared(link.name))
+                } else {
+                    Err(AddDownloadError::Failed("disk full".to_owned()))
+                }
             }
             DownloadMode::None => Ok(download_of(&link, 1)),
         }
@@ -1036,6 +1067,10 @@ impl Scenario {
 
     fn given_downloads_where_the_bad_one_fails_amid_other_events(&mut self) {
         self.engine.state.lock().unwrap().download_mode = DownloadMode::BadFails;
+    }
+
+    fn given_downloads_with_already_shared_and_failure(&mut self) {
+        self.engine.state.lock().unwrap().download_mode = DownloadMode::SharedAndFailed;
     }
 
     fn given_the_commands_running_with(&self, args: &[&str]) -> tokio::task::JoinHandle<i32> {

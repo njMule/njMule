@@ -171,6 +171,17 @@ async fn should_take_the_apps_changes_with_the_sessions_token() {
 }
 
 #[tokio::test]
+async fn should_answer_api_info_with_a_trailing_slash() {
+    let mut web = Web::new();
+    web.given_a_logged_in_user().await;
+
+    web.when_the_page_is_asked("/api/v1/").await;
+
+    web.then_the_status_is(200);
+    web.then_the_body_contains(&["\"name\":\"njMule\"", "\"api\":1"]);
+}
+
+#[tokio::test]
 async fn should_serve_the_apps_translations_before_the_login() {
     let mut web = Web::new();
     web.given_the_web_interface_runs().await;

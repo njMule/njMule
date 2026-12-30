@@ -20,9 +20,15 @@ export function showAbout(): void {
 
 /** What a report of a problem needs: the engine's njMule version and system, those it tells. */
 export function versions(info: Schemas['ApiInfo']): string {
-    const parts = [`${info.name} ${info.version}`];
+    const parts = [[info.name, info.version].filter((s) => s !== '').join(' ')];
     if (info.system) {
-        parts.push(`${info.system.name} ${info.system.version} ${info.system.arch}`);
+        const system = [info.system.name, info.system.version, info.system.arch]
+            .map((s) => s.trim())
+            .filter((s) => s !== '')
+            .join(' ');
+        if (system !== '') {
+            parts.push(system);
+        }
     }
     return parts.join(' · ');
 }

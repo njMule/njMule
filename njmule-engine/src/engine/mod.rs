@@ -55,7 +55,7 @@ use crate::api::known_client::KnownClient;
 use crate::api::list_source::{ListError, ListSource};
 use crate::api::log_line::{Level, LogLine};
 use crate::api::new_version::NewVersion;
-use crate::api::nj_mule_engine::{NjMuleEngine, Subscription};
+use crate::api::nj_mule_engine::{AddDownloadError, NjMuleEngine, Subscription};
 use crate::api::nj_mule_info;
 use crate::api::notification_result::NotificationResult;
 use crate::api::peer_comment::PeerComment;
@@ -928,7 +928,7 @@ impl Engine {
     }
 
     /// Adds a download, paused when `paused` says so or, without it, as the preferences say.
-    pub async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, String> {
+    pub async fn add_download(&self, link: FileLink, paused: Option<bool>) -> Result<DownloadInfo, AddDownloadError> {
         self.add_download_in(link, None, paused).await
     }
 
@@ -938,10 +938,10 @@ impl Engine {
         link: FileLink,
         category: Option<u32>,
         paused: Option<bool>,
-    ) -> Result<DownloadInfo, String> {
+    ) -> Result<DownloadInfo, AddDownloadError> {
         self.ask(|reply| Command::AddDownload(Box::new(link), category, paused, reply))
             .await
-            .unwrap_or_else(|| Err("the engine is stopping".to_owned()))
+            .unwrap_or_else(|| Err(AddDownloadError::Failed("the engine is stopping".to_owned())))
     }
 
     /// The downloads, the completed ones last.
@@ -1581,7 +1581,7 @@ impl NjMuleEngine for Engine {
         &self,
         link: FileLink,
         paused: Option<bool>,
-    ) -> impl Future<Output = Result<DownloadInfo, String>> + Send {
+    ) -> impl Future<Output = Result<DownloadInfo, AddDownloadError>> + Send {
         Engine::add_download(self, link, paused)
     }
 
@@ -1590,7 +1590,7 @@ impl NjMuleEngine for Engine {
         link: FileLink,
         category: Option<u32>,
         paused: Option<bool>,
-    ) -> impl Future<Output = Result<DownloadInfo, String>> + Send {
+    ) -> impl Future<Output = Result<DownloadInfo, AddDownloadError>> + Send {
         Engine::add_download_in(self, link, category, paused)
     }
 

@@ -35,19 +35,23 @@ const first = actsFirst();
 const found = computed(() => fileLinks(text.value));
 const downloading = computed(() => new Set(downloads.value.map((d) => d.hash.toUpperCase())));
 const sharing = computed(() => new Set(shared.value.map((f) => f.hash.toUpperCase())));
-const chosen = computed(() => found.value.filter((l) => !unticked.value.has(l.hash)));
+const chosen = computed(() => found.value.filter((l) => !isShared(l.hash) && !unticked.value.has(l.hash)));
 const total = computed(() =>
     chosen.value.length === 0
         ? ''
         : `${chosen.value.length} · ${size(chosen.value.reduce((sum, l) => sum + l.size, 0))}`,
 );
 
-// A file being downloaded or shared already is there: it is left out unless ticked.
-watch(found, (now, was) => {
+function isShared(hash: string): boolean {
+    return sharing.value.has(hash.toUpperCase());
+}
+
+// A file being downloaded or shared already is left out; shared ones cannot be re-downloaded.
+watch([found, downloading, sharing], ([now], [was]) => {
     const before = new Set((was ?? []).map((l) => l.hash));
     const next = new Set([...unticked.value].filter((h) => now.some((l) => l.hash === h)));
     for (const l of now) {
-        if (!before.has(l.hash) && knownAs(l.hash, downloading.value, sharing.value) !== null) {
+        if (isShared(l.hash) || (!before.has(l.hash) && knownAs(l.hash, downloading.value, sharing.value) !== null)) {
             next.add(l.hash);
         }
     }
@@ -136,7 +140,8 @@ async function add(): Promise<void> {
                     <label v-for="l in found" :key="l.hash" class="link-row">
                         <input
                             type="checkbox"
-                            :checked="!unticked.has(l.hash)"
+                            :checked="!isShared(l.hash) && !unticked.has(l.hash)"
+                            :disabled="isShared(l.hash)"
                             @change="tick(l.hash, ($event.target as HTMLInputElement).checked)"
                         />
                         <FileIcon :name="l.name" :kind="kindIcon(kindOf(l.name))" />

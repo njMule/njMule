@@ -27,7 +27,7 @@ use tokio::sync::broadcast::error::RecvError;
 use crate::api::category::Category;
 use crate::api::download_info::{DownloadInfo, DownloadPriority, DownloadStatus};
 use crate::api::engine_event::EngineEvent;
-use crate::api::nj_mule_engine::NjMuleEngine;
+use crate::api::nj_mule_engine::{AddDownloadError, NjMuleEngine};
 use crate::api::search_result::SearchResult;
 use crate::remote::api_token;
 use crate::remote::arr_compat::{self, TorznabItem};
@@ -436,10 +436,10 @@ async fn qbit_add<E: NjMuleEngine>(bridge: &ArrBridge<E>, args: &HashMap<String,
         };
         let file_link = reference.to_file_link();
         match bridge.engine.add_download_in(file_link, category_id, Some(paused)).await {
-            Ok(_) => {
+            Ok(_) | Err(AddDownloadError::AlreadyShared(_)) => {
                 added = added.saturating_add(1);
             }
-            Err(_) => {
+            Err(AddDownloadError::Failed(_)) => {
                 failed = failed.saturating_add(1);
             }
         }

@@ -4,6 +4,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <script setup lang="ts">
 import type { ColumnDef } from '@tanstack/vue-table';
+import { useVirtualizer } from '@tanstack/vue-virtual';
 import {
     ContextMenuContent,
     ContextMenuItem,
@@ -100,6 +101,7 @@ const place = computed(
 );
 
 const inPlace = computed(() => shared.value.filter((f) => holds(place.value, f.path)));
+const inPlaceSize = computed(() => inPlace.value.reduce((s, f) => s + f.size, 0));
 const shown = computed(() => {
     const words = filter.value
         .trim()
@@ -124,37 +126,52 @@ function placeName(p: Place): string {
     }
 }
 
-function placeCount(p: Place): string {
-    return count(shared.value.filter((f) => holds(p, f.path)).length);
-}
-
-// The folders closed in the tree; they open with the arrow beside them, a double click or the keyboard.
-const closed = ref<string[]>([]);
-const shownTree = computed(() => shownPlaces(tree.value, closed.value));
+// The folders opened in the tree; every folder starts collapsed and opens with its arrow, double click or keyboard.
+const opened = ref<Set<string>>(new Set());
+const shownTree = computed(() => shownPlaces(tree.value, opened.value));
 const placeIndex = computed(() => shownTree.value.findIndex((p) => placeKey(p) === placeKey(place.value)));
+const placesBox = ref<HTMLUListElement | null>(null);
+const PLACE_ROW = 34;
+const treeVirtualizer = useVirtualizer(
+    computed(() => ({
+        count: shownTree.value.length,
+        getScrollElement: () => placesBox.value,
+        estimateSize: () => PLACE_ROW,
+        overscan: 10,
+    })),
+);
+const virtualPlaces = computed(() =>
+    treeVirtualizer.value.getVirtualItems().flatMap((v) => {
+        const p = shownTree.value[v.index];
+        return p === undefined ? [] : [{ v, p }];
+    }),
+);
 
 function choosePlace(p: Place): void {
     chosenPlace.value = { kind: p.kind, path: p.path };
 }
 
 function isOpen(p: Place): boolean {
-    return !closed.value.includes(placeKey(p));
+    return opened.value.has(placeKey(p));
 }
 
 // Closing the folder of the subfolder chosen chooses the folder.
 function toggle(p: Place): void {
-    if (isOpen(p)) {
-        closed.value = [...closed.value, placeKey(p)];
+    const key = placeKey(p);
+    const next = new Set(opened.value);
+    if (next.delete(key)) {
+        opened.value = next;
         if (p.children.some((c) => placeKey(c) === placeKey(place.value))) {
             choosePlace(p);
         }
     } else {
-        closed.value = closed.value.filter((k) => k !== placeKey(p));
+        next.add(key);
+        opened.value = next;
     }
 }
 
 async function treeKey(e: KeyboardEvent): Promise<void> {
-    const move = treeMove(e.key, tree.value, closed.value, place.value, document.documentElement.dir === 'rtl');
+    const move = treeMove(e.key, tree.value, opened.value, place.value, document.documentElement.dir === 'rtl');
     if (move === null) {
         return;
     }
@@ -165,7 +182,9 @@ async function treeKey(e: KeyboardEvent): Promise<void> {
     if (move.choose) {
         choosePlace(move.choose);
         await nextTick();
-        document.getElementById(`shared-place-${placeIndex.value}`)?.scrollIntoView({ block: 'nearest' });
+        if (placeIndex.value >= 0) {
+            treeVirtualizer.value.scrollToIndex(placeIndex.value, { align: 'auto' });
+        }
     }
 }
 
@@ -443,17 +462,26 @@ onMounted(() => void readDirectories());
                 <ContextMenuTrigger as-child>
                     <ul
                         id="shared-places"
+                        ref="placesBox"
                         class="shared-places focusable"
                         role="tree"
                         tabindex="0"
                         :aria-activedescendant="placeIndex < 0 ? undefined : `shared-place-${placeIndex}`"
                         @keydown="treeKey"
                     >
-                        <Tip v-for="(p, i) in shownTree" :key="placeKey(p)" :text="p.kind === 'all' ? '' : p.path">
+                        <div
+                            role="none"
+                            class="places-spacer"
+                            :style="{ height: `${treeVirtualizer.getTotalSize()}px` }"
+                        >
                             <li
-                                :id="`shared-place-${i}`"
+                                v-for="{ v, p } in virtualPlaces"
+                                :id="`shared-place-${v.index}`"
+                                :key="placeKey(p)"
                                 class="place"
                                 :class="{ child: p.kind === 'subfolder' }"
+                                :style="{ transform: `translateY(${v.start}px)` }"
+                                :title="p.kind === 'all' ? undefined : p.path"
                                 role="treeitem"
                                 :aria-selected="placeKey(p) === placeKey(place)"
                                 :aria-expanded="p.children.length > 0 ? isOpen(p) : undefined"
@@ -478,9 +506,9 @@ onMounted(() => void readDirectories());
                                 <span class="place-name ellipsis" dir="ltr">{{ placeName(p) }}</span>
                                 <Icon v-if="p.kind === 'incoming'" class="place-lock" name="LOCK" />
                                 <span class="spacer" />
-                                <span class="muted">{{ placeCount(p) }}</span>
+                                <span class="muted">{{ count(p.count) }}</span>
                             </li>
-                        </Tip>
+                        </div>
                     </ul>
                 </ContextMenuTrigger>
                 <ContextMenuPortal>
@@ -502,7 +530,7 @@ onMounted(() => void readDirectories());
                         place.kind === 'all' ? t('nj.shared.all') : place.path
                     }}</strong>
                     <div class="muted">
-                        {{ t('nj.shared.files', inPlace.length, size(inPlace.reduce((s, f) => s + f.size, 0))) }}
+                        {{ t('nj.shared.files', inPlace.length, size(inPlaceSize)) }}
                     </div>
                 </div>
                 <label v-if="place.kind === 'folder'" class="sub-row">
@@ -708,7 +736,17 @@ onMounted(() => void readDirectories());
     background: var(--color-bg-default);
 }
 
+.places-spacer {
+    position: relative;
+    width: 100%;
+}
+
 .place {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    box-sizing: border-box;
     display: flex;
     align-items: center;
     gap: 8px;

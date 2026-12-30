@@ -17,7 +17,8 @@ import { appliesTo, type Command } from './transfers';
  * are told; those chosen in a dialog are not.
  */
 export async function addLinks(text: string, category?: number, paused?: boolean, tell = true): Promise<number> {
-    const links = fileLinks(text).map((l) => l.link);
+    const parsed = fileLinks(text);
+    const links = parsed.map((l) => l.link);
     if (links.length === 0) {
         return 0;
     }
@@ -31,8 +32,16 @@ export async function addLinks(text: string, category?: number, paused?: boolean
                 },
             }),
         );
-        for (const d of tell ? added : []) {
-            message(t('nj.transfers.added', d.name));
+        if (tell) {
+            const addedHashes = new Set(added.map((d) => d.hash.toUpperCase()));
+            for (const l of parsed) {
+                if (!addedHashes.has(l.hash.toUpperCase())) {
+                    message(t('IDS_ERR_ALREADY_DOWNLOADED', l.name));
+                }
+            }
+            for (const d of added) {
+                message(t('nj.transfers.added', d.name));
+            }
         }
     } catch (e) {
         problem((e as Error).message);

@@ -11,6 +11,7 @@ export interface Place {
     path: string;
     subdirectories: boolean;
     children: Place[];
+    count: number;
 }
 
 function separator(path: string): string {
@@ -48,7 +49,7 @@ export function isUnder(path: string, folder: string): boolean {
 }
 
 /** Whether {@code file} lies in {@code place}. */
-export function holds(place: Place, file: string): boolean {
+export function holds(place: Pick<Place, 'kind' | 'path' | 'subdirectories'>, file: string): boolean {
     switch (place.kind) {
         case 'all':
             return true;
@@ -65,44 +66,83 @@ function sameFolder(a: string, b: string): boolean {
 
 /** The folders right under {@code folder} that hold files, in order. */
 export function subfoldersOf(folder: string, files: string[]): string[] {
-    const sep = separator(folder);
-    const base = trimmed(folder);
-    const found = new Set<string>();
-    for (const file of files) {
-        if (isUnder(file, base) && !sameFolder(parentOf(file), base)) {
-            const rest = file.substring(base.length + 1);
-            found.add(base + sep + rest.split(sep)[0]);
-        }
-    }
-    return [...found].sort((a, b) => a.localeCompare(b));
+    return folderPlaces(folder, true, files).children.map((c) => c.path);
 }
 
-/** The tree of the places: all files, the incoming folder, each shared folder with its subfolders. */
+function folderPlaces(folder: string, subdirectories: boolean, files: string[]): { count: number; children: Place[] } {
+    const sep = separator(folder);
+    const base = trimmed(folder);
+    const windows = sep === '\\';
+    let total = 0;
+    if (!subdirectories) {
+        for (const file of files) {
+            if (sameFolder(parentOf(file), base)) {
+                total++;
+            }
+        }
+        return { count: total, children: [] };
+    }
+    const basePrefix = base.endsWith(sep) ? base : base + sep;
+    const subs = new Map<string, { path: string; count: number }>();
+    for (const file of files) {
+        if (!isUnder(file, base)) {
+            continue;
+        }
+        total++;
+        if (!sameFolder(parentOf(file), base)) {
+            const rest = file.substring(basePrefix.length);
+            const first = rest.split(sep)[0]!;
+            const subPath = basePrefix + first;
+            const key = windows ? subPath.toLowerCase() : subPath;
+            const existing = subs.get(key);
+            if (existing) {
+                existing.count++;
+            } else {
+                subs.set(key, { path: subPath, count: 1 });
+            }
+        }
+    }
+    const children: Place[] = [...subs.values()]
+        .sort((a, b) => a.path.localeCompare(b.path))
+        .map((sub) => ({
+            kind: 'subfolder' as const,
+            path: sub.path,
+            subdirectories: true,
+            children: [],
+            count: sub.count,
+        }));
+    return { count: total, children };
+}
+
+/** The tree of the places: all files, the incoming folder, each shared folder with its subfolders and counts. */
 export function places(
     directories: { path: string; subdirectories: boolean }[],
     incoming: string,
     files: string[],
 ): Place[] {
+    let incomingCount = 0;
+    if (incoming !== '') {
+        for (const file of files) {
+            if (isUnder(file, incoming)) {
+                incomingCount++;
+            }
+        }
+    }
     const top: Place[] = [
-        { kind: 'all', path: '', subdirectories: true, children: [] },
-        { kind: 'incoming', path: incoming, subdirectories: true, children: [] },
+        { kind: 'all', path: '', subdirectories: true, children: [], count: files.length },
+        { kind: 'incoming', path: incoming, subdirectories: true, children: [], count: incomingCount },
     ];
     for (const d of [...directories].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
         if (incoming !== '' && sameFolder(d.path, incoming)) {
             continue;
         }
+        const { count: folderCount, children } = folderPlaces(d.path, d.subdirectories, files);
         top.push({
             kind: 'folder',
             path: d.path,
             subdirectories: d.subdirectories,
-            children: d.subdirectories
-                ? subfoldersOf(d.path, files).map((sub) => ({
-                      kind: 'subfolder' as const,
-                      path: sub,
-                      subdirectories: true,
-                      children: [],
-                  }))
-                : [],
+            children,
+            count: folderCount,
         });
     }
     return top;
@@ -136,9 +176,9 @@ export function placeKey(place: Pick<Place, 'kind' | 'path'>): string {
     return `${place.kind}:${place.path}`;
 }
 
-/** The places in sight, in order: each folder followed by its subfolders unless it is closed. */
-export function shownPlaces(tree: Place[], closed: string[]): Place[] {
-    return tree.flatMap((p) => (closed.includes(placeKey(p)) ? [p] : [p, ...p.children]));
+/** The places in sight, in order: each folder followed by its subfolders only when opened. */
+export function shownPlaces(tree: Place[], opened: ReadonlySet<string>): Place[] {
+    return tree.flatMap((p) => (opened.has(placeKey(p)) ? [p, ...p.children] : [p]));
 }
 
 /** What a key does in the tree: the place it chooses, or the folder it opens or closes. */
@@ -152,10 +192,16 @@ export interface TreeMove {
  * choice; the arrow towards the end opens a folder, then goes into it; the other closes it, then goes to its parent.
  * Null for a key the tree leaves alone.
  */
-export function treeMove(key: string, tree: Place[], closed: string[], at: Place, rtl: boolean): TreeMove | null {
-    const shown = shownPlaces(tree, closed);
+export function treeMove(
+    key: string,
+    tree: Place[],
+    opened: ReadonlySet<string>,
+    at: Place,
+    rtl: boolean,
+): TreeMove | null {
+    const shown = shownPlaces(tree, opened);
     const i = shown.findIndex((p) => placeKey(p) === placeKey(at));
-    const open = at.children.length > 0 && !closed.includes(placeKey(at));
+    const open = at.children.length > 0 && opened.has(placeKey(at));
     switch (key) {
         case 'ArrowDown':
             return { choose: shown[Math.min(shown.length - 1, i + 1)] };

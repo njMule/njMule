@@ -93,6 +93,12 @@ All notable changes to this project are documented here. The format follows
   from contacts disappearing, keeping routing-table contacts alive and undoing unanswered checks
   started during the silence until network traffic returns.
 
+### Changed
+
+- Shared folders in the **Shared Files** tree now start collapsed, compute per-folder file counts
+  in a single pass, and virtualize the folder list so large libraries (tens of thousands of files)
+  open and collapse without freezing the interface (#451).
+
 ### Fixed
 
 - Automatic upload slot control with no explicit upload limit (`limits.uploadKiBps = 0`) now sizes
@@ -108,6 +114,14 @@ All notable changes to this project are documented here. The format follows
   hashes per path, streams `known.met` on save, and eliminates an O(N²) scan when redating known
   records; Kad keyword-cache invalidation is coalesced during hashing batches, and `GET /shared`
   serializes directly without building an intermediate JSON value tree (#450).
+- **About njMule** now shows the engine version (and copies clean version details in minimal
+  containers without `/etc/os-release`): the API root now accepts `/api/v1/` in addition to
+  `/api/v1` (#451).
+- Adding a download for a file already shared locally is now rejected by the engine instead of
+  starting a duplicate download: batch `POST /api/v1/downloads` calls (including pasting link lists)
+  skip already-shared files while adding new ones, `POST /api/v1/searches/{id}/download` returns
+  `409 Conflict`, and the UI prevents re-downloading shared files from **Add downloads** and
+  **Search** (#451).
 
 ## [0.9.0] - 2026-12-13
 

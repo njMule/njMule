@@ -8,7 +8,6 @@ use std::io;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
-use axum::Router;
 use axum::extract::{Request, State};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
@@ -60,8 +59,7 @@ impl ControlEndpoint {
         let url = format!("http://{address}{}", remote_api::PREFIX);
         let (stop, mut stopped) = watch::channel(false);
         let web = Arc::new(SettingsFile::new(engine.directories().config.clone(), web_changed));
-        let app = Router::new()
-            .nest(remote_api::PREFIX, remote_api::router(engine, exit, stop.subscribe(), Some(web), desktop))
+        let app = remote_api::mount(remote_api::router(engine, exit, stop.subscribe(), Some(web), desktop))
             .layer(middleware::from_fn_with_state(token.clone(), guard));
         let serving = tokio::spawn(async move {
             axum::serve(listener, app)

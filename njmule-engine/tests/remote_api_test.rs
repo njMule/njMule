@@ -296,6 +296,12 @@ impl Api {
         self.engine.with(|fake| fake.adding = true);
     }
 
+    fn given_the_engine_already_shares(&self, hash: [u8; 16]) {
+        self.engine.with(|fake| {
+            fake.shared_hashes.insert(hash);
+        });
+    }
+
     fn given_the_engine_renames_downloads(&self) {
         self.engine.with(|fake| fake.renaming = true);
     }
@@ -1333,6 +1339,93 @@ async fn should_tell_its_name_and_version_to_a_token_holder() {
 
     api.then_the_status_is(200);
     api.then_the_body_contains(&["\"name\":\"njMule\"", "\"api\":1"]);
+}
+
+#[tokio::test]
+async fn should_tell_its_name_and_version_with_a_trailing_slash() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("GET", "/api/v1/", "").await;
+
+    api.then_the_status_is(200);
+    api.then_the_body_contains(&["\"name\":\"njMule\"", "\"api\":1"]);
+}
+
+#[tokio::test]
+async fn should_tell_its_name_and_version_with_a_trailing_slash_and_query() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("GET", "/api/v1/?from=ui", "").await;
+
+    api.then_the_status_is(200);
+    api.then_the_body_contains(&["\"name\":\"njMule\"", "\"api\":1"]);
+}
+
+#[tokio::test]
+async fn should_refuse_post_on_the_api_root_with_a_trailing_slash() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("POST", "/api/v1/", "").await;
+
+    api.then_the_status_is(405);
+}
+
+#[tokio::test]
+async fn should_skip_already_shared_files_when_adding_downloads() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_adds_downloads();
+    api.given_the_engine_already_shares([0xAB; 16]);
+    let other = "ed2k://|file|new.bin|200|CDCDCDCDCDCDCDCDCDCDCDCDCDCDCDCD|/";
+
+    api.when_called("POST", "/api/v1/downloads", &format!("{{\"links\":[\"{LINK}\",\"{other}\"]}}")).await;
+
+    api.then_the_status_is(201);
+    api.then_the_engine_was_asked("addDownload new.bin");
+}
+
+#[tokio::test]
+async fn should_report_server_error_when_adding_a_download_fails() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+
+    api.when_called("POST", "/api/v1/downloads", &format!("{{\"links\":[\"{LINK}\"]}}")).await;
+
+    api.then_the_status_is(500);
+}
+
+#[tokio::test]
+async fn should_refuse_downloading_an_already_shared_search_result_with_conflict() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_adds_downloads();
+    api.given_the_engine_already_shares([0xAB; 16]);
+    api.given_the_engine_searches_as(7);
+    api.given_a_search_started("{\"query\":\"talk\",\"scope\":\"kad\"}", "\"id\":7").await;
+    api.given_the_engine_finds(7, "talk.bin");
+    api.given_the_results_came("/api/v1/searches/7", "talk.bin").await;
+
+    api.when_called("POST", "/api/v1/searches/7/download", &format!("{{\"hash\":\"{HASH}\"}}")).await;
+
+    api.then_the_status_is(409);
+    api.then_the_body_contains(&["Already shared"]);
+}
+
+#[tokio::test]
+async fn should_report_server_error_when_downloading_a_search_result_fails() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_searches_as(7);
+    api.given_a_search_started("{\"query\":\"talk\",\"scope\":\"kad\"}", "\"id\":7").await;
+    api.given_the_engine_finds(7, "talk.bin");
+    api.given_the_results_came("/api/v1/searches/7", "talk.bin").await;
+
+    api.when_called("POST", "/api/v1/searches/7/download", &format!("{{\"hash\":\"{HASH}\"}}")).await;
+
+    api.then_the_status_is(500);
 }
 
 #[tokio::test]

@@ -234,6 +234,7 @@ async fn should_execute_mcp_tools_with_pagination_search_and_confirm_guards() {
         ];
         fake.pausing = Some([0x11; 16]);
         fake.adding = true;
+        fake.shared_hashes.insert([0x44; 16]);
         fake.searching_as = Some(7);
         fake.changing = vec!["stop_download"];
         fake.connected = Some(true);
@@ -404,6 +405,19 @@ async fn should_execute_mcp_tools_with_pagination_search_and_confirm_guards() {
     )
     .await;
     assert_eq!(bad_link["result"]["isError"], true);
+
+    let shared_link = format!("ed2k://|file|owned.mkv|4096|{}|/", "44".repeat(16));
+    let (_, _, shared_err) = send_mcp(
+        &router,
+        Method::POST,
+        Some(&token),
+        false,
+        None,
+        None,
+        &call(120, "add_download", json!({"link": shared_link})),
+    )
+    .await;
+    assert_eq!(shared_err["result"]["isError"], true);
 
     let hash_hex = "11".repeat(16);
     let (_, _, paused) = send_mcp(
