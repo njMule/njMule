@@ -1318,14 +1318,6 @@ onUnmounted(() => {
                         </DropdownMenuContent>
                     </DropdownMenuPortal>
                 </DropdownMenuRoot>
-                <template v-if="!guest">
-                    <button class="button flat small" :disabled="!shown?.more" @click="more">
-                        <Icon name="ADD" />{{ t('nj.search.more') }}
-                    </button>
-                    <button class="button flat small stop-search" :disabled="!shown?.running" @click="stop">
-                        <Icon name="STOP" />{{ t('IDS_DL_STOP') }}
-                    </button>
-                </template>
                 <div class="field results-filter">
                     <DropdownMenuRoot @update:open="listFilterColumns">
                         <Tip :text="t('nj.search.filterColumn')">
@@ -1377,6 +1369,19 @@ onUnmounted(() => {
             <div class="results-bar">
                 <div class="results-summary">
                     <strong class="results-count">{{ t('nj.search.count', counted) }}</strong>
+                    <div v-if="!guest" class="results-actions">
+                        <button
+                            type="button"
+                            class="button small stop-search"
+                            :disabled="!shown?.running"
+                            @click="stop"
+                        >
+                            <Icon name="STOP" />{{ t('IDS_DL_STOP') }}
+                        </button>
+                        <button type="button" class="button small" :disabled="!shown?.more" @click="more">
+                            <Icon name="ADD" />{{ t('nj.search.more') }}
+                        </button>
+                    </div>
                     <div class="filter-chips">
                         <button
                             type="button"
@@ -1634,8 +1639,20 @@ onUnmounted(() => {
     grid-column: 1 / -1;
 }
 
-.stop-search {
-    --nj-icon-color: var(--nj-accent-strong);
+.stop-search:not(:disabled) {
+    border-color: var(--color-danger-emphasis);
+    background: var(--color-danger-subtle);
+    --nj-icon-color: var(--color-danger-fg);
+}
+
+.stop-search:not(:disabled):hover {
+    border-color: var(--color-danger-emphasis);
+    background: var(--color-danger-muted);
+}
+
+.stop-search:not(:disabled):active {
+    border-color: var(--color-danger-emphasis);
+    background: var(--color-danger-subtle);
 }
 
 .stop-search:disabled {
@@ -1778,6 +1795,12 @@ onUnmounted(() => {
     align-items: center;
     gap: 10px;
     flex-wrap: wrap;
+}
+
+.results-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
 }
 
 .download-category {

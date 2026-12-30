@@ -119,6 +119,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- **Search**: moved the **Stop** and **More results** buttons from the tab strip into the results
+  bar beside the result count, styling **Stop** with the theme's danger tint while a search runs.
 - Notification web hooks (`notify.webhookUrl`) now allow `http://` for loopback destinations
   (`localhost`, `*.localhost`, `127.0.0.0/8`, `[::1]`) while keeping `https://` mandatory for all
   other hosts; loopback web hooks connect directly so they keep working when a proxy or network
