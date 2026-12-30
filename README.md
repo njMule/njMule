@@ -29,6 +29,50 @@ SPDX-License-Identifier: GPL-3.0-or-later
     <a href="CHANGELOG.md">Changelog</a>
 </p>
 
+<div align="center">
+<details>
+    <summary>🌐 <strong>Languages (36)</strong> — Español · Français · Deutsch · Italiano · Português · Русский · 简体中文 · 日本語 · …</summary>
+    <p align="center">
+        <strong>English</strong> ·
+        <a href="i18n/README.ca.md">Català</a> ·
+        <a href="i18n/README.cs.md">Čeština</a> ·
+        <a href="i18n/README.da.md">Dansk</a> ·
+        <a href="i18n/README.de.md">Deutsch</a> ·
+        <a href="i18n/README.et.md">Eesti</a> ·
+        <a href="i18n/README.es.md">Español</a> ·
+        <a href="i18n/README.fr.md">Français</a> ·
+        <a href="i18n/README.gl.md">Galego</a> ·
+        <a href="i18n/README.it.md">Italiano</a> ·
+        <a href="i18n/README.lv.md">Latviešu</a> ·
+        <a href="i18n/README.lt.md">Lietuvių</a> ·
+        <a href="i18n/README.hu.md">Magyar</a> ·
+        <a href="i18n/README.nl.md">Nederlands</a> ·
+        <a href="i18n/README.nb.md">Norsk bokmål</a> ·
+        <a href="i18n/README.pl.md">Polski</a> ·
+        <a href="i18n/README.pt-BR.md">Português (Brasil)</a> ·
+        <a href="i18n/README.pt-PT.md">Português (Portugal)</a> ·
+        <a href="i18n/README.ro.md">Română</a> ·
+        <a href="i18n/README.sq.md">Shqip</a> ·
+        <a href="i18n/README.sl.md">Slovenščina</a> ·
+        <a href="i18n/README.fi.md">Suomi</a> ·
+        <a href="i18n/README.sv.md">Svenska</a> ·
+        <a href="i18n/README.vi.md">Tiếng Việt</a> ·
+        <a href="i18n/README.tr.md">Türkçe</a> ·
+        <a href="i18n/README.el.md">Ελληνικά</a> ·
+        <a href="i18n/README.bg.md">Български</a> ·
+        <a href="i18n/README.ru.md">Русский</a> ·
+        <a href="i18n/README.uk.md">Українська</a> ·
+        <a href="i18n/README.ar.md">العربية</a> ·
+        <a href="i18n/README.fa.md">فارسی</a> ·
+        <a href="i18n/README.he.md">עברית</a> ·
+        <a href="i18n/README.zh-CN.md">简体中文</a> ·
+        <a href="i18n/README.zh-TW.md">繁體中文</a> ·
+        <a href="i18n/README.ja.md">日本語</a> ·
+        <a href="i18n/README.ko.md">한국어</a>
+    </p>
+</details>
+</div>
+
 <p align="center">
     <picture>
         <source media="(prefers-color-scheme: dark)" srcset=".github/assets/njmule-transfers-dark.png">
