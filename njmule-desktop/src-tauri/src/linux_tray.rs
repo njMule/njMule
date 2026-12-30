@@ -162,7 +162,7 @@ impl ksni::Tray for NjMuleTray {
         }
     }
 
-    fn activate(&mut self, _x: i32, _y: i32) {
+    fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         let Some(window) = self.app.get_webview_window("main") else {
             return;
         };
@@ -175,7 +175,7 @@ impl ksni::Tray for NjMuleTray {
         }
     }
 
-    fn secondary_activate(&mut self, _x: i32, _y: i32) {
+    fn secondary_activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
         crate::open_popup(&self.app, crate::MINIMULE, crate::Place::Corner);
     }
 
@@ -192,45 +192,47 @@ impl ksni::Tray for NjMuleTray {
         }
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(&self.snapshot.texts.show),
-            activate: Box::new(|this: &mut Self| crate::show_window(&this.app)),
+            activate: Box::new(|this: &mut Self, _| crate::show_window(&this.app)),
             ..Default::default()
         }));
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(&self.snapshot.texts.minimule),
-            activate: Box::new(|this: &mut Self| crate::open_popup(&this.app, crate::MINIMULE, crate::Place::Corner)),
+            activate: Box::new(|this: &mut Self, _| {
+                crate::open_popup(&this.app, crate::MINIMULE, crate::Place::Corner)
+            }),
             ..Default::default()
         }));
         items.push(MenuItem::Separator);
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(&self.snapshot.texts.full_speed),
-            activate: Box::new(|this: &mut Self| crate::tray_chosen(&this.app, "full-speed")),
+            activate: Box::new(|this: &mut Self, _| crate::tray_chosen(&this.app, "full-speed")),
             ..Default::default()
         }));
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(&self.snapshot.texts.slow_down),
-            activate: Box::new(|this: &mut Self| crate::tray_chosen(&this.app, "slow-down")),
+            activate: Box::new(|this: &mut Self, _| crate::tray_chosen(&this.app, "slow-down")),
             ..Default::default()
         }));
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(connect_label(&self.snapshot)),
-            activate: Box::new(|this: &mut Self| crate::tray_chosen(&this.app, "connect")),
+            activate: Box::new(|this: &mut Self, _| crate::tray_chosen(&this.app, "connect")),
             ..Default::default()
         }));
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(&self.snapshot.texts.options),
-            activate: Box::new(|this: &mut Self| crate::tray_chosen(&this.app, "options")),
+            activate: Box::new(|this: &mut Self, _| crate::tray_chosen(&this.app, "options")),
             ..Default::default()
         }));
         items.push(MenuItem::Separator);
         items.push(MenuItem::Standard(StandardItem {
             label: escape_mnemonic(&self.snapshot.texts.quit),
-            activate: Box::new(|this: &mut Self| crate::tray_chosen(&this.app, "quit")),
+            activate: Box::new(|this: &mut Self, _| crate::tray_chosen(&this.app, "quit")),
             ..Default::default()
         }));
         items
     }
 
-    fn watcher_offline(&self, _reason: ksni::OfflineReason) -> bool {
+    fn tray_unavailable(&self, _reason: ksni::Error) -> bool {
         // Never leave the main window unreachable if the desktop's tray host exits or is disabled.
         self.active.lock().unwrap().take();
         if self.app.get_webview_window("main").is_some_and(|w| !w.is_visible().unwrap_or(true)) {
@@ -263,7 +265,7 @@ impl LinuxTray {
     /// Registers the tray icon on D-Bus if not already active; returns `true` when visible in a host.
     pub async fn ensure_shown(&self, app: &AppHandle) -> bool {
         if let Some(existing) = self.handle.lock().unwrap().clone() {
-            if !existing.is_closed() {
+            if !existing.is_stopped() {
                 return true;
             }
             self.handle.lock().unwrap().take();
