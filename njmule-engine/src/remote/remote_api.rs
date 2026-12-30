@@ -7,6 +7,7 @@ use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -44,6 +45,8 @@ use crate::config::bind_interface;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::Schedule;
 use crate::crypto::rsa_keys;
+use crate::download::import_parts::{self, ImportProgress};
+use crate::download::local_copy_scan;
 use crate::engine::NotesError;
 use crate::engine::ip_filter_lists;
 use crate::engine::network::{ConnectError, MoreAnswer};
@@ -223,6 +226,7 @@ pub fn router_with_tokens<E: NjMuleEngine>(
         .layer(Extension(WebInterface(web)))
         .layer(Extension(Desktop(desktop)))
         .layer(Extension(stream_tokens))
+        .layer(Extension(ImportJobs::new()))
         .layer(Extension(Streams { open: Arc::new(Semaphore::new(event_streams::MAX_STREAMS)), closing }))
         .with_state(engine)
 }
@@ -335,6 +339,10 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/downloads", get(downloads::<E>).post(add_downloads::<E>))
         .route("/downloads/completed", delete(clear_completed_downloads::<E>))
         .route("/downloads/completed/{hash}", delete(clear_completed_download::<E>))
+        .route("/downloads/import-status", get(import_parts_status))
+        .route("/downloads/import-cancel", post(cancel_import_parts))
+        .route("/downloads/scan-local", post(scan_local_copies::<E>))
+        .route("/downloads/{hash}/import-parts", post(import_download_parts::<E>))
         .route("/names/cleanup", post(clean_up_name::<E>))
         .route("/downloads/{hash}", get(download::<E>).delete(cancel_download::<E>))
         .route("/downloads/{hash}/pause", post(pause_download::<E>))
@@ -2715,4 +2723,275 @@ async fn create_collection<E: NjMuleEngine>(
         author_key_hash.as_deref(),
         col.files.len(),
     )))
+}
+
+#[derive(Debug, Clone, Default)]
+struct ImportJobSnapshot {
+    running: bool,
+    mode: &'static str,
+    scanned_files: usize,
+    candidate_files: usize,
+    matched_files: usize,
+    scanned_parts: usize,
+    total_parts: usize,
+    imported_parts: usize,
+    imported_bytes: u64,
+    cancelled: bool,
+    error: Option<String>,
+}
+
+impl ImportJobSnapshot {
+    fn idle() -> Self {
+        Self { mode: "idle", ..Self::default() }
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "running": self.running,
+            "mode": if self.mode.is_empty() { "idle" } else { self.mode },
+            "scannedFiles": self.scanned_files,
+            "candidateFiles": self.candidate_files,
+            "matchedFiles": self.matched_files,
+            "scannedParts": self.scanned_parts,
+            "totalParts": self.total_parts,
+            "importedParts": self.imported_parts,
+            "importedBytes": self.imported_bytes,
+            "cancelled": self.cancelled,
+            "error": self.error,
+        })
+    }
+}
+
+#[derive(Clone)]
+struct ImportJobs {
+    state: Arc<Mutex<ImportJobSnapshot>>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl ImportJobs {
+    fn new() -> Self {
+        Self { state: Arc::new(Mutex::new(ImportJobSnapshot::idle())), cancel: Arc::new(AtomicBool::new(false)) }
+    }
+
+    fn snapshot(&self) -> ImportJobSnapshot {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn try_start(&self, mode: &'static str, total_parts: usize) -> Result<Arc<AtomicBool>, ApiError> {
+        let mut guard = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.running {
+            return Err(ApiError::new(StatusCode::CONFLICT, "A part import or local copy scan is already running."));
+        }
+        self.cancel.store(false, Ordering::Relaxed);
+        *guard = ImportJobSnapshot { running: true, mode, total_parts, ..ImportJobSnapshot::idle() };
+        Ok(Arc::clone(&self.cancel))
+    }
+}
+
+async fn import_parts_status(Extension(jobs): Extension<ImportJobs>) -> Json<Value> {
+    Json(jobs.snapshot().to_json())
+}
+
+async fn cancel_import_parts(Extension(jobs): Extension<ImportJobs>) -> Json<Value> {
+    jobs.cancel.store(true, Ordering::Relaxed);
+    {
+        let mut guard = jobs.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if guard.running {
+            guard.cancelled = true;
+        }
+    }
+    Json(jobs.snapshot().to_json())
+}
+
+async fn import_download_parts<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Extension(jobs): Extension<ImportJobs>,
+    Body(body): Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let parsed = file_hash(&hash)?;
+    let path_text = owned_text(&body, "path")?;
+    let source_path = PathBuf::from(path_text.trim());
+    if !source_path.is_absolute() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Source file path must be absolute."));
+    }
+    let meta = tokio::fs::metadata(&source_path)
+        .await
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot access source file: {e}")))?;
+    if !meta.is_file() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Source path is not a regular file."));
+    }
+
+    let target = engine
+        .import_parts_targets()
+        .await
+        .into_iter()
+        .find(|t| t.hash == parsed)
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "No incomplete download with that hash."))?;
+
+    let cancel = jobs.try_start("import_parts", target.missing_parts.len())?;
+    let state_arc = Arc::clone(&jobs.state);
+    let handle = tokio::runtime::Handle::current();
+    let engine_task = engine.clone();
+    let done_notify = Arc::new(tokio::sync::Notify::new());
+    let done_signal = Arc::clone(&done_notify);
+
+    tokio::task::spawn_blocking(move || {
+        let mut supplied_hash_set = false;
+        let outcome = import_parts::scan_matching_parts(
+            &source_path,
+            &target,
+            &cancel,
+            |p: ImportProgress| {
+                let mut g = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                g.scanned_parts = p.scanned_parts;
+                g.total_parts = p.total_parts;
+                g.imported_parts = p.imported_parts;
+                g.imported_bytes = p.imported_bytes;
+            },
+            |verified| {
+                let ok = handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data));
+                if ok { Ok(()) } else { Err("download no longer accepts imported parts".to_owned()) }
+            },
+        );
+        let mut g = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        match outcome {
+            Ok(report) => {
+                if let Some(hashes) = report.discovered_hash_set
+                    && !supplied_hash_set
+                {
+                    supplied_hash_set = handle.block_on(engine_task.supply_download_hash_set(target.hash, hashes));
+                    let _ = supplied_hash_set;
+                }
+                g.scanned_parts = report.scanned_parts;
+                g.total_parts = report.total_parts;
+                g.imported_parts = report.imported_parts;
+                g.imported_bytes = report.imported_bytes;
+                g.cancelled = report.cancelled;
+                g.error = None;
+            }
+            Err(err) => {
+                g.error = Some(err);
+            }
+        }
+        g.running = false;
+        drop(g);
+        done_signal.notify_waiters();
+    });
+
+    let _ = tokio::time::timeout(Duration::from_millis(500), done_notify.notified()).await;
+    let snap = jobs.snapshot();
+    let code = if snap.running { StatusCode::ACCEPTED } else { StatusCode::OK };
+    Ok((code, Json(snap.to_json())))
+}
+
+async fn scan_local_copies<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Extension(jobs): Extension<ImportJobs>,
+    Body(body): Body,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let raw_paths = body
+        .get("paths")
+        .and_then(Value::as_array)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Missing array: paths"))?;
+    let mut folders = Vec::new();
+    for entry in raw_paths {
+        let Some(text) = entry.as_str().map(str::trim).filter(|s| !s.is_empty()) else {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, "Each path must be a non-empty string."));
+        };
+        let path = PathBuf::from(text);
+        if !path.is_absolute() {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Folder path must be absolute: {text}")));
+        }
+        let meta = tokio::fs::metadata(&path)
+            .await
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot access folder {text}: {e}")))?;
+        if !meta.is_dir() {
+            return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Path is not a directory: {text}")));
+        }
+        folders.push(path);
+    }
+    if folders.is_empty() {
+        return Err(ApiError::new(StatusCode::BAD_REQUEST, "Provide at least one folder to scan."));
+    }
+
+    let targets = engine.import_parts_targets().await;
+    let cancel = jobs.try_start("local_scan", 0)?;
+    let state_arc = Arc::clone(&jobs.state);
+    let handle = tokio::runtime::Handle::current();
+    let engine_task = engine.clone();
+    let done_notify = Arc::new(tokio::sync::Notify::new());
+    let done_signal = Arc::clone(&done_notify);
+
+    tokio::task::spawn_blocking(move || {
+        let scan = local_copy_scan::scan_folders(&folders, &targets, &cancel, |sp| {
+            let mut g = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+            g.scanned_files = sp.scanned_files;
+            g.candidate_files = sp.candidate_files;
+            g.matched_files = sp.matched_files;
+        });
+
+        let mut total_imported_parts = 0usize;
+        let mut total_imported_bytes = 0u64;
+        let mut total_scanned_parts = 0usize;
+        let mut cancelled = scan.cancelled;
+
+        if !cancelled {
+            for m in &scan.matches {
+                if cancel.load(Ordering::Relaxed) {
+                    cancelled = true;
+                    break;
+                }
+                if let Some(hashes) = &m.discovered_hash_set {
+                    let _ = handle.block_on(engine_task.supply_download_hash_set(m.download_hash, hashes.clone()));
+                }
+                let Some(mut target) = targets.iter().find(|t| t.hash == m.download_hash).cloned() else {
+                    continue;
+                };
+                if let Some(hashes) = &m.discovered_hash_set {
+                    target.part_hashes = hashes.clone();
+                }
+                if let Ok(report) = import_parts::scan_matching_parts(
+                    &m.source_path,
+                    &target,
+                    &cancel,
+                    |_| {},
+                    |verified| {
+                        let ok = handle.block_on(engine_task.import_download_part(
+                            target.hash,
+                            verified.part,
+                            verified.data,
+                        ));
+                        if ok { Ok(()) } else { Err("skipped".to_owned()) }
+                    },
+                ) {
+                    total_scanned_parts = total_scanned_parts.saturating_add(report.scanned_parts);
+                    total_imported_parts = total_imported_parts.saturating_add(report.imported_parts);
+                    total_imported_bytes = total_imported_bytes.saturating_add(report.imported_bytes);
+                    cancelled |= report.cancelled;
+                    let mut g = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+                    g.scanned_parts = total_scanned_parts;
+                    g.imported_parts = total_imported_parts;
+                    g.imported_bytes = total_imported_bytes;
+                }
+            }
+        }
+
+        let mut g = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
+        g.scanned_files = scan.scanned_files;
+        g.candidate_files = scan.candidate_files;
+        g.matched_files = scan.matches.len();
+        g.scanned_parts = total_scanned_parts;
+        g.imported_parts = total_imported_parts;
+        g.imported_bytes = total_imported_bytes;
+        g.cancelled = cancelled;
+        g.running = false;
+        drop(g);
+        done_signal.notify_waiters();
+    });
+
+    let _ = tokio::time::timeout(Duration::from_millis(500), done_notify.notified()).await;
+    let snap = jobs.snapshot();
+    let code = if snap.running { StatusCode::ACCEPTED } else { StatusCode::OK };
+    Ok((code, Json(snap.to_json())))
 }

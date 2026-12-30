@@ -379,6 +379,53 @@ impl DownloadQueue {
         }
     }
 
+    /// Writes a locally verified part's bytes into any still-missing gaps of `part` even when the
+    /// download is paused/stopped, then triggers normal part verification and completion.
+    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> bool {
+        let Some(download) = self.downloads.get_mut(hash) else {
+            return false;
+        };
+        if download.finishing || download.file.is_complete() || download.space_short.load(Ordering::Relaxed) {
+            return false;
+        }
+        let Some(start) = u64::try_from(part).ok().and_then(|p| p.checked_mul(ed2k::PARTSIZE)) else {
+            return false;
+        };
+        let end = start.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
+        if end > download.file.size() {
+            return false;
+        }
+        let gaps = download.file.missing_between(start, end);
+        if gaps.is_empty() {
+            return false;
+        }
+        for gap in gaps {
+            let from = usize::try_from(gap.start.saturating_sub(start)).unwrap_or(usize::MAX);
+            let to = usize::try_from(gap.end.saturating_sub(start)).unwrap_or(usize::MAX);
+            let Some(slice) = data.get(from..to) else {
+                continue;
+            };
+            download.file.arriving(gap.start, gap.end);
+            download.storage.write(gap.start, slice.to_vec(), None);
+        }
+        download.dirty = true;
+        true
+    }
+
+    /// Supplies a locally discovered part hash set (e.g. from `LocalCopyScan`) and kicks off
+    /// verification of any parts that are already complete.
+    pub fn supply_hash_set(&mut self, hash: &[u8; 16], hashes: Vec<[u8; 16]>) -> bool {
+        let Some(download) = self.downloads.get_mut(hash) else {
+            return false;
+        };
+        if !download.file.set_hash_set(hashes) {
+            return false;
+        }
+        download.dirty = true;
+        self.hash_set_known(hash);
+        true
+    }
+
     /// The hash set arrived: parts finished before it can now be checked, unless checked before a restart.
     pub fn hash_set_known(&mut self, hash: &[u8; 16]) {
         let Some(download) = self.downloads.get_mut(hash) else {

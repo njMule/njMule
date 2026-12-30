@@ -20,6 +20,7 @@ import CategoriesDialog from '../dialogs/CategoriesDialog.vue';
 import CollectionCreateDialog from '../dialogs/CollectionCreateDialog.vue';
 import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
+import ImportPartsDialog from '../dialogs/ImportPartsDialog.vue';
 import { CONFIDENCE_META, confidenceRank, confidenceReasonsText, hasConfidenceBadge } from '../confidence';
 import { completedFile, copyStreamLink, filesHere, isMediaFile, openFile, preview, revealFile } from '../files';
 import { amount, duration, percent, rate, size } from '../format';
@@ -110,7 +111,22 @@ const commenting = ref(false);
 const categorizing = ref(false);
 const creatingCollection = ref(false);
 const openingCollection = ref(false);
+const importingParts = ref(false);
+const importMode = ref<'file' | 'folder'>('file');
+const importTarget = ref<Download | null>(null);
 const commented = ref<Download | null>(null);
+
+function openImportParts(target: Download): void {
+    importMode.value = 'file';
+    importTarget.value = target;
+    importingParts.value = true;
+}
+
+function openLocalCopyScan(): void {
+    importMode.value = 'folder';
+    importTarget.value = null;
+    importingParts.value = true;
+}
 const filterBox = ref<HTMLInputElement | null>(null);
 const splitBox = ref<HTMLElement | null>(null);
 const details = ref<InstanceType<typeof DownloadDetails> | null>(null);
@@ -825,6 +841,16 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
                                     >
                                         <Icon name="PERSON_ADD" />{{ t('IDS_ADDSRCMANUALLY') }}
                                     </ContextMenuItem>
+                                    <ContextMenuItem
+                                        class="menu-item"
+                                        :disabled="!active"
+                                        @select="openImportParts(chosen[0]!)"
+                                    >
+                                        <Icon name="IMPORT" />{{ t('nj.importParts.importMenu') }}
+                                    </ContextMenuItem>
+                                    <ContextMenuItem class="menu-item" :disabled="guest" @select="openLocalCopyScan">
+                                        <Icon name="SEARCH" />{{ t('nj.importParts.scanMenu') }}
+                                    </ContextMenuItem>
                                     <ContextMenuCheckboxItem
                                         class="menu-item"
                                         :model-value="unfinished && chosen.every((d) => d.previewFirst)"
@@ -924,6 +950,12 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
         <CollectionViewDialog
             v-model:open="openingCollection"
             :category="category === SHOW_ALL ? undefined : category"
+        />
+        <ImportPartsDialog
+            v-model:open="importingParts"
+            :mode="importMode"
+            :download="importTarget"
+            :platform="platform"
         />
     </div>
 </template>

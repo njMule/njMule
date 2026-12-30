@@ -1193,6 +1193,21 @@ impl Engine {
         self.ask(|reply| Command::SeekDownload(hash, start, end, reply)).await.flatten()
     }
 
+    /// Snapshots of incomplete downloads for local part import or `LocalCopyScan`.
+    pub async fn import_parts_targets(&self) -> Vec<crate::download::import_parts::ImportPartsTarget> {
+        self.ask(Command::ImportPartsTargets).await.unwrap_or_default()
+    }
+
+    /// Supplies a locally discovered part hash set to an incomplete download.
+    pub async fn supply_download_hash_set(&self, hash: [u8; 16], hashes: Vec<[u8; 16]>) -> bool {
+        self.ask(|reply| Command::SupplyHashSet(hash, hashes, reply)).await.unwrap_or(false)
+    }
+
+    /// Writes a locally verified part into an incomplete download.
+    pub async fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> bool {
+        self.ask(|reply| Command::ImportPart(hash, part, data, reply)).await.unwrap_or(false)
+    }
+
     /// The comments the sources of a download gave on it.
     pub async fn peer_comments(&self, download: [u8; 16]) -> Vec<PeerComment> {
         self.ask(|reply| Command::PeerComments(download, reply)).await.unwrap_or_default()
@@ -1755,6 +1770,20 @@ impl NjMuleEngine for Engine {
 
     fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> impl Future<Output = Option<bool>> + Send {
         Engine::seek_download(self, hash, start, end)
+    }
+
+    fn import_parts_targets(
+        &self,
+    ) -> impl Future<Output = Vec<crate::download::import_parts::ImportPartsTarget>> + Send {
+        Engine::import_parts_targets(self)
+    }
+
+    fn supply_download_hash_set(&self, hash: [u8; 16], hashes: Vec<[u8; 16]>) -> impl Future<Output = bool> + Send {
+        Engine::supply_download_hash_set(self, hash, hashes)
+    }
+
+    fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> impl Future<Output = bool> + Send {
+        Engine::import_download_part(self, hash, part, data)
     }
 
     fn peer_comments(&self, download: [u8; 16]) -> impl Future<Output = Vec<PeerComment>> + Send {
