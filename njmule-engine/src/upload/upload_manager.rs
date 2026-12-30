@@ -29,6 +29,7 @@ use crate::protocol::ed2k::source_exchange as exchange;
 use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
+use crate::upload::client_analyzer::ClientAnalyzer;
 use crate::upload::credits::{self, Credits, CreditsSnapshot};
 use crate::upload::power_share;
 use crate::upload::repeat_chunk_guard::{self, RepeatChunkGuard};
@@ -272,6 +273,7 @@ pub struct UploadManager {
     turn: usize,
     reads: UnboundedSender<BlockRead>,
     credits: Credits,
+    analyzer: ClientAnalyzer,
     wait_times: WaitTimes,
     priorities: Priorities,
     power_shared: PowerShared,
@@ -315,6 +317,7 @@ impl UploadManager {
             turn: 0,
             reads,
             credits,
+            analyzer: ClientAnalyzer::in_memory(),
             wait_times: WaitTimes::in_memory(credits::system_clock()),
             priorities: Box::new(|_| UploadPriority::Auto),
             power_shared: Box::new(|_| false),
@@ -388,6 +391,24 @@ impl UploadManager {
         self.power_share_slot_percent = percent.clamp(power_share::MIN_SLOT_PERCENT, power_share::MAX_SLOT_PERCENT);
     }
 
+    /// Replaces the behavioural client analyzer (loaded from `clientanalyzer.met`).
+    pub fn set_client_analyzer(&mut self, analyzer: ClientAnalyzer) {
+        self.analyzer = analyzer;
+    }
+
+    /// Enables or disables behavioural queue scoring at runtime.
+    pub fn set_client_analyzer_enabled(&mut self, enabled: bool) {
+        self.analyzer.set_enabled(enabled);
+    }
+
+    pub fn analyzer(&self) -> &ClientAnalyzer {
+        &self.analyzer
+    }
+
+    pub fn analyzer_mut(&mut self) -> &mut ClientAnalyzer {
+        &mut self.analyzer
+    }
+
     /// Counts the requests by name, the slots and the bytes sent of each file in `counts`.
     pub fn count_in(&mut self, counts: Box<dyn FileCounts>) {
         self.counts = Some(counts);
@@ -424,7 +445,10 @@ impl UploadManager {
         if client.file != hash || client.next_connect {
             return None;
         }
-        let (client_port, version, trusted) = (client.port, client.udp_version, client.trusted);
+        let (client_port, version, trusted, prev_ask) =
+            (client.port, client.udp_version, client.trusted, client.last_ask);
+        let interval_secs = now.saturating_duration_since(prev_ask).as_secs();
+        self.analyzer.record_reask(user_hash, trusted, interval_secs, unix_now());
         if self.requests.asked(Key { ip, port: client_port }, hash, now) >= BAD_LIMIT
             && !self.has_friend_slot(&user_hash, trusted)
         {
@@ -490,13 +514,19 @@ impl UploadManager {
     /// Called once a connection finishes secure identification successfully: marks its session trusted and restores any
     /// saved queue waiting time that was held back while verification was pending.
     pub fn identified(&mut self, link: LinkId) {
+        let mut verified_hash = None;
         if let Some(session) = self.sessions.get_mut(&link) {
             session.set_trusted(true);
+            verified_hash = Some(session.user_hash());
         }
         for slot in &mut self.slots {
             if slot.link == link {
                 slot.client.trusted = true;
+                verified_hash = Some(slot.client.user_hash);
             }
+        }
+        if let Some(user_hash) = verified_hash {
+            self.analyzer.merge_verified(user_hash, unix_now());
         }
         let target = self
             .waiting
@@ -787,7 +817,13 @@ impl UploadManager {
 
     /// The connection of a link closed.
     pub fn closed(&mut self, link: LinkId) {
-        let trusted = self.sessions.remove(&link).map(|session| session.is_trusted());
+        let removed = self.sessions.remove(&link);
+        let trusted = removed.as_ref().map(UploadSession::is_trusted);
+        if let Some(session) = &removed
+            && !session.is_trusted()
+        {
+            self.analyzer.discard_session(&session.user_hash());
+        }
         self.slot_gone(link);
         for client in self.waiting.values_mut().filter(|client| client.link == Some(link)) {
             client.trusted = trusted.unwrap_or(client.trusted);
@@ -816,6 +852,9 @@ impl UploadManager {
         }
         self.wait_times.save_with(&[], self.settings.queue_size, false);
         self.credits.save();
+        if let Err(e) = self.analyzer.save(unix_now()) {
+            tracing::warn!("Cannot save {}: {e}", crate::upload::client_analyzer::FILE_NAME);
+        }
     }
 
     /// One step of the queue: the budget renewed, slots fed, ended and filled.
@@ -910,6 +949,9 @@ impl UploadManager {
                 self.credits.save();
             }
             self.save_wait_times_periodic(now);
+            if let Err(e) = self.analyzer.save(unix_now()) {
+                tracing::warn!("Cannot save {}: {e}", crate::upload::client_analyzer::FILE_NAME);
+            }
         }
     }
 
@@ -961,6 +1003,20 @@ impl UploadManager {
         if self.is_banned(ip, now) {
             return;
         }
+        let now_unix = unix_now();
+        if self.analyzer.is_enabled()
+            && self.analyzer.is_corrupt_sender(&user_hash, now_unix)
+            && !self.has_friend_slot(&user_hash, trusted)
+        {
+            self.ban(ip, now, "remembered as a corrupt data sender");
+            if let Some(session) = self.sessions.get(&link) {
+                session.link().close();
+            }
+            return;
+        }
+        if trusted && let Some(credit) = self.credits.get(&user_hash) {
+            self.analyzer.seed_from_credits(user_hash, credit.uploaded, credit.downloaded, now_unix);
+        }
         let holds_slot = self.slots.iter().any(|slot| slot.client.user_hash == user_hash);
         if self.waiting.get(&user_hash).is_some_and(|client| client.ip != ip)
             || self.slots.iter().any(|slot| slot.client.user_hash == user_hash && slot.client.ip != ip)
@@ -988,8 +1044,10 @@ impl UploadManager {
             return;
         }
         if let Some(client) = self.waiting.get(&user_hash) {
+            let interval_secs = now.saturating_duration_since(client.last_ask).as_secs();
             let needs_restore = trusted && !client.wait_restored;
             let restored = if needs_restore { self.restore_wait(&user_hash, ip, true) } else { None };
+            self.analyzer.record_reask(user_hash, trusted, interval_secs, now_unix);
             let next_connect = if let Some(client) = self.waiting.get_mut(&user_hash) {
                 client.last_ask = now;
                 client.link = Some(link);
@@ -1088,6 +1146,7 @@ impl UploadManager {
         if !find(&request.file).is_some_and(|file| file.is_shareable()) {
             return;
         }
+        let trusted = session.is_trusted();
         let peer = session.peer().clone();
         let downloaded = sources(&request.file);
         let mut told = downloaded.clone().unwrap_or_default();
@@ -1095,6 +1154,7 @@ impl UploadManager {
         let asker = (ip, peer.tcp_port);
         let wait = if rare { SX_RARE_INTERVAL } else { SX_INTERVAL };
         if self.sources_answered.get(&asker).is_some_and(|at| now.saturating_duration_since(*at) < wait) {
+            self.analyzer.record_fast_xs(peer.user_hash, trusted, unix_now());
             return;
         }
         if told.is_empty() {
@@ -1192,8 +1252,12 @@ impl UploadManager {
 
     // A slot that sent data forgives the idle slots of its client.
     fn slot_ended(&mut self, slot: &Slot) {
+        let trusted = self.sessions.get(&slot.link).map_or(slot.client.trusted, UploadSession::is_trusted);
         if slot.sent > 0 {
             self.requests.productive(Key { ip: slot.client.ip, port: slot.client.port });
+            self.analyzer.record_upload_bytes(slot.client.user_hash, trusted, slot.sent, false, unix_now());
+        } else {
+            self.analyzer.record_failed_upload(slot.client.user_hash, trusted, unix_now());
         }
     }
 
@@ -1405,7 +1469,12 @@ impl UploadManager {
             for client in self.waiting.values().filter(|client| !client.connecting) {
                 let key = (effective_lane(scoring.lane(client)), scoring.of(client));
                 let connected = client.link.is_some_and(|link| self.is_open(link));
-                if !client.low_id || connected {
+                let trusted = client
+                    .link
+                    .and_then(|link| self.sessions.get(&link))
+                    .map_or(client.trusted, UploadSession::is_trusted);
+                let connected_only = client.low_id || self.analyzer.requires_connected_slot(&client.user_hash, trusted);
+                if !connected_only || connected {
                     if best.is_none_or(|(_, top)| key.0 > top.0 || (key.0 == top.0 && key.1 > top.1)) {
                         best = Some((client.user_hash, key));
                     }
@@ -1699,7 +1768,8 @@ impl<'a> Scoring<'a> {
         }
         let waited = client.waited(self.now).as_secs_f64();
         let ratio = self.manager.credits.ratio(&client.user_hash, trusted);
-        waited * ratio * f64::from(self.factor(&client.file)) / 10.0
+        let behavior = self.manager.analyzer.score_factor(&client.user_hash, trusted, false);
+        waited * ratio * behavior * f64::from(self.factor(&client.file)) / 10.0
     }
 
     // The factor of a file's level, in tenths.
@@ -1768,4 +1838,8 @@ fn state(client: &Client, sent: Option<u64>, rate: u64, now: Instant) -> UploadS
         rate,
         waited: client.waited(now),
     }
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }

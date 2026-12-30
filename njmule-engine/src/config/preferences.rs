@@ -201,6 +201,8 @@ pub struct Preferences {
     pub power_share_stop_copies: u32,
     /// Optional keyword filter for automatic PowerShare (comma, pipe or newline separated).
     pub power_share_keywords: String,
+    /// Opt-in behavioural peer scoring in the upload queue (`clientanalyzer.met`, off by default).
+    pub client_analyzer: bool,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -292,6 +294,7 @@ impl Default for Preferences {
             power_share_slot_percent: crate::upload::power_share::DEFAULT_SLOT_PERCENT,
             power_share_stop_copies: crate::upload::power_share::DEFAULT_STOP_COPIES,
             power_share_keywords: String::new(),
+            client_analyzer: false,
         }
     }
 }

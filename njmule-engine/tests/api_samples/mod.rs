@@ -178,6 +178,8 @@ pub fn upload() -> UploadInfo {
         bytes_per_second: 20_000,
         waiting_seconds: 95,
         country: Some("fr".to_owned()),
+        analyzer_score_milli: None,
+        analyzer_reasons: Vec::new(),
     }
 }
 
@@ -342,6 +344,8 @@ pub fn known_client() -> KnownClient {
         country: Some("it".to_owned()),
         uploaded: 5_000_000,
         downloaded: 12_000_000,
+        analyzer_score_milli: None,
+        analyzer_reasons: Vec::new(),
     }
 }
 

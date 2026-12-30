@@ -21,6 +21,10 @@ pub struct UploadInfo {
     pub waiting_seconds: u64,
     /// Its country as an ISO 3166-1 code in lower case, when known.
     pub country: Option<String>,
+    /// Behavioural score multiplied by 1000 when `upload.clientAnalyzer` is enabled.
+    pub analyzer_score_milli: Option<u32>,
+    /// Machine-readable behavioural reasons when `upload.clientAnalyzer` is enabled.
+    pub analyzer_reasons: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::VariantArray)]

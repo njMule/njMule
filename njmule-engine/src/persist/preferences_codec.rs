@@ -69,6 +69,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
         name_key("security.obfuscation", |p| p.obfuscation.name(), |p, v: ObfuscationMode| p.obfuscation = v),
         bool_key("security.secureIdent", |p| p.secure_ident, |p, v| p.secure_ident = v),
         bool_key("upload.creditSystem", |p| p.credit_system, |p, v| p.credit_system = v),
+        bool_key("upload.clientAnalyzer", |p| p.client_analyzer, |p, v| p.client_analyzer = v),
         path_key("dirs.incoming", |p| p.incoming_dir.clone(), |p, v| p.incoming_dir = v),
         path_key("dirs.temp", |p| p.temp_dir.clone(), |p, v| p.temp_dir = v),
         text_key("log.level", |p| p.log_level.clone(), |p, v| p.log_level = strip(&v).to_uppercase()),
