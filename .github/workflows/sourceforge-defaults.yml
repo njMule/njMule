@@ -1,0 +1,112 @@
+# SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
+# SPDX-License-Identifier: GPL-3.0-or-later
+name: SourceForge Defaults
+
+# Updates the per-OS default download pointers on SourceForge (Windows, macOS, Linux) after each
+# stable GitHub release is mirrored by the SourceForge webhook, using the SOURCEFORGE_API_KEY
+# repository secret (Account Settings -> Releases API Key on SourceForge).
+on:
+    release:
+        types: [published]
+    workflow_dispatch:
+        inputs:
+            tag:
+                description: Release tag whose mirrored files become the default downloads (e.g. v0.10.0)
+                required: true
+                type: string
+
+permissions:
+    contents: read
+
+concurrency:
+    group: sourceforge-defaults
+    cancel-in-progress: false
+
+jobs:
+    update-defaults:
+        name: update SourceForge default downloads
+        if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
+        runs-on: ubuntu-24.04
+        steps:
+            - name: Update per-OS default downloads on SourceForge
+              env:
+                  SOURCEFORGE_API_KEY: ${{ secrets.SOURCEFORGE_API_KEY }}
+                  RELEASE_TAG: ${{ inputs.tag || github.event.release.tag_name }}
+              run: |
+                  set -euo pipefail
+
+                  if [[ -z "${SOURCEFORGE_API_KEY}" ]]; then
+                      echo "::error::SOURCEFORGE_API_KEY repository secret is not set (Account Settings -> Releases API Key on SourceForge)."
+                      exit 1
+                  fi
+
+                  if [[ ! "${RELEASE_TAG}" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+                      echo "::error::Expected a stable SemVer release tag (vX.Y.Z), got '${RELEASE_TAG}'."
+                      exit 1
+                  fi
+                  version="${BASH_REMATCH[1]}"
+
+                  body="$(mktemp)"
+                  trap 'rm -f "${body}"' EXIT
+
+                  set_default() {
+                      local platform="$1"
+                      local rel_path="$2"
+                      local url="https://sourceforge.net/projects/njmule/files/${rel_path}"
+                      local attempt http_code
+
+                      for attempt in $(seq 1 15); do
+                          http_code="$(
+                              printf '%s' "${SOURCEFORGE_API_KEY}" | curl -sS \
+                                  --max-time 30 \
+                                  -o "${body}" \
+                                  -w '%{http_code}' \
+                                  -H "Accept: application/json" \
+                                  -X PUT \
+                                  --data-urlencode "default=${platform}" \
+                                  --data-urlencode "api_key@-" \
+                                  "${url}" || echo "000"
+                          )"
+
+                          if [[ "${http_code}" == "200" || "${http_code}" == "201" ]]; then
+                              echo "Set SourceForge default (${platform}) -> /${rel_path}"
+                              return 0
+                          fi
+
+                          if [[ "${http_code}" == "401" || "${http_code}" == "403" ]]; then
+                              echo "::error::SourceForge API rejected SOURCEFORGE_API_KEY (HTTP ${http_code}) for ${rel_path}."
+                              cat "${body}"
+                              return 1
+                          fi
+
+                          echo "Attempt ${attempt}/15 for ${platform} (/${rel_path}) returned HTTP ${http_code}; waiting 20s for mirror..."
+                          sleep 20
+                      done
+
+                      echo "::error::Timed out setting SourceForge default (${platform}) -> /${rel_path} (last HTTP ${http_code})."
+                      cat "${body}"
+                      return 1
+                  }
+
+                  set_default "windows" "v${version}/njmule-${version}-windows-x64.msi"
+                  set_default "mac" "v${version}/njmule-${version}-macos-arm64.dmg"
+                  set_default "linux" "v${version}/njmule_${version}_amd64.deb"
+
+                  # Verify that SourceForge's public best_release.json reflects the new defaults.
+                  for attempt in $(seq 1 6); do
+                      curl -fsSL "https://sourceforge.net/projects/njmule/best_release.json" -o "${body}"
+                      win="$(jq -r '.platform_releases.windows.filename // empty' "${body}")"
+                      mac="$(jq -r '.platform_releases.mac.filename // empty' "${body}")"
+                      lin="$(jq -r '.platform_releases.linux.filename // empty' "${body}")"
+                      if [[ "${win}" == "/v${version}/njmule-${version}-windows-x64.msi" \
+                         && "${mac}" == "/v${version}/njmule-${version}-macos-arm64.dmg" \
+                         && "${lin}" == "/v${version}/njmule_${version}_amd64.deb" ]]; then
+                          echo "Verified best_release.json defaults for v${version}."
+                          exit 0
+                      fi
+                      echo "Verification attempt ${attempt}/6: windows=${win} mac=${mac} linux=${lin}; waiting 10s..."
+                      sleep 10
+                  done
+
+                  echo "::error::best_release.json did not reflect v${version} defaults in time (windows=${win}, mac=${mac}, linux=${lin})."
+                  exit 1
