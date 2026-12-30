@@ -1355,7 +1355,20 @@ fn tray_state(
     tooltip: String,
     glance: serde_json::Value,
     state_line: Option<String>,
+    progress: Option<u64>,
 ) {
+    if let Some(window) = app.get_webview_window("main") {
+        let bar = match progress {
+            Some(pct) => tauri::window::ProgressBarState {
+                status: Some(tauri::window::ProgressBarStatus::Normal),
+                progress: Some(pct.min(100)),
+            },
+            None => {
+                tauri::window::ProgressBarState { status: Some(tauri::window::ProgressBarStatus::None), progress: None }
+            }
+        };
+        let _ = window.set_progress_bar(bar);
+    }
     #[cfg(windows)]
     if let Some(tray) = app.tray_by_id(TRAY) {
         let _ = tray.set_tooltip(Some(tooltip));

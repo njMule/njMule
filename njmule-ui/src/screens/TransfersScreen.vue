@@ -21,6 +21,7 @@ import CollectionCreateDialog from '../dialogs/CollectionCreateDialog.vue';
 import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
 import ImportPartsDialog from '../dialogs/ImportPartsDialog.vue';
+import MassRenameDialog from '../dialogs/MassRenameDialog.vue';
 import { CONFIDENCE_META, confidenceRank, confidenceReasonsText, hasConfidenceBadge } from '../confidence';
 import { completedFile, copyStreamLink, filesHere, isMediaFile, openFile, preview, revealFile } from '../files';
 import { amount, duration, percent, rate, size } from '../format';
@@ -114,6 +115,7 @@ const openingCollection = ref(false);
 const importingParts = ref(false);
 const importMode = ref<'file' | 'folder'>('file');
 const importTarget = ref<Download | null>(null);
+const massRenaming = ref(false);
 const commented = ref<Download | null>(null);
 
 function openImportParts(target: Download): void {
@@ -851,6 +853,13 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
                                     <ContextMenuItem class="menu-item" :disabled="guest" @select="openLocalCopyScan">
                                         <Icon name="SEARCH" />{{ t('nj.importParts.scanMenu') }}
                                     </ContextMenuItem>
+                                    <ContextMenuItem
+                                        class="menu-item"
+                                        :disabled="guest || chosen.length < 2 || !unfinished"
+                                        @select="massRenaming = true"
+                                    >
+                                        <Icon name="EDIT" />{{ t('nj.massRename.menu') }}
+                                    </ContextMenuItem>
                                     <ContextMenuCheckboxItem
                                         class="menu-item"
                                         :model-value="unfinished && chosen.every((d) => d.previewFirst)"
@@ -957,6 +966,7 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
             :download="importTarget"
             :platform="platform"
         />
+        <MassRenameDialog v-model:open="massRenaming" :items="chosen" target="downloads" />
     </div>
 </template>
 

@@ -51,6 +51,7 @@ use crate::engine::NotesError;
 use crate::engine::ip_filter_lists;
 use crate::engine::network::{ConnectError, MoreAnswer};
 use crate::files::collection::{self, Collection, CollectionFile, SignatureStatus};
+use crate::files::similar_names::{self, Candidate, CandidateSource};
 use crate::files::{archive_listing, archive_recovery};
 use crate::remote::api_specification::{self, ApiSpecification};
 use crate::remote::conversations::Conversations;
@@ -132,7 +133,7 @@ const SECONDS_IN_A_MINUTE: usize = 60;
 
 // What a guest of the web interface may read: the transfers, the searches made, the servers, Kad and the statistics;
 // never the settings, the log, the chats, the shared files or the files' data.
-const GUEST_READS: [&str; 19] = [
+const GUEST_READS: [&str; 20] = [
     "getApi",
     "getStatus",
     "getLimits",
@@ -142,6 +143,7 @@ const GUEST_READS: [&str; 19] = [
     "getDownload",
     "getDownloadParts",
     "getDownloadArchive",
+    "findSimilarFiles",
     "listPeerComments",
     "listSources",
     "listUploads",
@@ -367,6 +369,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/uploads", get(uploads::<E>))
         .route("/bans", get(bans::<E>))
         .route("/bans/{address}", axum::routing::delete(unban::<E>))
+        .route("/files/similar", get(similar_files::<E>))
         .route("/files/{hash}/notes", get(list_kad_notes::<E>).post(search_kad_notes::<E>))
         .route("/files/{hash}/comment", get(file_comment::<E>).put(set_file_comment::<E>))
         .route("/collections/inspect", post(inspect_collection))
@@ -2994,4 +2997,57 @@ async fn scan_local_copies<E: NjMuleEngine>(
     let snap = jobs.snapshot();
     let code = if snap.running { StatusCode::ACCEPTED } else { StatusCode::OK };
     Ok((code, Json(snap.to_json())))
+}
+
+/// Finds shared files and downloads with names similar to `name` using trigram Dice + containment.
+async fn similar_files<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let name = query
+        .get("name")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "Missing query parameter: name"))?;
+    let exclude = match query.get("exclude").map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(text) => {
+            Some(file_hash(text).map_err(|_| ApiError::new(StatusCode::BAD_REQUEST, "Invalid exclude hash."))?)
+        }
+        None => None,
+    };
+    let min_score = query
+        .get("minPercent")
+        .and_then(|s| s.parse::<u32>().ok())
+        .map_or(similar_names::DEFAULT_MIN_SCORE, |p| (p.min(100) as f32) / 100.0);
+    let limit = query.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(similar_names::DEFAULT_LIMIT);
+
+    let shared = engine.shared_files().await;
+    let downloads = engine.downloads().await;
+    let mut candidates = Vec::with_capacity(shared.len().saturating_add(downloads.len()));
+    let mut seen: HashSet<[u8; 16]> = HashSet::new();
+    for s in shared {
+        if seen.insert(s.hash) {
+            candidates.push(Candidate { hash: s.hash, name: s.name, size: s.size, source: CandidateSource::Shared });
+        }
+    }
+    for d in downloads {
+        if seen.insert(d.hash) {
+            candidates.push(Candidate { hash: d.hash, name: d.name, size: d.size, source: CandidateSource::Download });
+        }
+    }
+
+    let matches = similar_names::find_similar(name, &candidates, exclude, min_score, limit);
+    let out: Vec<Value> = matches
+        .into_iter()
+        .map(|m| {
+            json!({
+                "hash": data_encoding::HEXUPPER.encode(&m.hash),
+                "name": m.name,
+                "size": m.size,
+                "source": m.source.name(),
+                "score": (f64::from(m.score) * 1000.0).round() / 1000.0,
+            })
+        })
+        .collect();
+    Ok(Json(Value::Array(out)))
 }

@@ -380,14 +380,24 @@ function quitByKey(): void {
 const miniMuleCompleted = computed(() =>
     completedOf(downloads.value, completedCount.value, preferences.value['download.autoClearCompleted'] === 'true'),
 );
+const taskbarProgress = computed<number | undefined>(() => {
+    const active = downloads.value.filter((d) => d.status === 'downloading' && d.size > 0);
+    if (active.length === 0) {
+        return undefined;
+    }
+    const total = active.reduce((sum, d) => sum + d.size, 0);
+    const done = active.reduce((sum, d) => sum + Math.min(d.completed, d.size), 0);
+    return total > 0 ? Math.min(100, Math.round((done * 100) / total)) : undefined;
+});
 watch(
-    [connection, status, () => words.value.up, miniMuleCompleted, rates],
+    [connection, status, () => words.value.up, miniMuleCompleted, rates, taskbarProgress],
     () => {
         const glance = glanceOf(connection.value, words.value.up, status.value, miniMuleCompleted.value, rates.value);
         props.platform.trayState({
             tooltip: tooltipOf(glance, t, rate),
             glance,
             stateLine: stateLine(glance, t, rate),
+            progress: taskbarProgress.value,
         });
     },
     { immediate: true },
