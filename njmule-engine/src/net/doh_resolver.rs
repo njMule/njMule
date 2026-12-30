@@ -88,19 +88,8 @@ pub fn is_valid_doh_url(text: &str) -> bool {
     };
     match url.scheme() {
         "https" => true,
-        "http" => is_loopback_host(&host),
+        "http" => http_route::is_loopback_host(&host),
         _ => false,
-    }
-}
-
-fn is_loopback_host(host: &Host<&str>) -> bool {
-    match host {
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-        Host::Domain(domain) => {
-            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
-            lower == "localhost" || lower.ends_with(".localhost")
-        }
     }
 }
 

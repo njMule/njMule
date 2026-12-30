@@ -51,7 +51,8 @@ other ports. Prefer a SOCKS 5 proxy if you can.
 - **The update check and update downloads**, and the monthly download of the country database
   when you show countries.
 - **[Notifications](../settings/notifications.mdx)**: e-mails through an HTTP or SOCKS proxy (a
-  SOCKS one gets the user name and password), web hook requests through an HTTP or SOCKS 5 proxy.
+  SOCKS one gets the user name and password), remote web hook requests through an HTTP or SOCKS 5
+  proxy (loopback web hooks connect directly).
 - **UDP, with a SOCKS 5 proxy**: Kad, the UDP between clients and the datagrams to servers (pings,
   global searches, source requests) go through the proxy's UDP relay (`UDP ASSOCIATE`).
 

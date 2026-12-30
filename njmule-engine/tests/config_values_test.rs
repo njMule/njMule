@@ -61,13 +61,44 @@ fn should_refuse_notifications_with_a_wrong_text_or_port() {
 }
 
 #[test]
-fn should_take_only_an_https_address_with_a_host_for_the_web_hook() {
+fn should_take_only_https_or_loopback_http_addresses_for_the_web_hook() {
     assert_eq!(notifications::require_webhook_url("  ").unwrap(), "");
     assert_eq!(
         notifications::require_webhook_url(" HTTPS://gotify.example/message ").unwrap(),
         "HTTPS://gotify.example/message"
     );
-    for wrong in ["ftp://ntfy.example/topic", "/topic", "https://exa mple/topic", "ntfy.example/topic"] {
+    for allowed in [
+        "https://user:pass@ntfy.example/topic",
+        "http://localhost/notify",
+        "http://localhost:8080/notify",
+        "http://localhost./notify",
+        "http://ntfy.localhost/topic",
+        "HTTP://LOCALHOST:8080/notify",
+        "http://127.0.0.1/notify",
+        "http://127.0.0.1:8080/notify",
+        "http://127.0.0.2:9000/notify",
+        "http://[::1]/notify",
+        "http://[::1]:8080/notify",
+    ] {
+        assert_eq!(notifications::require_webhook_url(allowed).unwrap(), allowed);
+    }
+    for wrong in [
+        "ftp://ntfy.example/topic",
+        "/topic",
+        "https://exa mple/topic",
+        "https://ntfy.example/a b",
+        "ntfy.example/topic",
+        "http://ntfy.example/topic",
+        "http://192.168.1.10/notify",
+        "http://10.0.0.1/notify",
+        "http://0.0.0.0:8080/notify",
+        "http://[::]:8080/notify",
+        "http://[::ffff:127.0.0.1]/notify",
+        "http://localhost.example.com/notify",
+        "http://notlocalhost/notify",
+        "http://.localhost/notify",
+        "http://localhost../notify",
+    ] {
         assert!(notifications::require_webhook_url(wrong).is_err(), "{wrong}");
     }
     let too_long = format!("https://ntfy.example/{}", "t".repeat(notifications::MAX_URL));

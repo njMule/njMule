@@ -187,12 +187,38 @@ async fn should_send_nothing_while_the_chosen_interface_is_gone() {
     test.given_an_smtp_server_without_start_tls().await;
     test.given_the_chosen_interface_is_gone("wg0");
     let port = test.smtp_port();
-    test.given_the_settings(channels(true, port, true, &format!("https://127.0.0.1:{port}")));
+    test.given_the_settings(channels(true, port, true, "https://192.0.2.80/notify"));
 
     test.when_tested_for_real().await;
 
     test.then_each_result_failed_for("wg0");
     test.then_nothing_reached_the_server();
+}
+
+#[tokio::test]
+async fn should_call_a_loopback_http_web_hook_directly_bypassing_proxy_and_bound_interface() {
+    let mut test = Telling::new();
+    test.given_a_web_hook_answering(200).await;
+    test.given_an_http_proxy_of_the_preferences().await;
+    test.given_the_chosen_interface_is_gone("wg0");
+    let hook_url = format!("http://{}/notify", test.hook_addr());
+    test.given_the_settings(channels(false, 25, true, &hook_url).validated().unwrap());
+
+    test.when_tested_for_real().await;
+
+    test.then_the_results_are(&[result("webhook", None)]);
+    test.then_the_proxy_saw(&[]);
+    test.then_the_web_hook_got(&["POST /notify HTTP/1.1", "title: njMule: Test"]);
+}
+
+#[tokio::test]
+async fn should_refuse_a_non_loopback_http_web_hook_at_send_time() {
+    let mut test = Telling::new();
+    test.given_the_settings(channels(false, 25, true, "http://192.0.2.80/notify"));
+
+    test.when_tested_for_real().await;
+
+    test.then_the_webhook_result_failed_for("https");
 }
 
 /// What the servers, the proxy and the web hook of a test saw.
@@ -429,6 +455,12 @@ impl Telling {
         }
     }
 
+    fn then_the_webhook_result_failed_for(&self, part: &str) {
+        assert_eq!(self.results.len(), 1, "{:?}", self.results);
+        assert_eq!(self.results[0].channel, "webhook");
+        assert!(self.results[0].error.as_deref().is_some_and(|error| error.contains(part)), "{:?}", self.results[0]);
+    }
+
     fn then_no_error_occurred(&self) {
         assert_eq!(self.outcome, Some(Ok(())));
     }
@@ -450,6 +482,10 @@ impl Telling {
 
     fn smtp_port(&self) -> u16 {
         self.smtp.unwrap().port()
+    }
+
+    fn hook_addr(&self) -> SocketAddr {
+        self.hook.unwrap()
     }
 
     async fn proxy_of_the_preferences(&mut self, kind: ProxyType, user: &str, password: &str) -> TcpListener {

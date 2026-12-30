@@ -17,12 +17,39 @@ use std::time::Duration;
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use reqwest::{Client, ClientBuilder, Proxy, redirect};
 use rustls_platform_verifier::BuilderVerifierExt;
+use url::{Host, Url};
 
 use crate::api::nj_mule_info;
 use crate::config::proxy_settings::ProxyType;
 use crate::net::routes::Routes;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Whether `host` names this computer's loopback interface (`127.0.0.0/8`, `::1`, `localhost`, or `*.localhost`).
+pub fn is_loopback_host(host: &Host<&str>) -> bool {
+    match host {
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+        Host::Domain(domain) => {
+            let bare = domain.strip_suffix('.').unwrap_or(domain);
+            if bare.eq_ignore_ascii_case("localhost") {
+                return true;
+            }
+            let lower = bare.to_ascii_lowercase();
+            lower.strip_suffix(".localhost").is_some_and(|prefix| {
+                !prefix.is_empty() && !prefix.starts_with('.') && !prefix.ends_with('.') && !prefix.contains("..")
+            })
+        }
+    }
+}
+
+/// Whether `address` is a URL whose host names this computer's loopback interface.
+pub fn is_loopback_url(address: &str) -> bool {
+    Url::parse(address.trim())
+        .ok()
+        .and_then(|url| url.host().map(|host| is_loopback_host(&host)))
+        .unwrap_or(false)
+}
 
 /// A client on the route chosen now; a client for each use, as the route may have changed since the last one. An error
 /// while the interface chosen is gone.
