@@ -42,6 +42,7 @@ use crate::files::archive_recovery::RecoveryReport;
 use crate::files::collection::{Collection, SignatureStatus};
 use crate::files::container_sniffer::ContainerVerdict;
 use crate::files::file_types;
+use crate::files::media_info::MediaInfo;
 use crate::files::part_file::PartMap;
 use crate::persist::preferences_codec;
 use crate::remote::conversations::{Author, Chat, Notice};
@@ -995,4 +996,25 @@ pub fn created_collection(
         "authorKeyHash": author_key_hash,
         "fileCount": file_count,
     })
+}
+
+/// Extracted container/codec/tag metadata for a media file, or null when not a media container.
+pub fn media_info(info: Option<&MediaInfo>) -> Value {
+    match info {
+        None => Value::Null,
+        Some(m) => json!({
+            "container": m.container,
+            "durationSeconds": m.duration_secs,
+            "bitrateKbps": m.bitrate_kbps,
+            "videoCodec": m.video_codec,
+            "audioCodec": m.audio_codec,
+            "width": m.width,
+            "height": m.height,
+            "sampleRate": m.sample_rate,
+            "channels": m.channels,
+            "title": m.title,
+            "artist": m.artist,
+            "album": m.album,
+        }),
+    }
 }

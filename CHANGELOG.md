@@ -44,6 +44,15 @@ All notable changes to this project are documented here. The format follows
     leaving the source `.part` file untouched.
   - Adds an **Archive** tab in the Transfers details pane with entry listing, **Encrypted** and
     **Partial** badges, on-demand refresh and **Recover copy** action.
+- Pure-Rust **MediaInfo** extractor (`files/media_info.rs`, gated by `ContainerSniffer` with a
+  strict 2 MiB I/O budget and in-memory cache keyed by `(path, len, mtime)`):
+  - Extracts container, duration, bitrate, video/audio codecs, resolution, sample rate, channels
+    and basic tags (title, artist, album) from MP4/MOV/M4A, Matroska/WebM, AVI, FLAC, WAV, MP3 and
+    Ogg (Vorbis/Opus).
+  - Exposes `GET /api/v1/downloads/{hash}/media` (read-only; allowed for guests) and
+    `GET /api/v1/shared/{hash}/media` with OpenAPI schema `MediaInfo`.
+  - Shows extracted media details in the Transfers **Details** tab and adds **Media info…** to the
+    **Shared Files** context menu.
 - **Import Parts** and size-first **`LocalCopyScan`** (`download/import_parts.rs`,
   `download/local_copy_scan.rs`) to recover verified parts from existing local files without
   re-downloading them:

@@ -1185,6 +1185,26 @@ paths:
           $ref: "#/components/responses/NotFound"
         default:
           $ref: "#/components/responses/Error"
+  /downloads/{hash}/media:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: getDownloadMediaInfo
+      tags: [downloads]
+      summary: Extracted media metadata (container, duration, codecs, resolution, tags) for a download, or null when not media.
+      responses:
+        "200":
+          description: Media metadata object or null for non-media files.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/MediaInfo"
+                  - type: "null"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        default:
+          $ref: "#/components/responses/Error"
   /downloads/{hash}/data:
     parameters:
       - $ref: "#/components/parameters/Hash"
@@ -1857,6 +1877,26 @@ paths:
           $ref: "#/components/responses/NotFound"
         "416":
           description: Requested byte range is outside the file size.
+        default:
+          $ref: "#/components/responses/Error"
+  /shared/{hash}/media:
+    parameters:
+      - $ref: "#/components/parameters/Hash"
+    get:
+      operationId: getSharedMediaInfo
+      tags: [uploads]
+      summary: Extracted media metadata (container, duration, codecs, resolution, tags) for a shared file, or null when not media.
+      responses:
+        "200":
+          description: Media metadata object or null for non-media files.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/MediaInfo"
+                  - type: "null"
+        "404":
+          $ref: "#/components/responses/NotFound"
         default:
           $ref: "#/components/responses/Error"
   /shared/{hash}/name:
@@ -5095,3 +5135,48 @@ components:
           type: number
           minimum: 0
           maximum: 1
+    MediaInfo:
+      type: object
+      required: [container]
+      properties:
+        container:
+          type: string
+        durationSeconds:
+          type: integer
+          minimum: 0
+          nullable: true
+        bitrateKbps:
+          type: integer
+          minimum: 0
+          nullable: true
+        videoCodec:
+          type: string
+          nullable: true
+        audioCodec:
+          type: string
+          nullable: true
+        width:
+          type: integer
+          minimum: 0
+          nullable: true
+        height:
+          type: integer
+          minimum: 0
+          nullable: true
+        sampleRate:
+          type: integer
+          minimum: 0
+          nullable: true
+        channels:
+          type: integer
+          minimum: 0
+          nullable: true
+        title:
+          type: string
+          nullable: true
+        artist:
+          type: string
+          nullable: true
+        album:
+          type: string
+          nullable: true

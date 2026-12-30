@@ -51,6 +51,7 @@ use crate::engine::NotesError;
 use crate::engine::ip_filter_lists;
 use crate::engine::network::{ConnectError, MoreAnswer};
 use crate::files::collection::{self, Collection, CollectionFile, SignatureStatus};
+use crate::files::media_info::MediaCache;
 use crate::files::similar_names::{self, Candidate, CandidateSource};
 use crate::files::{archive_listing, archive_recovery};
 use crate::remote::api_specification::{self, ApiSpecification};
@@ -133,7 +134,7 @@ const SECONDS_IN_A_MINUTE: usize = 60;
 
 // What a guest of the web interface may read: the transfers, the searches made, the servers, Kad and the statistics;
 // never the settings, the log, the chats, the shared files or the files' data.
-const GUEST_READS: [&str; 20] = [
+const GUEST_READS: [&str; 21] = [
     "getApi",
     "getStatus",
     "getLimits",
@@ -144,6 +145,7 @@ const GUEST_READS: [&str; 20] = [
     "getDownloadParts",
     "getDownloadArchive",
     "findSimilarFiles",
+    "getDownloadMediaInfo",
     "listPeerComments",
     "listSources",
     "listUploads",
@@ -229,6 +231,7 @@ pub fn router_with_tokens<E: NjMuleEngine>(
         .layer(Extension(Desktop(desktop)))
         .layer(Extension(stream_tokens))
         .layer(Extension(ImportJobs::new()))
+        .layer(Extension(Arc::new(MediaCache::new())))
         .layer(Extension(Streams { open: Arc::new(Semaphore::new(event_streams::MAX_STREAMS)), closing }))
         .with_state(engine)
 }
@@ -333,6 +336,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/shared/{hash}/powershare", put(set_power_share::<E>))
         .route("/shared/{hash}/preview-link", get(shared_preview_link::<E>))
         .route("/shared/{hash}/preview", get(stream_shared_preview::<E>))
+        .route("/shared/{hash}/media", get(shared_media_info::<E>))
         .route(
             "/shared/directories",
             get(shared_directories::<E>).post(share_directory::<E>).delete(unshare_directory::<E>),
@@ -358,6 +362,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/downloads/{hash}/comments", get(peer_comments::<E>))
         .route("/downloads/{hash}/preview", get(stream_download_preview::<E>).put(set_download_preview::<E>))
         .route("/downloads/{hash}/preview-link", get(download_preview_link::<E>))
+        .route("/downloads/{hash}/media", get(download_media_info::<E>))
         .route("/downloads/{hash}/autoswap", put(set_download_auto_swap::<E>))
         .route("/downloads/{hash}/swap", post(swap_sources::<E>))
         .route("/downloads/{hash}/priority", put(set_download_priority::<E>))
@@ -2007,6 +2012,43 @@ async fn recover_download_archive<E: NjMuleEngine>(
     .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Archive recovery task failed: {e}")))?
     .map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
     Ok(Json(api_json::archive_recovery(&report)))
+}
+
+/// Extracts cached container/codec/tag metadata for a download (null when not a media container).
+async fn download_media_info<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Extension(cache): Extension<Arc<MediaCache>>,
+) -> Result<Json<Value>, ApiError> {
+    inspect_media_target(&engine, &hash, false, cache).await
+}
+
+/// Extracts cached container/codec/tag metadata for a shared file (null when not a media container).
+async fn shared_media_info<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Path(hash): Path<String>,
+    Extension(cache): Extension<Arc<MediaCache>>,
+) -> Result<Json<Value>, ApiError> {
+    inspect_media_target(&engine, &hash, true, cache).await
+}
+
+async fn inspect_media_target<E: NjMuleEngine>(
+    engine: &E,
+    raw_hash: &str,
+    shared: bool,
+    cache: Arc<MediaCache>,
+) -> Result<Json<Value>, ApiError> {
+    let parsed = file_hash(raw_hash)?;
+    let target = engine
+        .preview_target(parsed, shared)
+        .await
+        .ok_or_else(|| ApiError::new(StatusCode::NOT_FOUND, "Unknown file."))?;
+    let path = target.path;
+    let info = tokio::task::spawn_blocking(move || cache.inspect(&path))
+        .await
+        .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Media inspection failed: {e}")))?
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot read media file: {e}")))?;
+    Ok(Json(api_json::media_info(info.as_ref())))
 }
 
 // A download as it is now; an unknown one is not found.

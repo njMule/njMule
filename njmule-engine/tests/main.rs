@@ -213,6 +213,7 @@ mod low_id_messages_test;
 mod main_test;
 mod mcp_server_test;
 mod md4_test;
+mod media_info_test;
 mod media_tags_test;
 mod messaging_test;
 mod met_files_edge_case_test;
