@@ -128,15 +128,18 @@ language's `emule_<lang>.properties` beneath it.
 
 ## The tests that guard them
 
-The interface's Vitest tests check how the texts are used ([Testing](testing.mdx#interface-tests)):
+The interface's Vitest tests check the bundles and how the texts are used
+([Testing](testing.mdx#interface-tests)):
 
 | Test | What it checks |
 |---|---|
 | `i18n.test.ts` | placeholders are filled in, by order and by position, and decimals rounded; the browser's languages pick a translation, a regional variant or English |
 | `language.test.ts` | a language chosen in the options shows at once and is kept for the next windows; with none chosen, the best match of the system's languages shows |
+| `translations.test.ts` | every `nj_<lang>.properties` holds the English set of `nj.*` keys and no unknown key, each once, none blank, with the placeholders of the English text, those of the reworded `IDS_*` texts included |
 
-No test checks the bundles themselves: keep the keys and the placeholders of every translation in
-step with English by hand.
+A pull request that adds an `nj.*` key in some languages only fails `translations.test.ts`, which
+names the keys each language lacks. No test reads the generated `emule_<lang>.properties`: a text
+missing there shows in English.
 
 ## Related pages
 
