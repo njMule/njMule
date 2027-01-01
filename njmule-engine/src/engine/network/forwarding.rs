@@ -113,6 +113,9 @@ impl Network {
             self.upnp.router.clone_from(&router);
             let late = matches!(before, Forwarding::NoRouter | Forwarding::Failed);
             let open = matches!(outcome, Outcome::Forwarded | Outcome::Partly);
+            if open && before != self.upnp.answer {
+                self.reachability.reset();
+            }
             if late && open && !testing {
                 self.check_reach_again();
             }
@@ -131,8 +134,9 @@ impl Network {
         }
         self.user_log(LogLevel::Info, "UPnP: the router answered at last, checking the ports again".to_owned());
         if low_id {
-            let server = self.session.server().cloned();
-            self.with_session(|session, ctx| session.connect(server, ctx));
+            self.with_session(|session, ctx| {
+                session.request_high_id_recheck("the router forwards the port", false, ctx);
+            });
         }
         if kad_firewalled {
             self.recheck_kad();

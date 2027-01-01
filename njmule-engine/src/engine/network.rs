@@ -1575,6 +1575,29 @@ impl Network {
                 }
                 self.user_log(LogLevel::Info, format!("The server gave us a new id: {}", id_text(&id)));
             }
+            Notice::LoggingInAgain(server) => {
+                self.guard_state.write().unwrap_or_else(PoisonError::into_inner).server_ip = server.ip;
+                self.user_log(
+                    LogLevel::Info,
+                    format!("Logging in to {} again, to have our port tested", describe(&self.info(&server))),
+                );
+            }
+            Notice::LoggedInAgain { server, id } => {
+                self.our_ip = id.reported_ip;
+                self.set_context(ServerContext { client_id: id.client_id, ip: server.ip, port: server.port });
+                self.introducer_changed();
+                self.port_check_logged_in(!id.is_low_id());
+                if !id.is_low_id() {
+                    self.last_high_id_at = Some(Instant::now());
+                }
+                self.user_log(LogLevel::Info, format!("The new login gave us {}", id_text(&id)));
+                // The new session knows nothing of what we asked and offered in the one before.
+                let mut effects = Vec::new();
+                self.searches.server_lost(&mut effects);
+                self.search_effects(effects);
+                self.publisher.connected(Instant::now());
+                self.downloads.server_connected();
+            }
             Notice::Disconnected { server, reason } => {
                 self.set_context(ServerContext::default());
                 self.introducer_changed();

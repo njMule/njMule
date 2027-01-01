@@ -310,6 +310,7 @@ mod server_control_test;
 mod server_description_datagrams_test;
 mod server_flow_test;
 mod server_list_test;
+mod server_login_again_test;
 mod server_nat_engine_test;
 mod server_nat_extsx_test;
 mod server_nat_test;

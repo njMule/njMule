@@ -77,12 +77,35 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub enum Notice {
     Connecting(Server),
-    Connected { server: Server, id: IdChange, obfuscated: bool },
-    IdChanged { server: Server, id: IdChange },
-    Disconnected { server: Option<Server>, reason: String },
-    AttemptFailed { server: Server, reason: String },
+    Connected {
+        server: Server,
+        id: IdChange,
+        obfuscated: bool,
+    },
+    IdChanged {
+        server: Server,
+        id: IdChange,
+    },
+    /// We log in to our server again, staying on it meanwhile.
+    LoggingInAgain(Server),
+    /// The new login took the place of the session, which never ended for us.
+    LoggedInAgain {
+        server: Server,
+        id: IdChange,
+    },
+    Disconnected {
+        server: Option<Server>,
+        reason: String,
+    },
+    AttemptFailed {
+        server: Server,
+        reason: String,
+    },
     Retrying(Duration),
-    Message { server: Server, line: String },
+    Message {
+        server: Server,
+        line: String,
+    },
     Updated(Server),
     CallbackRequested(CallbackRequested),
     ServerNatConfig(ServerNatTags),
@@ -90,9 +113,15 @@ pub enum Notice {
     LowIdHolePunchFail(HolePunchFail),
     NatCallbackRequested(NatCallbackRequested),
     NatWake(NatWake),
-    SearchResults { server: Server, results: SearchResults },
+    SearchResults {
+        server: Server,
+        results: SearchResults,
+    },
     FoundSources(FoundSources),
-    ServerList { server: Server, servers: Vec<Endpoint> },
+    ServerList {
+        server: Server,
+        servers: Vec<Endpoint>,
+    },
 }
 
 /// What the session works with, lent by the engine for each call.
@@ -126,6 +155,10 @@ struct Attempt {
     // Whether our login told of NAT traversal.
     traverses: bool,
     refused: bool,
+    // What the server lets a later login take this session over with.
+    takeover: Option<[u8; 16]>,
+    // Whether our login went out.
+    packets_sent: bool,
 }
 
 impl Attempt {
@@ -145,9 +178,13 @@ pub struct ServerSession {
     // Servers not known to take obfuscation that were tried obfuscated once; not again until they say they take it.
     probed: HashSet<Address>,
     session: Option<Attempt>,
+    // A login to the server of the session, to take its place.
+    again: Option<Attempt>,
     // The server asked for, or none for any.
     target: Option<Server>,
     looking: bool,
+    // Whether any other server will do once the one asked for fails: we were on it, and only logged in again.
+    then_any: bool,
     obfuscated_pass: bool,
     attempted: bool,
     last: Option<Server>,
@@ -171,8 +208,10 @@ impl ServerSession {
             attempts: Vec::new(),
             probed: HashSet::new(),
             session: None,
+            again: None,
             target: None,
             looking: false,
+            then_any: false,
             obfuscated_pass: false,
             attempted: false,
             last: None,
@@ -192,7 +231,15 @@ impl ServerSession {
     /// attempt is dropped first.
     pub fn connect(&mut self, target: Option<Server>, ctx: &mut Context<'_>) {
         self.stop("reconnecting", ctx);
+        self.then_any = false;
         self.look(target, ctx);
+    }
+
+    // Logs in to the server we were on, or else to another.
+    fn reconnect_to(&mut self, server: Server, reason: &str, ctx: &mut Context<'_>) {
+        self.stop(reason, ctx);
+        self.then_any = true;
+        self.look(Some(server), ctx);
     }
 
     /// Ends the session or the attempt; no further server is tried.
@@ -218,7 +265,7 @@ impl ServerSession {
     }
 
     pub fn is_recheck_pending(&self) -> bool {
-        self.recheck_timeout.is_some()
+        self.recheck_timeout.is_some() || self.again.is_some()
     }
 
     /// The server that may introduce firewalled clients to us: we have a low ID there, and told it that we meet them.
@@ -234,7 +281,8 @@ impl ServerSession {
     }
 
     /// Asks the connected server to re-test our TCP port for a HighID. Uses `RECHECKFIREWALL` (`0x27`) on the live
-    /// session when supported, otherwise reconnects to the same server, applying exponential backoff on repeated LowIDs.
+    /// session when supported, otherwise logs in to the same server again in the background: the session goes on until
+    /// the new one takes its place. Each LowID it ends with doubles the time until the next.
     pub fn request_high_id_recheck(&mut self, reason: &str, port_changed: bool, ctx: &mut Context<'_>) -> bool {
         self.request_high_id_recheck_at(reason, port_changed, Instant::now(), ctx)
     }
@@ -247,7 +295,7 @@ impl ServerSession {
         now: Instant,
         ctx: &mut Context<'_>,
     ) -> bool {
-        if self.looking || self.recheck_timeout.is_some() {
+        if self.looking || self.is_recheck_pending() {
             return false;
         }
         let Some(session) = &self.session else {
@@ -285,8 +333,8 @@ impl ServerSession {
                 Some(self.after(RECHECK_ANSWER_TIMEOUT, Outcome::RecheckTimeout { attempt: number }));
             return true;
         }
-        tracing::info!("HighID recheck ({reason}): reconnecting to {}", server_list::address_of(&server));
-        self.connect(Some(server), ctx);
+        tracing::info!("HighID recheck ({reason}): logging in to {} again", server_list::address_of(&server));
+        self.log_in_again(ctx);
         true
     }
 
@@ -396,6 +444,11 @@ impl ServerSession {
             self.next(ctx);
             return;
         }
+        if self.target.is_some() && self.then_any && ctx.keep_connected {
+            self.then_any = false;
+            self.look(None, ctx);
+            return;
+        }
         // Without a server tried, waiting would change nothing.
         if self.target.is_none() && self.attempted && ctx.keep_connected {
             self.retry_later(ctx);
@@ -412,18 +465,17 @@ impl ServerSession {
         ctx.notices.push(Notice::Disconnected { server: tried, reason });
     }
 
-    fn start(&mut self, server: Server, obfuscated: bool, probe: bool, ctx: &mut Context<'_>) {
+    // An attempt that ends by itself when the server gives no id in time.
+    fn attempt_on(&mut self, server: Server, obfuscated: bool, probe: bool) -> Attempt {
         let number = self.next_number;
         self.next_number = self.next_number.wrapping_add(1);
-        self.attempted = true;
-        self.last = Some(server.clone());
         let timeout = self.after(
             LOGIN_TIMEOUT,
             Outcome::Failed { attempt: number, reason: format!("no answer within {} s", LOGIN_TIMEOUT.as_secs()) },
         );
-        let mut attempt = Attempt {
+        Attempt {
             number,
-            server: server.clone(),
+            server,
             obfuscated,
             probe,
             packets: None,
@@ -435,7 +487,16 @@ impl ServerSession {
             long_id: false,
             traverses: false,
             refused: false,
-        };
+            takeover: None,
+            packets_sent: false,
+        }
+    }
+
+    fn start(&mut self, server: Server, obfuscated: bool, probe: bool, ctx: &mut Context<'_>) {
+        self.attempted = true;
+        self.last = Some(server.clone());
+        let mut attempt = self.attempt_on(server.clone(), obfuscated, probe);
+        let number = attempt.number;
         match server.dynamic_ip() {
             Some(host) => {
                 // A host name is looked up for each connection: the address may change.
@@ -468,10 +529,57 @@ impl ServerSession {
                     .send(Outcome::Failed { attempt: number, reason: "no address to connect to".to_owned() });
             }
             None => {
+                ctx.notices.push(Notice::Connecting(attempt.server.clone()));
                 self.dial(&mut attempt, ctx);
                 self.attempts.push(attempt);
             }
         }
+    }
+
+    fn log_in_again(&mut self, ctx: &mut Context<'_>) {
+        let Some((server, obfuscated)) =
+            self.session.as_ref().map(|session| (session.server.clone(), session.obfuscated_link))
+        else {
+            return;
+        };
+        let mut again = self.attempt_on(server.clone(), obfuscated, false);
+        ctx.notices.push(Notice::LoggingInAgain(server));
+        self.dial(&mut again, ctx);
+        self.again = Some(again);
+    }
+
+    // Before our login went out the server knows nothing of it, and the session goes on. After, it either refused a
+    // second session or may have ended ours for it: only a new login tells.
+    fn again_failed(&mut self, reason: &str, ctx: &mut Context<'_>) {
+        let Some(mut again) = self.again.take() else {
+            return;
+        };
+        again.drop_all();
+        let address = server_list::address_of(&again.server);
+        if again.packets_sent {
+            tracing::info!("{address} did not take a second login ({reason}): leaving it for a new one");
+            self.reconnect_to(again.server, "logging in again", ctx);
+        } else {
+            tracing::info!("Cannot log in to {address} again ({reason}): staying as we are");
+        }
+    }
+
+    fn taken_over(&mut self, mut again: Attempt, id: IdChange, ctx: &mut Context<'_>) {
+        if let Some(timeout) = again.timeout.take() {
+            timeout.abort();
+        }
+        if let Some(mut before) = self.session.take() {
+            before.drop_all();
+        }
+        if let Some(timeout) = self.recheck_timeout.take() {
+            timeout.abort();
+        }
+        self.recheck_low_id_streak =
+            if id.is_low_id() { self.recheck_low_id_streak.saturating_add(1).min(2) } else { 0 };
+        again.last_sent = Instant::now();
+        let server = again.server.clone();
+        self.session = Some(again);
+        ctx.notices.push(Notice::LoggedInAgain { server, id });
     }
 
     fn resolved(&mut self, number: u64, ip: u32, ctx: &mut Context<'_>) {
@@ -490,6 +598,7 @@ impl ServerSession {
         ctx.servers.update(&named, |server| Server { ip, port: server.port, tags: server.tags.clone() });
         attempt.server.ip = ip;
         let mut taken = std::mem::replace(attempt, placeholder(number));
+        ctx.notices.push(Notice::Connecting(taken.server.clone()));
         self.dial(&mut taken, ctx);
         if let Some(slot) = self.attempts.get_mut(index) {
             *slot = taken;
@@ -498,7 +607,6 @@ impl ServerSession {
 
     fn dial(&self, attempt: &mut Attempt, ctx: &mut Context<'_>) {
         let address = SocketAddr::from((std::net::Ipv4Addr::from(attempt.server.ip), port_for(attempt)));
-        ctx.notices.push(Notice::Connecting(attempt.server.clone()));
         let outcomes = self.outcomes.clone();
         let (number, obfuscated) = (attempt.number, attempt.obfuscated);
         let routes = ctx.routes.clone();
@@ -514,10 +622,19 @@ impl ServerSession {
     }
 
     fn opened(&mut self, number: u64, packets: mpsc::UnboundedSender<Packet>, obfuscated: bool, ctx: &mut Context<'_>) {
-        let Some(attempt) = self.attempts.iter_mut().find(|attempt| attempt.number == number) else {
+        // Never over a plainer link than the one it came on: a server that ignores it keeps it valid.
+        let takeover = self
+            .session
+            .as_ref()
+            .filter(|session| obfuscated || !session.obfuscated_link)
+            .and_then(|session| session.takeover)
+            .filter(|_| self.again.as_ref().is_some_and(|again| again.number == number));
+        let Some(attempt) = self.attempts.iter_mut().chain(&mut self.again).find(|attempt| attempt.number == number)
+        else {
             return;
         };
         let login = Login {
+            takeover,
             user_hash: ctx.user_hash,
             client_id: self.last_client_id,
             tcp_port: ctx.listen_port,
@@ -532,6 +649,7 @@ impl ServerSession {
             Err(e) => tracing::warn!("Cannot write our login: {e}"),
         }
         attempt.packets = Some(packets);
+        attempt.packets_sent = true;
         attempt.traverses = ctx.traversal_port != 0;
         attempt.obfuscated_link = obfuscated;
         attempt.last_sent = Instant::now();
@@ -549,7 +667,7 @@ impl ServerSession {
         let outcome = match packet.opcode() {
             server::IDCHANGE => IdChange::decode(packet).map(|change| {
                 let long_id = packet.payload().len() >= LONG_ID_CHANGE;
-                let attempts = self.attempts.iter_mut().chain(&mut self.session);
+                let attempts = self.attempts.iter_mut().chain(&mut self.session).chain(&mut self.again);
                 for attempt in attempts.filter(|attempt| attempt.number == number) {
                     attempt.long_id = long_id;
                 }
@@ -588,6 +706,9 @@ impl ServerSession {
                 if let Ok(natt) = ServerNatTags::decode_from_server_ident(packet)
                     && natt != ServerNatTags::default()
                 {
+                    if let Some(attempt) = self.attempt_mut(number) {
+                        attempt.takeover = natt.token.or(attempt.takeover);
+                    }
                     ctx.notices.push(Notice::ServerNatConfig(natt));
                 }
             }),
@@ -637,6 +758,11 @@ impl ServerSession {
 
     fn id_changed(&mut self, number: u64, change: IdChange, ctx: &mut Context<'_>) {
         let in_session = self.session.as_ref().is_some_and(|session| session.number == number);
+        let is_again = self.again.as_ref().is_some_and(|again| again.number == number);
+        if change.client_id == 0 && is_again {
+            self.again_failed("the server answered with id 0", ctx);
+            return;
+        }
         if change.client_id == 0 {
             let refusing = !in_session && self.attempts.iter().any(|a| a.number == number && !a.refused);
             if refusing {
@@ -674,6 +800,11 @@ impl ServerSession {
                     ctx.notices.push(Notice::IdChanged { server: session.server.clone(), id: change });
                 }
             }
+            return;
+        }
+        if let Some(mut again) = self.again.take_if(|_| is_again) {
+            again.id = Some(change);
+            self.taken_over(again, change, ctx);
             return;
         }
         if let Some(index) = self.attempts.iter().position(|attempt| attempt.number == number) {
@@ -741,6 +872,10 @@ impl ServerSession {
     }
 
     fn fail(&mut self, number: u64, reason: &str, ctx: &mut Context<'_>) {
+        if self.again.as_ref().is_some_and(|again| again.number == number) {
+            self.again_failed(reason, ctx);
+            return;
+        }
         let Some(index) = self.attempts.iter().position(|attempt| attempt.number == number) else {
             return;
         };
@@ -759,7 +894,7 @@ impl ServerSession {
     }
 
     fn closed(&mut self, number: u64, reason: &str, ctx: &mut Context<'_>) {
-        if self.attempts.iter().any(|attempt| attempt.number == number) {
+        if self.attempts.iter().chain(&self.again).any(|attempt| attempt.number == number) {
             self.fail(number, reason, ctx);
             return;
         }
@@ -776,7 +911,13 @@ impl ServerSession {
         if let Some(timeout) = self.recheck_timeout.take() {
             timeout.abort();
         }
-        if !self.looking && ctx.keep_connected {
+        if let Some(again) = self.again.take() {
+            // The server ends our session for the new login, whose answer is on its way.
+            self.target = Some(again.server.clone());
+            self.last = Some(again.server.clone());
+            (self.looking, self.attempted, self.then_any, self.obfuscated_pass) = (true, true, true, false);
+            self.attempts.push(again);
+        } else if !self.looking && ctx.keep_connected {
             self.reconnect(ctx);
         }
     }
@@ -810,8 +951,8 @@ impl ServerSession {
             attempt.drop_all();
         }
         self.pending.clear();
-        if let Some(mut session) = self.session.take() {
-            session.drop_all();
+        for mut attempt in self.session.take().into_iter().chain(self.again.take()) {
+            attempt.drop_all();
         }
         if let Some(keep_alive) = self.keep_alive.take() {
             keep_alive.abort();
@@ -838,11 +979,15 @@ impl ServerSession {
     }
 
     fn attempt(&self, number: u64) -> Option<&Attempt> {
-        self.session.iter().chain(self.attempts.iter()).find(|attempt| attempt.number == number)
+        self.session.iter().chain(&self.again).chain(&self.attempts).find(|attempt| attempt.number == number)
     }
 
     fn attempt_mut(&mut self, number: u64) -> Option<&mut Attempt> {
-        self.session.iter_mut().chain(self.attempts.iter_mut()).find(|attempt| attempt.number == number)
+        self.session
+            .iter_mut()
+            .chain(&mut self.again)
+            .chain(&mut self.attempts)
+            .find(|attempt| attempt.number == number)
     }
 
     fn after(&self, delay: Duration, outcome: Outcome) -> JoinHandle<()> {
@@ -989,6 +1134,8 @@ fn placeholder(number: u64) -> Attempt {
         long_id: false,
         traverses: false,
         refused: false,
+        takeover: None,
+        packets_sent: false,
     }
 }
 

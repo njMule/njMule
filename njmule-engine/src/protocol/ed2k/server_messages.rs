@@ -71,6 +71,8 @@ pub struct Login {
     pub udp_port: u16,
     pub nick: String,
     pub capabilities: u32,
+    /// The token the server gave our session, for this login to take its place.
+    pub takeover: Option<[u8; 16]>,
 }
 
 impl Login {
@@ -85,6 +87,9 @@ impl Login {
             // Kad and clients share the port.
             let ports = u64::from(self.udp_port) << 16 | u64::from(self.udp_port);
             tags.push(Tag::Int { name: TagName::id(client_tag::EMULE_UDPPORTS), value: ports });
+        }
+        if let Some(token) = self.takeover {
+            tags.push(Tag::Hash { name: TagName::id(server_tag::NATT_TOKEN), value: token });
         }
         let mut out = PacketWriter::new();
         out.hash16(&self.user_hash).u32(self.client_id).u16(self.tcp_port).count32(tags.len())?;
@@ -109,6 +114,7 @@ impl Login {
             nick: tags::string_value(&tags, client_tag::NAME).unwrap_or_default().to_owned(),
             // The field holds 32 bits: a wider tag keeps its low half.
             capabilities: low32(tags::int_value(&tags, client_tag::SERVER_FLAGS).unwrap_or(0)),
+            takeover: tags::hash_value(&tags, server_tag::NATT_TOKEN),
         })
     }
 }

@@ -85,6 +85,11 @@ off by default in [Connection options](../settings/connection.mdx#network)), njM
 progressive reachability rechecks (2, 10, 30 and 60 minutes) while LowID or Kad firewalled and
 automatically promotes your eD2K session to HighID when live evidence shows your ports opened.
 
+To get a HighID njMule asks the server to test the port again. A server that cannot do that gets a
+second login in the background: you stay connected until the new session takes the place of the old
+one, with no gap. Only a server that refuses two sessions is left and joined again, which takes a
+couple of seconds. Each test that leaves you with a LowID doubles the wait before the next.
+
 ## The network cards
 
 The top of **Network** holds three cards, each with what to do next:
