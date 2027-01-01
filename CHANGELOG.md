@@ -121,6 +121,11 @@ All notable changes to this project are documented here. The format follows
 - IP filter lists of up to 100 MiB are taken, also once unpacked, instead of 50 MiB, which the list of
   `upd.emule-security.org` has outgrown; a list is now read line by line, so that one made of line
   breaks no longer takes many times its size in memory (#500).
+- The newer texts of the interface, left in English in every language but Italian, are translated in
+  all 36 languages.
+- In Spanish, the totals downloaded and uploaded no longer say "de ti" and "hacia ti" in Statistics
+  and Known Clients, and five more texts of the two views are corrected; the session's counters in
+  Statistics are also corrected in French and European Portuguese (#502).
 
 ## [0.10.0] - 2026-12-30
 
