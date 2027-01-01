@@ -115,7 +115,7 @@ d'une signature minisign et d'une nomenclature logicielle (SBOM) ; l'image Docke
 |---|---|---|
 | 🪟 Windows (x64 ; arm64 via émulation) | installateur `.msi`, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), archive `.zip` | [Installer sous Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | image disque `.dmg`, [Homebrew](https://github.com/njMule/homebrew-tap) | [Installer sous macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, `.tar.xz` statique headless | [Installer sous Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, `.tar.xz` statique headless | [Installer sous Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Installer avec Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | paquet `.spk` | [Installer sur Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

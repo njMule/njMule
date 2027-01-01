@@ -110,7 +110,7 @@ podpisu minisign a seznamu komponent SBOM; obraz Docker je v
 |---|---|---|
 | 🪟 Windows (x64; arm64 přes emulaci) | instalátor `.msi`, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), archiv `.zip` | [Instalace na Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | obraz disku `.dmg`, [Homebrew](https://github.com/njMule/homebrew-tap) | [Instalace na macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, statický headless `.tar.xz` | [Instalace na Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, statický headless `.tar.xz` | [Instalace na Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Instalace s Dockerem](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | balíček `.spk` | [Instalace na Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

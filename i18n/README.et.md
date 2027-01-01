@@ -112,7 +112,7 @@ minisign-allkirja ja tarkvara komponentide loendiga (SBOM); Dockeri tõmmis asub
 |---|---|---|
 | 🪟 Windows (x64; arm64 emuleerimise kaudu) | `.msi` paigaldaja, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), `.zip` arhiiv | [Paigaldamine Windowsile](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | `.dmg` kettatõmmis, [Homebrew](https://github.com/njMule/homebrew-tap) | [Paigaldamine macOS-ile](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, staatiline headless `.tar.xz` | [Paigaldamine Linuxile](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, staatiline headless `.tar.xz` | [Paigaldamine Linuxile](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Paigaldamine Dockeriga](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | `.spk` pakett | [Paigaldamine Synology'le](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

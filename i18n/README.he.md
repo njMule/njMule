@@ -112,7 +112,7 @@ minisign ורשימת רכיבי תוכנה (SBOM); תמונת ה-Docker זמי�
 |---|---|---|
 | 🪟 Windows (x64; arm64 באמצעות אמולציה) | מתקין `.msi`, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), ארכיון `.zip` | [התקנה ב-Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | תמונת דיסק `.dmg`, [Homebrew](https://github.com/njMule/homebrew-tap) | [התקנה ב-macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, קובץ headless סטטי `.tar.xz` | [התקנה ב-Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, קובץ headless סטטי `.tar.xz` | [התקנה ב-Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [התקנה עם Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | חבילת `.spk` | [התקנה ב-Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

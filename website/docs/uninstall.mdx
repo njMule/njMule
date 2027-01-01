@@ -85,7 +85,7 @@ Your completed downloads in `~/Downloads/njMule` always stay.
 </TabItem>
 <TabItem value="linux" label="Linux">
 
-**deb and rpm packages:**
+**deb, rpm and AUR packages:**
 
 1. If you use the [systemd user unit](./server/linux-service.mdx), stop it:
    `systemctl --user disable --now njmule`.
@@ -97,10 +97,12 @@ Your completed downloads in `~/Downloads/njMule` always stay.
    ```bash
    sudo apt remove njmule    # Debian, Ubuntu
    sudo dnf remove njmule    # Fedora, RHEL
+   sudo pacman -R njmule-bin # Arch Linux, from the AUR
    ```
 
-Removing the package first closes every njMule still running from it, whichever user runs it: each
-saves its state and stops, within a minute. The package touches no home folder: it tells where each
+Removing the deb or rpm package first closes every njMule still running from it, whichever user runs
+it: each saves its state and stops, within a minute. The AUR package does not: stop njMule yourself
+before, with `njmule --exit`. The package touches no home folder: it tells where each
 user's profile stays, in `~/.config/njmule`,
 `~/.local/share/njmule`, `~/.local/state/njmule` and `~/.cache/njmule`. Delete those folders by hand
 later if you change your mind.

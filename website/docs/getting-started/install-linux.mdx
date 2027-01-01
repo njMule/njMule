@@ -1,6 +1,6 @@
 ---
 title: Install on Linux
-description: Install njMule on Linux from FlatPark, a deb, rpm or Flatpak bundle, or a tar.xz archive, run it as a systemd user service, and use the static headless build.
+description: Install njMule on Linux from FlatPark, the AUR, a deb, rpm or Flatpak bundle, or a tar.xz archive, run it as a systemd user service, and use the static headless build.
 ---
 
 import Tabs from '@theme/Tabs';
@@ -8,8 +8,9 @@ import TabItem from '@theme/TabItem';
 
 njMule for Linux comes for x64 and arm64 processors via [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)
 (Flatpak repository), as deb and rpm packages, as a self-hosted Flatpak bundle (`.flatpak`), and as
-a `.tar.xz` archive, each with the desktop app and the command line. Static archives hold the
-headless engine alone for any x64 or arm64 Linux.
+a `.tar.xz` archive, each with the desktop app and the command line. Arch Linux has a community
+package in the [AUR](https://aur.archlinux.org/packages/njmule-bin). Static archives hold the headless
+engine alone for any x64 or arm64 Linux.
 
 ## Download
 
@@ -62,9 +63,32 @@ flatpak install --user ./njmule-*-linux-x64.flatpak   # on arm64: ./njmule-*-lin
 ```
 
 </TabItem>
+<TabItem value="aur" label="Arch Linux">
+
+Install [`njmule-bin`](https://aur.archlinux.org/packages/njmule-bin) from the AUR with an AUR helper,
+such as `yay` or `paru`:
+
+```bash
+yay -S njmule-bin
+```
+
+Or build the package yourself:
+
+```bash
+sudo pacman -S --needed base-devel git
+git clone https://aur.archlinux.org/njmule-bin.git
+cd njmule-bin
+makepkg -si
+```
+
+The community maintains this package, not the njMule project: read its `PKGBUILD` before you build
+it, as for everything in the AUR. It downloads the official `.deb` of the release from GitHub, checks
+its SHA-256 and installs the same files. A new version may reach it some time after the release.
+
+</TabItem>
 </Tabs>
 
-The `.deb` and `.rpm` packages install:
+The `.deb` and `.rpm` packages, and the AUR package made from the `.deb`, install:
 
 - `njmule-gui`, the desktop app, and `njmule`, the engine and command line, in `/usr/bin`; both
   live in `/usr/lib/njmule`, where the desktop app's window starts the engine beside it;
@@ -164,8 +188,8 @@ The same static executables run inside the [Synology package](install-synology.m
 
 ## Run it as a service
 
-The deb and rpm packages install a systemd user unit that runs the engine headless as your user,
-never as root, and starts it again if it fails:
+The deb, rpm and AUR packages install a systemd user unit that runs the engine headless as your
+user, never as root, and starts it again if it fails:
 
 ```bash
 systemctl --user enable --now njmule   # start now and at each login
@@ -195,6 +219,9 @@ port (4662/TCP) and the client UDP port (4672/UDP), or those you chose, for exam
   use your desktop software centre). For the self-hosted `.flatpak` bundle, download the newer
   bundle (or let njMule download it for you) and install it over the existing one with
   `flatpak install --user ./njmule-<version>-linux-<arch>.flatpak`.
+- **AUR (Arch Linux)**: update with your AUR helper, for example `yay -Syu`, or run `git pull` and
+  `makepkg -si` again in the folder of the package. This njMule takes itself for the `.deb` it is
+  made from: when it tells you of a new version, ignore its `apt` command.
 - **Archives**: njMule can download the new archive and replace its files for you, keeping the old
   ones until the new version has started well; or unpack the new archive in place of the old one.
 
@@ -227,11 +254,21 @@ flatpak uninstall --user --delete-data io.github.njmule.njMule    # also removes
 ```
 
 </TabItem>
+<TabItem value="aur" label="Arch Linux">
+
+```bash
+njmule --exit             # stop njMule first
+njmule --remove-profile   # optional: delete your profile, after asking
+sudo pacman -R njmule-bin
+```
+
+</TabItem>
 </Tabs>
 
 Removing a `.deb` or `.rpm` package first closes every njMule still running from it, which saves its
 state. A package touches no home folder: removing it leaves each user's profile in place, and says
-where. For Flatpak, stop njMule first; `--delete-data` removes the sandboxed profile under
+where. The AUR package leaves the profile too, but does not close njMule: stop it first. For Flatpak,
+stop njMule first too; `--delete-data` removes the sandboxed profile under
 `~/.var/app/io.github.njmule.njMule`.
 `njmule --remove-profile` deletes the profile of the user who runs it (settings, lists, identity,
 unfinished downloads, caches and logs), after asking; stop njMule first. Completed downloads always

@@ -111,7 +111,7 @@ parakstu un programmatūras sastāvdaļu sarakstu (SBOM); Docker attēls atrodas
 |---|---|---|
 | 🪟 Windows (x64; arm64 ar emulāciju) | `.msi` instalētājs, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), `.zip` arhīvs | [Instalēšana Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | `.dmg` diska attēls, [Homebrew](https://github.com/njMule/homebrew-tap) | [Instalēšana macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, statisks headless `.tar.xz` | [Instalēšana Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, statisks headless `.tar.xz` | [Instalēšana Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Instalēšana ar Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | `.spk` pakotne | [Instalēšana Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 
