@@ -2882,7 +2882,6 @@ async fn import_download_parts<E: NjMuleEngine>(
     let done_signal = Arc::clone(&done_notify);
 
     tokio::task::spawn_blocking(move || {
-        let mut supplied_hash_set = false;
         let outcome = import_parts::scan_matching_parts(
             &source_path,
             &target,
@@ -2899,15 +2898,15 @@ async fn import_download_parts<E: NjMuleEngine>(
                 if ok { Ok(()) } else { Err("download no longer accepts imported parts".to_owned()) }
             },
         );
+        // Before the state is locked: a request for it would hold up a thread the engine may need to answer.
+        if let Ok(report) = &outcome
+            && let Some(hashes) = &report.discovered_hash_set
+        {
+            handle.block_on(engine_task.supply_download_hash_set(target.hash, hashes.clone()));
+        }
         let mut g = state_arc.lock().unwrap_or_else(PoisonError::into_inner);
         match outcome {
             Ok(report) => {
-                if let Some(hashes) = report.discovered_hash_set
-                    && !supplied_hash_set
-                {
-                    supplied_hash_set = handle.block_on(engine_task.supply_download_hash_set(target.hash, hashes));
-                    let _ = supplied_hash_set;
-                }
                 g.scanned_parts = report.scanned_parts;
                 g.total_parts = report.total_parts;
                 g.imported_parts = report.imported_parts;
