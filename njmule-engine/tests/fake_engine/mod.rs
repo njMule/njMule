@@ -48,13 +48,14 @@ use njmule_engine::api::upload_priority::UploadPriority;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
 use njmule_engine::config::schedule::{Rule, Schedule};
+use njmule_engine::download::import_parts::ImportPartsTarget;
 use njmule_engine::engine::NotesError;
 use njmule_engine::engine::network::{ConnectError, MoreAnswer};
 use njmule_engine::files::part_file::PartMap;
 use njmule_engine::persist::preferences_codec;
 use njmule_engine::search::search_manager::{Scope, StartError};
 use njmule_engine::server::server_list::{Address, Priority};
-use tokio::sync::{broadcast, watch};
+use tokio::sync::{Notify, broadcast, watch};
 
 pub const HASH: &str = "ABABABABABABABABABABABABABABABAB";
 
@@ -107,6 +108,11 @@ pub struct Fake {
     // Our comments of files, when the engine keeps them.
     pub keeps_file_comments: bool,
     pub file_comments: HashMap<[u8; 16], FileComment>,
+    // The downloads that take parts of local files.
+    pub import_targets: Vec<ImportPartsTarget>,
+    // Told when the engine is given a hash set, which it takes only once the test lets it.
+    pub hash_set_given: Arc<Notify>,
+    pub hash_set_taken: Arc<Notify>,
 }
 
 #[derive(Clone)]
@@ -416,6 +422,21 @@ impl NjMuleEngine for FakeEngine {
     async fn add_kad_contacts(&self, source: ListSource) -> Result<usize, ListError> {
         self.with(|fake| fake.calls.push(format!("add_kad_contacts {}", described(&source))));
         Ok(2)
+    }
+
+    async fn import_parts_targets(&self) -> Vec<ImportPartsTarget> {
+        self.with(|fake| fake.import_targets.clone())
+    }
+
+    async fn supply_download_hash_set(&self, _hash: [u8; 16], _hashes: Vec<[u8; 16]>) -> bool {
+        let (given, taken) = self.with(|fake| (fake.hash_set_given.clone(), fake.hash_set_taken.clone()));
+        given.notify_one();
+        taken.notified().await;
+        true
+    }
+
+    async fn import_download_part(&self, _hash: [u8; 16], _part: usize, _data: Vec<u8>) -> bool {
+        true
     }
 
     async fn start_search(&self, query: String, scope: Option<Scope>) -> Result<u64, StartError> {

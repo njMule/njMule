@@ -8,8 +8,11 @@
 
 use std::fs;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
+use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use md4::{Digest, Md4};
@@ -20,12 +23,19 @@ use njmule_engine::download::import_parts::{self, ImportPartsTarget};
 use njmule_engine::download::local_copy_scan;
 use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
+use njmule_engine::files::hash::ed2k;
 use njmule_engine::persist::preferences_codec;
 use njmule_engine::remote::remote_api::{self, Caller};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use tokio::time::timeout;
 use tower::ServiceExt;
+
+use crate::fake_engine::FakeEngine;
+
+const WAIT: Duration = Duration::from_secs(5);
 
 #[test]
 fn should_import_matching_parts_and_support_cancellation_and_size_first_local_copy_scan() {
@@ -369,4 +379,99 @@ fn should_cover_multipart_hashset_discovery_partial_matches_and_edge_cases() {
     let mut f = fs::File::open(&exact_one_part).unwrap();
     let exact_hashes = import_parts::hash_file_parts(&mut f, ed2k::PARTSIZE, &cancel).unwrap();
     assert_eq!(exact_hashes, vec![h0, ed2k::EMPTY_PART_HASH]);
+}
+
+/// An import whose engine has yet to take the hash set found in the source file.
+struct ImportWaitingForTheEngine {
+    dir: TempDir,
+    engine: FakeEngine,
+    api: Router,
+    import: Option<JoinHandle<Value>>,
+    status: Option<Value>,
+}
+
+impl ImportWaitingForTheEngine {
+    fn new() -> Self {
+        let dir = TempDir::new().unwrap();
+        let engine = FakeEngine::new(dir.path());
+        let api = remote_api::router(engine.clone(), None, watch::channel(false).1, None, None);
+        Self { dir, engine, api, import: None, status: None }
+    }
+
+    async fn given_an_import_gives_the_engine_a_hash_set(&mut self) {
+        let data = vec![0x77; usize::try_from(ed2k::PARTSIZE).unwrap() + 1024];
+        let hashes: Vec<_> = data.chunks(usize::try_from(ed2k::PARTSIZE).unwrap()).map(ed2k::md4).collect();
+        let hash = ed2k::file_hash(&hashes).unwrap();
+        let source = self.dir.path().join("copy.bin");
+        fs::write(&source, &data).unwrap();
+        let (name, size) = ("download.bin".to_owned(), data.len() as u64);
+        let target = ImportPartsTarget { hash, name, size, part_hashes: Vec::new(), missing_parts: vec![0, 1] };
+        let given = self.engine.with(|fake| {
+            fake.import_targets.push(target);
+            fake.hash_set_given.clone()
+        });
+        let path = format!("/downloads/{}/import-parts", data_encoding::HEXUPPER.encode(&hash));
+        let body = json!({ "path": source.to_string_lossy() }).to_string();
+        self.import = Some(tokio::spawn(answer(self.api.clone(), Method::POST, path, body)));
+        timeout(WAIT, given.notified()).await.unwrap();
+    }
+
+    // The engine takes the hash set once the status is told, or after a while: a status that waits for the import then
+    // tells that it ended, instead of blocking the test. Tokio's timers would stop with the thread it blocks.
+    async fn when_the_status_is_asked_for(&mut self) {
+        let taken = self.engine.with(|fake| fake.hash_set_taken.clone());
+        let (told, telling) = mpsc::channel::<()>();
+        let engine = thread::spawn(move || {
+            let _ = telling.recv_timeout(WAIT);
+            taken.notify_one();
+        });
+        self.status = Some(self.status().await);
+        drop(told);
+        engine.join().unwrap();
+    }
+
+    fn then_the_import_is_told_to_run(&self) {
+        assert_eq!(self.status.as_ref().map(|status| &status["running"]), Some(&json!(true)));
+    }
+
+    async fn then_the_import_ends_with_both_parts(&mut self) {
+        timeout(WAIT, self.import.take().unwrap()).await.unwrap().unwrap();
+        let status = async {
+            loop {
+                let status = self.status().await;
+                if status["running"] == false {
+                    return status;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        };
+        assert_eq!(timeout(WAIT, status).await.unwrap()["importedParts"], 2);
+    }
+
+    async fn status(&self) -> Value {
+        answer(self.api.clone(), Method::GET, "/downloads/import-status".to_owned(), String::new()).await
+    }
+}
+
+async fn answer(api: Router, method: Method, path: String, body: String) -> Value {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(body))
+        .unwrap();
+    request.extensions_mut().insert(Caller::Admin);
+    let response = api.oneshot(request).await.unwrap();
+    serde_json::from_slice(&axum::body::to_bytes(response.into_body(), 1024 * 1024).await.unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn should_tell_the_status_of_an_import_while_the_engine_takes_its_hash_set() {
+    let mut test = ImportWaitingForTheEngine::new();
+    test.given_an_import_gives_the_engine_a_hash_set().await;
+
+    test.when_the_status_is_asked_for().await;
+
+    test.then_the_import_is_told_to_run();
+    test.then_the_import_ends_with_both_parts().await;
 }
