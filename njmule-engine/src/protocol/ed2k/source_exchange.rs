@@ -3,12 +3,13 @@
 
 //! Source exchange, second form: clients ask each other for more sources of a file. Answers of version 1 and 2 carry
 //! eD2K ids, versions 3 and 4 the address in host order; version 2 adds the user hash and version 4 the connect
-//! options. Between clients that both announce it, the extended form of version 1 gives each source tags instead, its
-//! IPv6 address among them, but no user hash.
+//! options. Between clients that both announce it, the extended form of version 1 gives each source tags instead: its
+//! IPv6 address, and for a firewalled one the ways to it.
 
-use std::net::Ipv6Addr;
+use std::net::{Ipv4Addr, Ipv6Addr};
 
-use crate::protocol::ed2k::hello::NO_IPV4;
+use crate::protocol::ed2k::hello::{Hello, NO_IPV4};
+use crate::protocol::ed2k::nat_traversal_messages::OPTION_DIRECT_CALLBACK;
 use crate::protocol::ed2k::server_messages::LOW_ID_LIMIT;
 use crate::protocol::io::{DecodeError, EncodeError, PacketWriter, StringEncoding};
 use crate::protocol::packet::opcodes::extended;
@@ -24,125 +25,157 @@ pub const EXTENDED_VERSION: u8 = 1;
 /// Sources per answer at most.
 pub const MAX_SOURCES: usize = 501;
 
-// Tags of one source of an extended answer at most: server, IPv6, LowID address/ports, buddy route and offer.
+// Tags of one source of an extended answer at most.
 const MAX_SOURCE_TAGS: usize = 16;
 
-/// Extra reachability tags carried in extended source exchange (`MOD_MISC_EXTXS_SKIPTAGS`) for a LowID source.
+/// How a firewalled source is reached besides through its server: by a datagram to it, or through its Kad buddy.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct LowIdRoute {
-    /// Directly observed IPv4 address of the LowID source (host order, 0 when unknown).
-    pub direct_ip: u32,
-    /// Client UDP port (0 when unknown).
+pub struct Route {
+    /// The IPv4 address it connects from, 0 when unknown, and its UDP ports there.
+    pub ip: u32,
     pub udp_port: u16,
-    /// Kad UDP port (0 when unknown).
     pub kad_port: u16,
-    /// IPv4 address of the Kad buddy serving the LowID source (host order, 0 when unknown).
-    pub buddy_ip: u32,
-    /// Optional IPv6 address of the Kad buddy serving the LowID source.
-    pub buddy_ipv6: Option<Ipv6Addr>,
-    /// UDP port of the Kad buddy serving the LowID source (0 when unknown).
-    pub buddy_udp_port: u16,
-    /// 16-byte Kad buddy ID serving the LowID source.
-    pub buddy_id: Option<[u8; 16]>,
-    /// Whether `buddy_id` came from a verified/relay-safe source (Kad, `FINDBUDDY_REQ`, or a bit-5 peer) and may be
-    /// re-emitted to other peers.
-    pub relayable_buddy_id: bool,
+    pub buddy: Option<BuddyRoute>,
 }
 
-impl LowIdRoute {
-    pub fn is_empty(&self) -> bool {
-        self.direct_ip == 0
-            && self.udp_port == 0
-            && self.kad_port == 0
-            && self.buddy_ip == 0
-            && self.buddy_ipv6.is_none()
-            && self.buddy_udp_port == 0
-            && self.buddy_id.is_none()
-    }
+/// The Kad buddy of a firewalled source, which knows it by `id`: the complement of its Kad id, big-endian.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuddyRoute {
+    pub ip: u32,
+    pub udp_port: u16,
+    pub id: [u8; 16],
 }
 
-/// One source entry in an extended source exchange answer, with optional LowID route metadata.
+/// Who answers offers a firewalled asker to be its Kad buddy, over the same connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuddyOffer {
+    pub ip: u32,
+    pub tcp_port: u16,
+    pub kad_port: u16,
+}
+
+/// A source with the ways to it that only the extended form carries.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExtendedSource {
     pub source: Source,
-    pub route: Option<LowIdRoute>,
+    pub route: Route,
 }
 
-/// Extended source exchange answer supporting LowID route tags and an optional trailing buddy offer.
+impl From<Source> for ExtendedSource {
+    fn from(source: Source) -> Self {
+        Self { source, route: Route::default() }
+    }
+}
+
+impl ExtendedSource {
+    /// A client that greeted us from `seen`, as others may be told of it: none unless it has a LowID.
+    pub fn firewalled(hello: &Hello, seen: Ipv4Addr) -> Option<Self> {
+        if hello.client_id == 0 || hello.client_id >= LOW_ID_LIMIT {
+            return None;
+        }
+        let public = ipv4::is_unicast_public_candidate(u32::from(seen)) && !ipv4::is_lan(u32::from(seen));
+        let route = Route {
+            ip: if public { u32::from(seen) } else { 0 },
+            udp_port: hello.udp_port(),
+            kad_port: hello.kad_port(),
+            buddy: None,
+        };
+        let mut crypt_options = hello.connect_options();
+        if public && route.kad_port != 0 && hello.supports_direct_callback() {
+            crypt_options |= OPTION_DIRECT_CALLBACK;
+        }
+        let source = Source {
+            ip: 0,
+            low_id: hello.client_id,
+            port: hello.listen_port(),
+            server_ip: hello.server_ip,
+            server_port: hello.server_port,
+            user_hash: Some(hello.user_hash),
+            crypt_options,
+            ipv6: hello.ipv6(),
+        };
+        Some(Self { source, route })
+    }
+
+    // Some clients give up on the whole answer at a tag they do not know: the user hash, which they have no tag for,
+    // goes only to those that skip them.
+    fn tags(&self, skips_tags: bool) -> Vec<Tag> {
+        let Self { source, route } = self;
+        let mut tags = Vec::with_capacity(10);
+        if source.server_ip != 0 {
+            tags.push(address(client_tag::EMULE_SERVERIP, source.server_ip));
+            tags.push(int(client_tag::EMULE_SERVERTCP, source.server_port.into()));
+        }
+        if let Some(address) = source.ipv6 {
+            tags.push(hash(client_tag::MOD_IP_V6, address.octets()));
+        }
+        if route.ip != 0 {
+            tags.push(address(client_tag::EMULE_ADDRESS, route.ip));
+            if route.udp_port != 0 || route.kad_port != 0 {
+                let ports = u64::from(route.kad_port) << 16 | u64::from(route.udp_port);
+                tags.push(int(client_tag::EMULE_UDPPORTS, ports));
+            }
+        }
+        if let Some(buddy) = &route.buddy {
+            tags.push(address(client_tag::EMULE_BUDDYIP, buddy.ip));
+            tags.push(int(client_tag::EMULE_BUDDYUDP, buddy.udp_port.into()));
+            tags.push(hash(client_tag::EMULE_SERVINGBUDDYID, buddy.id));
+        }
+        if skips_tags {
+            if let Some(user_hash) = source.user_hash {
+                tags.push(hash(client_tag::EMULE_USERHASH, user_hash));
+            }
+            if source.crypt_options != 0 {
+                tags.push(int(client_tag::EMULE_CONOPTS, source.crypt_options.into()));
+            }
+        }
+        tags
+    }
+}
+
+/// An answer of the extended form.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExtendedAnswer {
     pub file: [u8; 16],
     pub sources: Vec<ExtendedSource>,
-    /// Optional Kad UDP port offered by an open responder to a LowID requester (`CT_MOD_BUDDY_OFFER`).
-    pub buddy_offer_kad_port: Option<u16>,
+    pub offer: Option<BuddyOffer>,
+}
+
+impl From<Answer> for ExtendedAnswer {
+    fn from(answer: Answer) -> Self {
+        Self { file: answer.file, sources: answer.sources.into_iter().map(Into::into).collect(), offer: None }
+    }
 }
 
 impl ExtendedAnswer {
-    /// Encodes the extended answer, including LowID route tags (writing `EMULE_SERVINGBUDDYID` only when
-    /// `relayable_buddy_id` is true) and an optional trailing buddy-offer record.
-    pub fn encode(&self) -> Result<Packet, EncodeError> {
-        let total = self.sources.len().saturating_add(usize::from(self.buddy_offer_kad_port.is_some()));
+    /// Per source its id, port and tags, those every client knows unless it `skips_tags`; an offer goes last, as a
+    /// source at the address of who makes it.
+    pub fn encode(&self, skips_tags: bool) -> Result<Packet, EncodeError> {
+        let count = self.sources.len().saturating_add(usize::from(self.offer.is_some()));
         let mut out = PacketWriter::new();
-        out.u8(EXTENDED_VERSION).hash16(&self.file).count16(at_most(total)?)?;
-        for entry in &self.sources {
-            let s = &entry.source;
-            let id = if s.is_ipv6_only() {
-                s.low_id
-            } else if s.is_low_id() {
-                // ExtSX carries LowIDs in network byte order (`htonl(LowID)`).
-                s.low_id.swap_bytes()
+        out.u8(EXTENDED_VERSION).hash16(&self.file).count16(at_most(count)?)?;
+        for told in &self.sources {
+            let source = &told.source;
+            // A LowID goes in network order, as the bytes of an address do.
+            let id = if source.is_low_id() {
+                source.low_id.swap_bytes()
+            } else if source.is_ipv6_only() {
+                source.low_id
             } else {
-                ipv4::to_ed2k(s.ip)
+                ipv4::to_ed2k(source.ip)
             };
-            out.u32(id).u16(s.port);
-            let mut tags = Vec::with_capacity(9);
-            if s.server_ip != 0 {
-                tags.push(int(client_tag::EMULE_SERVERIP, u64::from(ipv4::to_ed2k(s.server_ip))));
-                tags.push(int(client_tag::EMULE_SERVERTCP, u64::from(s.server_port)));
-            }
-            if let Some(address) = s.ipv6 {
-                tags.push(Tag::Hash { name: TagName::id(client_tag::MOD_IP_V6), value: address.octets() });
-            }
-            if let Some(route) = &entry.route {
-                if route.direct_ip != 0 {
-                    tags.push(int(client_tag::EMULE_ADDRESS, u64::from(ipv4::to_ed2k(route.direct_ip))));
-                }
-                if route.udp_port != 0 || route.kad_port != 0 {
-                    let packed = (u64::from(route.kad_port) << 16) | u64::from(route.udp_port);
-                    tags.push(int(client_tag::EMULE_UDPPORTS, packed));
-                }
-                if route.buddy_ip != 0 {
-                    tags.push(int(client_tag::EMULE_BUDDYIP, u64::from(ipv4::to_ed2k(route.buddy_ip))));
-                }
-                if let Some(buddy_v6) = route.buddy_ipv6 {
-                    tags.push(Tag::Hash {
-                        name: TagName::id(client_tag::EMULE_SERVINGBUDDYIPV6),
-                        value: buddy_v6.octets(),
-                    });
-                }
-                if route.buddy_udp_port != 0 {
-                    tags.push(int(client_tag::EMULE_BUDDYUDP, u64::from(route.buddy_udp_port)));
-                }
-                if route.relayable_buddy_id
-                    && let Some(buddy_id) = route.buddy_id
-                {
-                    tags.push(Tag::Hash { name: TagName::id(client_tag::EMULE_SERVINGBUDDYID), value: buddy_id });
-                }
-            }
-            out.count8(tags.len())?;
-            write_ed2k_list(&mut out, &tags, Ed2kTagFormat::New, StringEncoding::Utf8)?;
+            write_record(&mut out, id, source.port, &told.tags(skips_tags))?;
         }
-        if let Some(kad_port) = self.buddy_offer_kad_port {
-            out.u32(0).u16(0).count8(1)?;
-            let offer_tags = [int(client_tag::MOD_BUDDY_OFFER, u64::from(kad_port))];
-            write_ed2k_list(&mut out, &offer_tags, Ed2kTagFormat::New, StringEncoding::Utf8)?;
+        if let Some(offer) = &self.offer {
+            let tag = int(client_tag::MOD_BUDDY_OFFER, offer.kad_port.into());
+            write_record(&mut out, ipv4::to_ed2k(offer.ip), offer.tcp_port, &[tag])?;
         }
         Ok(Packet::written(protocol::EMULE, extended::ANSWERSOURCES2, out))
     }
 
-    /// Decodes an extended answer, separating any trailing `CT_MOD_BUDDY_OFFER` record and extracting LowID route tags.
-    /// `peer_is_relay_safe` should be true only when the sender announced `MOD_MISC_EXTXS_SKIPTAGS` (bit 5).
-    pub fn decode(packet: &Packet, peer_is_relay_safe: bool) -> Result<Self, DecodeError> {
+    /// Reads an answer, skipping the tags it does not know. The buddy of a source is taken only from a client that
+    /// `skips_tags`: others tell ids that buddies do not know their clients by.
+    pub fn decode(packet: &Packet, skips_tags: bool) -> Result<Self, DecodeError> {
         let mut input = packet.reader();
         let version = input.u8()?;
         if version != EXTENDED_VERSION {
@@ -153,44 +186,66 @@ impl ExtendedAnswer {
         if count > MAX_SOURCES {
             return Err(DecodeError::new(format!("{count} sources in one answer")));
         }
-        let mut sources = Vec::with_capacity(count);
-        let mut buddy_offer_kad_port = None;
+        let mut answer = Self { file, sources: Vec::with_capacity(count), offer: None };
         for _ in 0..count {
-            let raw_id = input.u32()?;
+            let id = input.u32()?;
             let port = input.u16()?;
             let tag_count = input.u8()?;
             let tags = read_ed2k_list(&mut input, u64::from(tag_count), MAX_SOURCE_TAGS)?;
-            if let Some(offer_port) = tags::int_value(&tags, client_tag::MOD_BUDDY_OFFER) {
-                let kad_port = low16(offer_port);
-                if kad_port != 0 {
-                    buddy_offer_kad_port = Some(kad_port);
-                }
+            if let Some(kad_port) = tags::int_value(&tags, client_tag::MOD_BUDDY_OFFER) {
+                answer.offer = Some(BuddyOffer { ip: ipv4::from_ed2k(id), tcp_port: port, kad_port: low16(kad_port) });
                 continue;
             }
-            let server_ip = ipv4::from_ed2k(low32(tags::int_value(&tags, client_tag::EMULE_SERVERIP).unwrap_or(0)));
-            let server_port = low16(tags::int_value(&tags, client_tag::EMULE_SERVERTCP).unwrap_or(0));
-            let ipv6 = tags::hash_value(&tags, client_tag::MOD_IP_V6).and_then(|hash| ipv6::public_of(&hash));
-            let (ip, low_id) = decode_extended_id(raw_id);
-            let udp_ports = tags::int_value(&tags, client_tag::EMULE_UDPPORTS).unwrap_or(0);
-            let route = LowIdRoute {
-                direct_ip: ipv4::from_ed2k(low32(tags::int_value(&tags, client_tag::EMULE_ADDRESS).unwrap_or(0))),
-                udp_port: low16(udp_ports),
-                kad_port: low16(udp_ports >> 16),
-                buddy_ip: ipv4::from_ed2k(low32(tags::int_value(&tags, client_tag::EMULE_BUDDYIP).unwrap_or(0))),
-                buddy_ipv6: tags::hash_value(&tags, client_tag::EMULE_SERVINGBUDDYIPV6)
-                    .and_then(|hash| ipv6::public_of(&hash)),
-                buddy_udp_port: low16(tags::int_value(&tags, client_tag::EMULE_BUDDYUDP).unwrap_or(0)),
-                buddy_id: tags::hash_value(&tags, client_tag::EMULE_SERVINGBUDDYID),
-                relayable_buddy_id: peer_is_relay_safe
-                    && tags::hash_value(&tags, client_tag::EMULE_SERVINGBUDDYID).is_some(),
+            let (ip, low_id) = decode_extended_id(id);
+            let ports = tags::int_value(&tags, client_tag::EMULE_UDPPORTS).unwrap_or(0);
+            let source = Source {
+                ip,
+                low_id,
+                port,
+                server_ip: address_of(&tags, client_tag::EMULE_SERVERIP),
+                server_port: port_of(&tags, client_tag::EMULE_SERVERTCP),
+                user_hash: tags::hash_value(&tags, client_tag::EMULE_USERHASH),
+                crypt_options: u8::try_from(tags::int_value(&tags, client_tag::EMULE_CONOPTS).unwrap_or(0))
+                    .unwrap_or(0),
+                ipv6: tags::hash_value(&tags, client_tag::MOD_IP_V6).and_then(|hash| ipv6::public_of(&hash)),
             };
-            sources.push(ExtendedSource {
-                source: Source { ip, low_id, port, server_ip, server_port, user_hash: None, crypt_options: 0, ipv6 },
-                route: (!route.is_empty()).then_some(route),
-            });
+            // A source with an address of its own is connected to.
+            let route = if source.is_low_id() {
+                Route {
+                    ip: address_of(&tags, client_tag::EMULE_ADDRESS),
+                    udp_port: low16(ports),
+                    kad_port: low16(ports >> 16),
+                    buddy: buddy_of(&tags).filter(|_| skips_tags),
+                }
+            } else {
+                Route::default()
+            };
+            answer.sources.push(ExtendedSource { source, route });
         }
-        Ok(Self { file, sources, buddy_offer_kad_port })
+        Ok(answer)
     }
+}
+
+fn write_record(out: &mut PacketWriter, id: u32, port: u16, tags: &[Tag]) -> Result<(), EncodeError> {
+    out.u32(id).u16(port).count8(tags.len())?;
+    write_ed2k_list(out, tags, Ed2kTagFormat::New, StringEncoding::Utf8)
+}
+
+fn buddy_of(tags: &[Tag]) -> Option<BuddyRoute> {
+    let buddy = BuddyRoute {
+        ip: address_of(tags, client_tag::EMULE_BUDDYIP),
+        udp_port: port_of(tags, client_tag::EMULE_BUDDYUDP),
+        id: tags::hash_value(tags, client_tag::EMULE_SERVINGBUDDYID)?,
+    };
+    (buddy.ip != 0 && buddy.udp_port != 0).then_some(buddy)
+}
+
+fn address_of(tags: &[Tag], id: u8) -> u32 {
+    ipv4::from_ed2k(low32(tags::int_value(tags, id).unwrap_or(0)))
+}
+
+fn port_of(tags: &[Tag], id: u8) -> u16 {
+    low16(tags::int_value(tags, id).unwrap_or(0))
 }
 
 fn decode_extended_id(raw_id: u32) -> (u32, u32) {
@@ -281,38 +336,6 @@ impl Answer {
             }
         }
         Ok(Packet::written(protocol::EMULE, extended::ANSWERSOURCES2, out))
-    }
-
-    /// The extended answer: per source its eD2K id, port and tags, for its server and its IPv6 address.
-    pub fn encode_extended(&self) -> Result<Packet, EncodeError> {
-        let mut out = PacketWriter::new();
-        out.u8(EXTENDED_VERSION).hash16(&self.file).count16(at_most(self.sources.len())?)?;
-        for s in &self.sources {
-            let id = if s.is_ipv6_only() || s.is_low_id() { s.low_id } else { ipv4::to_ed2k(s.ip) };
-            out.u32(id).u16(s.port);
-            let mut tags = Vec::with_capacity(3);
-            if s.server_ip != 0 {
-                tags.push(int(client_tag::EMULE_SERVERIP, u64::from(ipv4::to_ed2k(s.server_ip))));
-                tags.push(int(client_tag::EMULE_SERVERTCP, u64::from(s.server_port)));
-            }
-            if let Some(address) = s.ipv6 {
-                tags.push(Tag::Hash { name: TagName::id(client_tag::MOD_IP_V6), value: address.octets() });
-            }
-            out.count8(tags.len())?;
-            write_ed2k_list(&mut out, &tags, Ed2kTagFormat::New, StringEncoding::Utf8)?;
-        }
-        Ok(Packet::written(protocol::EMULE, extended::ANSWERSOURCES2, out))
-    }
-
-    /// Decodes an extended answer; tags it does not know are skipped, LowIDs in network byte order are normalized, and
-    /// any trailing buddy-offer record is omitted from the plain source list.
-    pub fn decode_extended(packet: &Packet) -> Result<Self, DecodeError> {
-        let full = ExtendedAnswer::decode(packet, false)?;
-        Ok(Self {
-            version: EXTENDED_VERSION,
-            file: full.file,
-            sources: full.sources.into_iter().map(|entry| entry.source).collect(),
-        })
     }
 
     pub fn decode(packet: &Packet) -> Result<Self, DecodeError> {
@@ -406,6 +429,14 @@ fn entry_size(version: u8) -> usize {
 
 fn int(id: u8, value: u64) -> Tag {
     Tag::Int { name: TagName::id(id), value }
+}
+
+fn address(id: u8, ip: u32) -> Tag {
+    int(id, ipv4::to_ed2k(ip).into())
+}
+
+fn hash(id: u8, value: [u8; 16]) -> Tag {
+    Tag::Hash { name: TagName::id(id), value }
 }
 
 // A field of 32 or 16 bits keeps the low half of a wider tag.

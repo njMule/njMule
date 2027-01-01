@@ -4,8 +4,8 @@
 //! Connections between firewalled clients through their routers, over uTP or QUIC on the client UDP port. As requester
 //! we ask the target's Kad buddy for a rendezvous, punch holes towards the target and open the connection once its
 //! holes come, over QUIC when the target has it; as target we hear the rendezvous from our buddy, punch holes back and
-//! take the connection from the address the requester was seen at, or from near it. A client whose UDP port is
-//! reachable takes connections from anyone too.
+//! take the connection from the address the requester was seen at, or from near it. A server may tell both sides of each
+//! other instead. A client whose UDP port is reachable takes connections from anyone too.
 
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
@@ -21,9 +21,10 @@ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
+use crate::peer::server_nat::Dials;
 use crate::protocol::ed2k::nat_traversal_messages::{
-    self as messages, Caps, FRAME_CAPS, FRAME_QUIC, FRAME_UTP, OPTION_QUIC, OPTION_UTP, Rendezvous, TRANSPORT_QUIC,
-    TRANSPORT_UTP,
+    self as messages, Caps, FAIL_NO_SHARED_TRANSPORT, FRAME_CAPS, FRAME_FAILED, FRAME_QUIC, FRAME_UTP, FailureFrame,
+    OPTION_QUIC, OPTION_UTP, Rendezvous, TRANSPORT_QUIC, TRANSPORT_UTP,
 };
 use crate::protocol::packet::{Packet, protocol};
 use crate::quic::quic_link::{OurHash, Peers, QuicLink};
@@ -54,6 +55,15 @@ const TARGET_PUNCHES: usize = 12;
 const REQUESTER_PUNCHES: usize = 6;
 // A requester opens the connection once the target's holes came, or after this.
 const CONNECT_AFTER: Duration = Duration::from_millis(500);
+// With a client a server told of, holes are punched once a second for so long, and the connection opened after so many
+// seconds: at once, or when the other side has not. Nothing tells whether it has QUIC: uTP follows when QUIC is slow.
+const PUNCH_SECONDS: u32 = 20;
+const OPEN_FIRST: u32 = 1;
+const OPEN_LATER: u32 = 6;
+const UTP_AFTER_QUIC: u32 = 3;
+// An address hears this rarely at most that it is not served: a request may come from a forged one.
+const REFUSAL_GAP: Duration = Duration::from_secs(3);
+const MAX_REFUSED: usize = 256;
 
 /// A connection through the routers, a byte stream over either transport.
 pub enum RoutedConnection {
@@ -61,18 +71,27 @@ pub enum RoutedConnection {
     Quic(Box<QuicTransport>),
 }
 
-/// What a requester asks for: the target and its hash, the target's buddy and its id, the file, our public address
-/// when we know it (`our_ip` as [`ipv4`] holds it, 0 otherwise), and whether the target has QUIC.
+/// What a requester asks for: the target and its hash when known, the target's buddy and its id, the file, our public
+/// address when we know it (`our_ip` as [`ipv4`] holds it, 0 otherwise), and whether the target has QUIC.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Request {
     pub target: SocketAddr,
-    pub target_hash: [u8; 16],
+    pub target_hash: Option<[u8; 16]>,
     pub buddy: SocketAddr,
     pub buddy_id: [u8; 16],
     pub file: [u8; 16],
     pub our_ip: u32,
     pub our_port: u16,
     pub has_quic: bool,
+}
+
+/// A client a server told of: where it is, its hash when known, whether we asked for it, and when we open the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Told {
+    pub at: SocketAddr,
+    pub user_hash: Option<[u8; 16]>,
+    pub asked: bool,
+    pub dials: Dials,
 }
 
 /// The connection a rendezvous opened, which went to the connections: where it leads and over which transport.
@@ -104,21 +123,29 @@ struct Books {
     quic_failed: HashMap<SocketAddr, Instant>,
     // The hosts a connection is being opened to, and over which transport.
     attempting: HashSet<(SocketAddr, bool)>,
+    // The addresses told lately that they are not served.
+    refused: HashMap<SocketAddr, Instant>,
 }
 
-// A host whose connection we wait for, near a port; with the requester's answer, when we asked for it.
+// A host whose connection we wait for, near a port; with who waits for the answer, if anybody.
 #[derive(Clone)]
 struct Expected {
     at: SocketAddr,
     until: Instant,
-    peer: [u8; 16],
+    peer: Option<[u8; 16]>,
     waiting: Option<Arc<Waiting>>,
     over_quic: bool,
+    // Whether we asked for it: then one connection is enough, the first.
+    asked: bool,
+    // Whether we open the connection as its holes come.
+    dials: bool,
+    // The buddy we asked, and the id it knows the host by.
+    buddy: Option<(SocketAddr, [u8; 16])>,
 }
 
-// The requester's answer, given once.
+// The answer somebody waits for, given once: the connection, or why there is none.
 struct Waiting {
-    answer: Mutex<Option<oneshot::Sender<Opened>>>,
+    answer: Mutex<Option<oneshot::Sender<io::Result<Opened>>>>,
 }
 
 // The QUIC link's view of the books, which exist only once the link does.
@@ -177,6 +204,10 @@ impl NatTraversal {
             FRAME_UTP => self.inner.utp.received(from, packet.payload()),
             FRAME_QUIC => self.inner.quic.received(from, packet.payload()),
             FRAME_CAPS => self.inner.answer_caps(from, packet),
+            FRAME_FAILED => match FailureFrame::decode(packet) {
+                Ok(failed) => self.inner.refused_by(from, &failed),
+                Err(e) => tracing::debug!("Bad refusal from {from}: {e}"),
+            },
             // Capability answers and keys: nothing we need.
             _ => {}
         }
@@ -185,8 +216,8 @@ impl NatTraversal {
     /// A hole punch from `from`: a requester connects there now if it waited for the target's holes.
     pub fn hole_punched(&self, from: SocketAddr) {
         for awaited in self.inner.live() {
-            if awaited.at.ip() == from.ip() && awaited.waiting.as_ref().is_some_and(|waiting| !waiting.is_done()) {
-                self.inner.connect_to(from, &awaited);
+            if awaited.at.ip() == from.ip() && awaited.dials {
+                self.inner.connect_to(from, &awaited, awaited.over_quic);
             }
         }
     }
@@ -196,6 +227,7 @@ impl NatTraversal {
     pub fn rendezvous_forwarded(&self, observed: SocketAddr, rendezvous: &Rendezvous) {
         if rendezvous.options & (OPTION_UTP | OPTION_QUIC) == 0 {
             tracing::debug!("A rendezvous from {observed} without uTP or QUIC");
+            self.refuse(observed, (self.inner.our_hash)(), FAIL_NO_SHARED_TRANSPORT);
             return;
         }
         let mut ats = Vec::new();
@@ -210,11 +242,60 @@ impl NatTraversal {
         }
         let until = in_time(EXPECTED_FOR);
         for &at in &ats {
-            let awaited = Expected { at, until, peer: rendezvous.requester, waiting: None, over_quic: false };
+            let awaited = Expected {
+                at,
+                until,
+                peer: Some(rendezvous.requester),
+                waiting: None,
+                over_quic: false,
+                asked: false,
+                dials: false,
+                buddy: None,
+            };
             self.inner.books().expected.push(awaited);
             self.inner.punch(at, TARGET_PUNCHES);
         }
         tracing::debug!("Rendezvous with {} at {ats:?}", HEXLOWER.encode(&rendezvous.requester));
+    }
+
+    /// Tells `to`, which asked for the client `id` or for us, that it is not served, and why.
+    pub fn refuse(&self, to: SocketAddr, id: [u8; 16], reason: u8) {
+        if to.ip().is_unspecified() || to.port() == 0 {
+            return;
+        }
+        {
+            let mut books = self.inner.books();
+            books.refused.retain(|_, at| at.elapsed() < REFUSAL_GAP);
+            if books.refused.contains_key(&to) || books.refused.len() >= MAX_REFUSED {
+                return;
+            }
+            books.refused.insert(to, Instant::now());
+        }
+        (self.inner.datagrams)(to, &FailureFrame { id, reason }.encode());
+    }
+
+    /// Meets a client a server told of, which hears of us too: both punch holes towards each other, and the side that
+    /// opens the connection does. The future ends once the connection went to the connections, or fails when none opens
+    /// in time.
+    pub fn meet(&self, told: Told) -> impl Future<Output = io::Result<Opened>> + Send + 'static {
+        let inner = &self.inner;
+        let (answered, answer) = oneshot::channel();
+        let waiting = Arc::new(Waiting { answer: Mutex::new(Some(answered)) });
+        let awaited = Expected {
+            at: told.at,
+            until: in_time(EXPECTED_FOR),
+            peer: told.user_hash,
+            waiting: Some(waiting.clone()),
+            over_quic: !inner.quic_failed_lately(told.at),
+            asked: told.asked,
+            dials: told.dials == Dials::First,
+            buddy: None,
+        };
+        inner.books().expected.push(awaited.clone());
+        inner.punch(told.at, if told.asked { REQUESTER_PUNCHES } else { TARGET_PUNCHES });
+        tokio::spawn(keep_holes_open(Arc::downgrade(inner), awaited, told.dials));
+        let forget = Forgetting { inner: Arc::downgrade(inner), waiting };
+        opened_in_time(answer, forget, told.at)
     }
 
     /// As requester: asks the target's buddy for a rendezvous about the file; the connection is QUIC when the target
@@ -231,6 +312,9 @@ impl NatTraversal {
             peer: request.target_hash,
             waiting: Some(waiting.clone()),
             over_quic,
+            asked: true,
+            dials: true,
+            buddy: Some((request.buddy, request.buddy_id)),
         };
         inner.books().expected.push(awaited.clone());
         // Our router lets the target's holes and connection in once ours went out towards it.
@@ -250,19 +334,11 @@ impl NatTraversal {
         tokio::spawn(async move {
             tokio::time::sleep(CONNECT_AFTER).await;
             if let Some(inner) = later.upgrade() {
-                inner.connect_to(target, &awaited);
+                inner.connect_to(target, &awaited, over_quic);
             }
         });
         let forget = Forgetting { inner: Arc::downgrade(inner), waiting };
-        async move {
-            let opened = tokio::time::timeout(ATTEMPT, answer).await;
-            drop(forget);
-            match opened {
-                Ok(Ok(opened)) => Ok(opened),
-                Ok(Err(_)) => Err(io::Error::other("NAT traversal closed")),
-                Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("no connection with {target} in time"))),
-            }
-        }
+        opened_in_time(answer, forget, target)
     }
 
     /// The hosts of the connections open now through routers.
@@ -321,15 +397,14 @@ impl Inner {
         self.find(from).is_some() || (self.reachable)()
     }
 
-    // Connects once over the transport chosen; a connection the target opened first wins.
-    fn connect_to(self: &Arc<Self>, at: SocketAddr, awaited: &Expected) {
+    // Connects once over each transport; a connection the other side opened first wins.
+    fn connect_to(self: &Arc<Self>, at: SocketAddr, awaited: &Expected, over_quic: bool) {
         let Some(waiting) = awaited.waiting.clone() else {
             return;
         };
         if waiting.is_done() {
             return;
         }
-        let over_quic = awaited.over_quic;
         // Neither link is asked under our lock: they ask us back under theirs.
         let busy = if over_quic { self.quic.connecting(at) } else { self.utp.connections().contains(&at) };
         if busy || !self.books().attempting.insert((at, over_quic)) {
@@ -339,7 +414,7 @@ impl Inner {
         let (peer, expected_at) = (awaited.peer, awaited.at);
         tokio::spawn(async move {
             let opened = if over_quic {
-                inner.quic.connect(at, Some(peer)).await.map(|c| RoutedConnection::Quic(Box::new(c)))
+                inner.quic.connect(at, peer).await.map(|c| RoutedConnection::Quic(Box::new(c)))
             } else {
                 inner.utp.connect(at).await.map(RoutedConnection::Utp)
             };
@@ -355,8 +430,20 @@ impl Inner {
         });
     }
 
+    // A host we asked, or its buddy, does not serve us: nobody need wait any longer.
+    fn refused_by(&self, from: SocketAddr, failed: &FailureFrame) {
+        for awaited in self.live().iter().filter(|awaited| awaited.asked) {
+            let buddy = awaited.buddy == Some((from, failed.id));
+            let host = awaited.at.ip() == from.ip() && awaited.peer == Some(failed.id);
+            if let Some(waiting) = awaited.waiting.as_ref().filter(|_| buddy || host) {
+                let reason = format!("{from} refused, for reason {}", failed.reason);
+                waiting.answer(Err(io::Error::new(io::ErrorKind::ConnectionRefused, reason)));
+            }
+        }
+    }
+
     fn opened(&self, connection: RoutedConnection, waiting: &Waiting) {
-        if waiting.answer(connection.opened()) {
+        if waiting.answer(Ok(connection.opened())) {
             (self.connections)(connection, false);
         }
     }
@@ -366,9 +453,12 @@ impl Inner {
         let by = self.find(connection.remote_address());
         if let Some(awaited) = &by {
             match &awaited.waiting {
-                // The one we opened won.
-                Some(waiting) if !waiting.answer(connection.opened()) => return,
-                Some(_) => {}
+                Some(waiting) => {
+                    // The one we opened won.
+                    if !waiting.answer(Ok(connection.opened())) && awaited.asked {
+                        return;
+                    }
+                }
                 None => self.books().expected.retain(|other| !other.same(awaited)),
             }
         }
@@ -420,6 +510,47 @@ impl Inner {
     }
 }
 
+// The connection somebody waits for, or why there is none; nobody waits for the host any longer then.
+async fn opened_in_time(
+    answer: oneshot::Receiver<io::Result<Opened>>,
+    forget: Forgetting,
+    at: SocketAddr,
+) -> io::Result<Opened> {
+    let opened = tokio::time::timeout(ATTEMPT, answer).await;
+    drop(forget);
+    match opened {
+        Ok(Ok(answer)) => answer,
+        Ok(Err(_)) => Err(io::Error::other("NAT traversal closed")),
+        Err(_) => Err(io::Error::new(io::ErrorKind::TimedOut, format!("no connection with {at} in time"))),
+    }
+}
+
+// Punches holes once a second while the connection is awaited, and opens it when that is up to us.
+async fn keep_holes_open(inner: Weak<Inner>, awaited: Expected, dials: Dials) {
+    let open = match dials {
+        Dials::First => Some(OPEN_FIRST),
+        Dials::Later => Some(OPEN_LATER),
+        Dials::Never => None,
+    };
+    let over_utp = open.map(|open| if awaited.over_quic { open.saturating_add(UTP_AFTER_QUIC) } else { open });
+    for second in 1..=PUNCH_SECONDS {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        if awaited.waiting.as_ref().is_none_or(|waiting| waiting.is_done()) {
+            return;
+        }
+        (inner.datagrams)(awaited.at, &messages::hole_punch());
+        if awaited.over_quic && open == Some(second) {
+            inner.connect_to(awaited.at, &awaited, true);
+        }
+        if over_utp == Some(second) {
+            inner.connect_to(awaited.at, &awaited, false);
+        }
+    }
+}
+
 // The instant `wait` from now.
 fn in_time(wait: Duration) -> Instant {
     let now = Instant::now();
@@ -437,8 +568,8 @@ impl Waiting {
         self.answer.lock().unwrap_or_else(PoisonError::into_inner).as_ref().is_none_or(oneshot::Sender::is_closed)
     }
 
-    // Whether the requester took this answer, the first.
-    fn answer(&self, opened: Opened) -> bool {
+    // Whether this answer was taken, the first.
+    fn answer(&self, opened: io::Result<Opened>) -> bool {
         let answered = self.answer.lock().unwrap_or_else(PoisonError::into_inner).take();
         answered.is_some_and(|answered| answered.send(opened).is_ok())
     }
@@ -464,7 +595,7 @@ impl Peers for QuicPeers {
     }
 
     fn expected(&self, from: SocketAddr) -> Option<[u8; 16]> {
-        self.inner.get().and_then(Weak::upgrade).and_then(|inner| inner.find(from)).map(|awaited| awaited.peer)
+        self.inner.get().and_then(Weak::upgrade).and_then(|inner| inner.find(from)).and_then(|awaited| awaited.peer)
     }
 
     fn accepted(&self, connection: QuicTransport) {

@@ -26,8 +26,12 @@ pub const CAP_LARGEFILES: u32 = 0x0100;
 pub const CAP_SUPPORTS_CRYPT: u32 = 0x0200;
 pub const CAP_REQUESTS_CRYPT: u32 = 0x0400;
 pub const CAP_REQUIRES_CRYPT: u32 = 0x0800;
-/// Client supports server-assisted NAT traversal (`OP_NAT_CALLBACKREQUEST`, `OP_LOWID_HOLEPUNCH_*`).
-pub const CAP_NAT_TRAVERSAL: u32 = 0x1000;
+/// We take NAT callbacks.
+pub const CAP_NAT_CALLBACK: u32 = 0x1000;
+/// We know the extended hole punching: keepalives with the server's token, and who opens the connection.
+pub const CAP_NATT_EXTENSION: u32 = 0x0010_0000;
+/// We register with the `PR_NAT` registry when the server wakes us.
+pub const CAP_NAT_WAKE: u32 = 0x0020_0000;
 
 // Server flags sent with the id.
 pub const TCP_COMPRESSION: u32 = 0x0001;
@@ -37,14 +41,16 @@ pub const TCP_RELATED_SEARCH: u32 = 0x0040;
 pub const TCP_TYPE_TAG_INTEGER: u32 = 0x0080;
 pub const TCP_LARGEFILES: u32 = 0x0100;
 pub const TCP_OBFUSCATION: u32 = 0x0400;
+/// Server passes on NAT callbacks (`0xA6`/`0xA7`/`0x37`).
+pub const TCP_NAT_CALLBACK: u32 = 0x1000;
 /// Server mediates LowID-to-LowID hole punching (`0x60`/`0x61`/`0x62` + `0x9F`).
 pub const TCP_LOWID_HOLEPUNCH: u32 = 0x0002_0000;
-/// Server supports IPv4 `PR_NAT` (`0xF1`) rendezvous and `OP_NAT_WAKE` (`0x46`).
+/// Server keeps a `PR_NAT` (`0xF1`) registry of its clients' addresses.
 pub const TCP_NAT_PR_V4: u32 = 0x0004_0000;
 /// Server supports extended NAT-T info fields and foreign callbacks (`0xA6` with `our_id = 0`).
 pub const TCP_NATT_EXTENSION: u32 = 0x0010_0000;
-/// Server supports IPv6 `PR_NAT` (`0xF1`) rendezvous.
-pub const TCP_NAT_PR_V6: u32 = 0x0020_0000;
+/// Server wakes the clients others look for in its registry (`0x46`), which then need not stay registered.
+pub const TCP_NAT_WAKE: u32 = 0x0020_0000;
 /// Server supports `RECHECKFIREWALL` (`0x27`) to re-test our TCP port on the live session.
 pub const TCP_FIREWALL_RECHECK: u32 = 0x0080_0000;
 
@@ -61,18 +67,25 @@ pub struct Login {
     pub user_hash: [u8; 16],
     pub client_id: u32,
     pub tcp_port: u16,
+    /// Our client UDP port, 0 when the server need not know it.
+    pub udp_port: u16,
     pub nick: String,
     pub capabilities: u32,
 }
 
 impl Login {
     pub fn encode(&self) -> Result<Packet, EncodeError> {
-        let tags = [
+        let mut tags = vec![
             Tag::String { name: TagName::id(client_tag::NAME), value: self.nick.clone() },
             Tag::Int { name: TagName::id(client_tag::VERSION), value: u64::from(client_version::EDONKEY) },
             Tag::Int { name: TagName::id(client_tag::SERVER_FLAGS), value: u64::from(self.capabilities) },
             Tag::Int { name: TagName::id(client_tag::EMULE_VERSION), value: u64::from(client_version::nj_mule()) },
         ];
+        if self.udp_port != 0 {
+            // Kad and clients share the port.
+            let ports = u64::from(self.udp_port) << 16 | u64::from(self.udp_port);
+            tags.push(Tag::Int { name: TagName::id(client_tag::EMULE_UDPPORTS), value: ports });
+        }
         let mut out = PacketWriter::new();
         out.hash16(&self.user_hash).u32(self.client_id).u16(self.tcp_port).count32(tags.len())?;
         write_ed2k_list(&mut out, &tags, Ed2kTagFormat::Old, StringEncoding::Utf8)?;
@@ -91,6 +104,8 @@ impl Login {
             user_hash,
             client_id,
             tcp_port,
+            udp_port: u16::try_from(tags::int_value(&tags, client_tag::EMULE_UDPPORTS).unwrap_or(0) & 0xFFFF)
+                .unwrap_or(0),
             nick: tags::string_value(&tags, client_tag::NAME).unwrap_or_default().to_owned(),
             // The field holds 32 bits: a wider tag keeps its low half.
             capabilities: low32(tags::int_value(&tags, client_tag::SERVER_FLAGS).unwrap_or(0)),

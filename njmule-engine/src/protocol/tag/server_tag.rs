@@ -25,6 +25,8 @@ pub const TCPPORTOBFUSCATION: u8 = 0x97;
 pub const UDPPORTOBFUSCATION: u8 = 0x98;
 /// Server requires HMAC-SHA256 proof in `SERVER_NATT_KEEPALIVE` (`0x9F`) when set to 1.
 pub const NATT_PROOF: u8 = 0xA9;
+/// The UDP port of the server's `PR_NAT` registry.
+pub const NAT_PORT: u8 = 0x9D;
 /// 16-byte server-issued token authenticating `SERVER_NATT_KEEPALIVE` (`0x9F`) datagrams.
 pub const NATT_TOKEN: u8 = 0xAC;
 

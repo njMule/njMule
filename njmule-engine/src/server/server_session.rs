@@ -9,7 +9,7 @@
 //! connection tasks and timers report back through [`Outcome`]s.
 
 use std::collections::{HashSet, VecDeque};
-use std::net::SocketAddr;
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::time::{Duration, Instant};
 
 use rand::SeedableRng;
@@ -22,13 +22,14 @@ use crate::config::preferences::Preferences;
 use crate::net::doh_resolver;
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
+use crate::peer::server_nat::Home;
 use crate::persist::format::server_met::{self, Server};
 use crate::protocol::ed2k::server_datagrams;
 use crate::protocol::ed2k::server_messages::{
     self, CallbackRequested, Endpoint, FoundSources, IdChange, Login, SearchResults, ServerIdent, ServerStatus,
 };
 use crate::protocol::ed2k::server_nat_messages::{
-    HolePunchFail, HolePunchInfo, HolePunchRequest, NatCallbackRequested, NatWake, ServerNatTags,
+    HolePunchFail, HolePunchInfo, NatCallbackRequested, NatWake, ServerNatTags,
 };
 use crate::protocol::packet::opcodes::server;
 use crate::protocol::packet::{Packet, frame_limits, packing, protocol};
@@ -52,6 +53,8 @@ pub const RECHECK_RELOGIN_INTERVAL: Duration = Duration::from_secs(10 * 60);
 /// How long to wait for `IDCHANGE` after sending `RECHECKFIREWALL`.
 pub const RECHECK_ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
+// Bytes of the id answer of a server that took our NAT callbacks.
+const LONG_ID_CHANGE: usize = 24;
 const KEEP_ALIVE_CHECK: Duration = Duration::from_secs(60);
 const VERSION_LINE: &str = "server version";
 const MAX_VERSION: usize = 64;
@@ -99,6 +102,8 @@ pub struct Context<'a> {
     pub routes: &'a Routes,
     pub user_hash: [u8; 16],
     pub listen_port: u16,
+    /// Our client UDP port while we meet firewalled clients through it, else 0: the server is told of both.
+    pub traversal_port: u16,
     pub keep_connected: bool,
     pub notices: &'a mut Vec<Notice>,
 }
@@ -116,6 +121,10 @@ struct Attempt {
     timeout: Option<JoinHandle<()>>,
     last_sent: Instant,
     id: Option<IdChange>,
+    // Whether the id came in the long form, which only a server that took our NAT callbacks sends.
+    long_id: bool,
+    // Whether our login told of NAT traversal.
+    traverses: bool,
     refused: bool,
 }
 
@@ -212,24 +221,16 @@ impl ServerSession {
         self.recheck_timeout.is_some()
     }
 
-    /// Sends a TCP `LOWID_HOLEPUNCH_REQUEST` (`0x60`) on the active server session when the connected server supports
-    /// `TCP_LOWID_HOLEPUNCH`.
-    pub fn request_lowid_holepunch(&mut self, target_id: u32, udp_port: u16) -> bool {
-        let Some(session) = &mut self.session else {
-            return false;
-        };
-        if !session.id.is_some_and(|id| id.has(server_messages::TCP_LOWID_HOLEPUNCH)) {
-            return false;
-        }
-        let Some(packets) = &session.packets else {
-            return false;
-        };
-        if packets.send(HolePunchRequest { target_id, udp_port }.encode()).is_ok() {
-            session.last_sent = Instant::now();
-            true
-        } else {
-            false
-        }
+    /// The server that may introduce firewalled clients to us: we have a low ID there, and told it that we meet them.
+    pub fn introducer(&self) -> Option<Home> {
+        let session = self.session.as_ref().filter(|session| session.traverses)?;
+        let id = session.id.filter(IdChange::is_low_id)?;
+        Some(Home {
+            server: SocketAddrV4::new(Ipv4Addr::from(session.server.ip), session.server.port),
+            flags: id.server_flags,
+            our_id: id.client_id,
+            took_callbacks: session.long_id,
+        })
     }
 
     /// Asks the connected server to re-test our TCP port for a HighID. Uses `RECHECKFIREWALL` (`0x27`) on the live
@@ -431,6 +432,8 @@ impl ServerSession {
             timeout: Some(timeout),
             last_sent: Instant::now(),
             id: None,
+            long_id: false,
+            traverses: false,
             refused: false,
         };
         match server.dynamic_ip() {
@@ -518,8 +521,9 @@ impl ServerSession {
             user_hash: ctx.user_hash,
             client_id: self.last_client_id,
             tcp_port: ctx.listen_port,
+            udp_port: ctx.traversal_port,
             nick: ctx.preferences.nick.clone(),
-            capabilities: capabilities(ctx.preferences.obfuscation),
+            capabilities: capabilities(ctx.preferences.obfuscation, ctx.traversal_port != 0),
         };
         match login.encode() {
             Ok(packet) => {
@@ -528,6 +532,7 @@ impl ServerSession {
             Err(e) => tracing::warn!("Cannot write our login: {e}"),
         }
         attempt.packets = Some(packets);
+        attempt.traverses = ctx.traversal_port != 0;
         attempt.obfuscated_link = obfuscated;
         attempt.last_sent = Instant::now();
     }
@@ -542,7 +547,14 @@ impl ServerSession {
             return;
         }
         let outcome = match packet.opcode() {
-            server::IDCHANGE => IdChange::decode(packet).map(|change| self.id_changed(number, change, ctx)),
+            server::IDCHANGE => IdChange::decode(packet).map(|change| {
+                let long_id = packet.payload().len() >= LONG_ID_CHANGE;
+                let attempts = self.attempts.iter_mut().chain(&mut self.session);
+                for attempt in attempts.filter(|attempt| attempt.number == number) {
+                    attempt.long_id = long_id;
+                }
+                self.id_changed(number, change, ctx);
+            }),
             server::SERVERMESSAGE => server_messages::decode_message(packet).map(|lines| {
                 for raw in lines {
                     // Shown and logged: no terminal escapes, bells or other control characters.
@@ -574,7 +586,7 @@ impl ServerSession {
                 }
                 self.update(number, &tags, ctx);
                 if let Ok(natt) = ServerNatTags::decode_from_server_ident(packet)
-                    && (natt.token.is_some() || natt.proof_required)
+                    && natt != ServerNatTags::default()
                 {
                     ctx.notices.push(Notice::ServerNatConfig(natt));
                 }
@@ -868,13 +880,16 @@ impl Drop for ServerSession {
     }
 }
 
-/// The capabilities our login announces.
-pub fn capabilities(mode: ObfuscationMode) -> u32 {
-    let caps = server_messages::CAP_ZLIB
+/// The capabilities our login announces; those of NAT traversal only while we `traverse` routers, as the server then
+/// gives us firewalled sources and has others meet us.
+pub fn capabilities(mode: ObfuscationMode, traverse: bool) -> u32 {
+    let mut caps = server_messages::CAP_ZLIB
         | server_messages::CAP_NEWTAGS
         | server_messages::CAP_UNICODE
-        | server_messages::CAP_LARGEFILES
-        | server_messages::CAP_NAT_TRAVERSAL;
+        | server_messages::CAP_LARGEFILES;
+    if traverse {
+        caps |= server_messages::CAP_NAT_CALLBACK | server_messages::CAP_NATT_EXTENSION | server_messages::CAP_NAT_WAKE;
+    }
     match mode {
         ObfuscationMode::Disabled => caps,
         ObfuscationMode::Supported => caps | server_messages::CAP_SUPPORTS_CRYPT,
@@ -971,6 +986,8 @@ fn placeholder(number: u64) -> Attempt {
         timeout: None,
         last_sent: Instant::now(),
         id: None,
+        long_id: false,
+        traverses: false,
         refused: false,
     }
 }

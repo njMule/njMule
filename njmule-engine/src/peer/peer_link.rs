@@ -8,6 +8,8 @@
 use std::fmt;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
@@ -103,6 +105,8 @@ pub enum LinkEvent {
 pub struct LinkHandle {
     id: LinkId,
     connection: TcpConnection,
+    // A Kad buddy link outlives the transfers on it.
+    kept: Arc<AtomicBool>,
 }
 
 impl fmt::Debug for LinkHandle {
@@ -153,9 +157,24 @@ impl LinkHandle {
         self.connection.close();
     }
 
-    /// Fails reads that wait longer than `timeout`, from the next read on.
+    /// The transfer on the connection ended: closed as by [`Self::close`], unless it is kept.
+    pub fn done(&self) {
+        if !self.kept.load(Ordering::Relaxed) {
+            self.close();
+        }
+    }
+
+    /// Fails reads that wait longer than `timeout`, from the next read on, unless the connection is kept.
     pub fn set_timeout(&self, timeout: Duration) {
+        if !self.kept.load(Ordering::Relaxed) {
+            self.connection.set_read_timeout(timeout);
+        }
+    }
+
+    /// Keeps the connection open past the transfers on it, its reads waiting `timeout` at most.
+    pub fn keep(&self, timeout: Duration) {
         self.connection.set_read_timeout(timeout);
+        self.kept.store(true, Ordering::Relaxed);
     }
 }
 
@@ -165,7 +184,7 @@ pub fn start(id: LinkId, connection: TcpConnection, events: mpsc::UnboundedSende
     connection.set_read_timeout(DEFAULT_TIMEOUT);
     // Clients pack extended packets: those inflate with the client cap.
     connection.start(Forward { id, events }, Box::new(|packet| packing::unpack(packet, packing::MAX_CLIENT_UNPACKED)));
-    LinkHandle { id, connection }
+    LinkHandle { id, connection, kept: Arc::default() }
 }
 
 struct Forward {

@@ -18,7 +18,7 @@ use njmule_engine::kad::uint128::UInt128;
 use njmule_engine::net::routes::Routes;
 use njmule_engine::net::tcp_connection::{TcpConnection, read_packet, write_packet};
 use njmule_engine::net::tcp_connector::{self, Connection};
-use njmule_engine::peer::buddy_link::{BuddyAction, BuddyLink};
+use njmule_engine::peer::buddy_link::{BuddyAction, BuddyLink, Relay};
 use njmule_engine::peer::peer_greetings;
 use njmule_engine::peer::peer_link::{self, LinkEvent, LinkHandle, LinkId, Side};
 use njmule_engine::protocol::ed2k::client_messages::PartStatus;
@@ -334,7 +334,7 @@ impl Buddies {
 
     async fn when_a_reask_through_us_arrives_from(&mut self, ip: u32, port: u16, id: UInt128) {
         let through_us = ThroughBuddy { buddy_id: id.to_big_endian(), ping: ping() }.encode();
-        self.relayed = self.run(move |lab| lab.buddies.relay_reask(ip, port, &through_us)).await;
+        self.relayed = self.run(move |lab| lab.buddies.relay_reask(ip, port, &through_us)).await == Relay::Passed;
     }
 
     async fn when_the_buddy_relays_a_rendezvous_from(&mut self, ip: u32, port: u16) {

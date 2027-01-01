@@ -19,8 +19,8 @@ use njmule_engine::kad::packet_tracking::PacketTracking;
 use njmule_engine::kad::uint128::UInt128;
 use njmule_engine::net::tcp_connection::{FrameReader, FrameWriter, TcpConnection, read_packet};
 use njmule_engine::peer::buddy_link::{
-    BuddyAction, BuddyLink, FAILED_CANDIDATE_COOLDOWN, SILENT_BUDDY_AGE, SILENT_BUDDY_COOL_OFF, auto_served_buddies,
-    effective_served_limit,
+    BuddyAction, BuddyLink, FAILED_CANDIDATE_COOLDOWN, Relay, SILENT_BUDDY_AGE, SILENT_BUDDY_COOL_OFF,
+    auto_served_buddies, effective_served_limit,
 };
 use njmule_engine::peer::buddy_relay_budget::{
     BuddyRelayBudget, CALLBACKS_PER_SENDER_PER_MIN, MAX_REASK_CALLBACK_UDP_SIZE, RELAY_BYTES_PER_MIN,
@@ -170,7 +170,7 @@ async fn should_enforce_per_buddy_byte_budget_and_silent_buddy_cool_off() {
 
     // Oversized reask (> MAX_REASK_CALLBACK_UDP_SIZE) is rejected immediately.
     let huge = Packet::of(protocol::EMULE, 0x9A, vec![0u8; usize::try_from(MAX_REASK_CALLBACK_UDP_SIZE).unwrap() + 1]);
-    assert!(!link.relay_reask(ip(203, 0, 113, 1), 4672, &huge));
+    assert_eq!(link.relay_reask(ip(203, 0, 113, 1), 4672, &huge), Relay::Dropped);
 
     // Filling the 64 KiB/min byte budget with callbacks eventually rejects further relays until the minute rolls.
     let max_callbacks = RELAY_BYTES_PER_MIN / RELAYED_CALLBACK_SIZE;

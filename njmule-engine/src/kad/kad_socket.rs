@@ -3,8 +3,9 @@
 
 //! The client UDP socket, which Kad shares: datagrams are opened with any of the keys they may be obfuscated with,
 //! unpacked, and their Kad and client packets go to the receiver; frames of the reserved protocol 0xB2, which carry
-//! connections through routers, go to their own receiver at once. Kad stays on IPv4; over IPv6 only client packets
-//! come, plain.
+//! connections through routers, go to their own receiver at once. Servers that introduce firewalled clients to us send
+//! here too, as they must see the port those clients meet us on. Kad stays on IPv4; over IPv6 only client packets come,
+//! plain.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -22,7 +23,9 @@ use crate::kad::uint128::UInt128;
 use crate::net::traffic;
 use crate::net::udp_route::{self, UdpRoute};
 use crate::protocol::crypt::datagram_obfuscation;
+use crate::protocol::ed2k::server_nat_messages::PrNatMessage;
 use crate::protocol::packet::{Packet, packing, protocol, udp_framing};
+use crate::server::server_route::ServerRoute;
 
 const MAX_DATAGRAM: usize = 8 * 1024;
 const MAX_UNPACKED: usize = 250_000;
@@ -35,12 +38,18 @@ pub enum Incoming {
     Kad { ip: u32, port: u16, packet: Packet, receiver_key: u32, sender_key: u32 },
     /// A client packet of the extended protocol, such as a callback request or a re-ask.
     Client { ip: u32, port: u16, packet: Packet },
+    /// A packet of a server that introduces clients to us, among them those of its `PR_NAT` registry.
+    Server { from: SocketAddr, packet: Packet },
     /// A client packet from an IPv6 address.
     ClientOverIpv6 { from: SocketAddr, packet: Packet },
 }
 
 /// Where the socket's packets go.
 pub type Receiver = mpsc::UnboundedSender<Incoming>;
+
+/// The key of the datagrams of the server at an IPv4 address (0: they come plain); none for a host whose datagrams are
+/// not taken as a server's.
+pub type ServerKeys = Arc<dyn Fn(u32) -> Option<u32> + Send + Sync>;
 
 /// Where the frames of protocol 0xB2 go, from the socket's own task.
 pub type Frames = Arc<dyn Fn(SocketAddr, &Packet) + Send + Sync>;
@@ -65,6 +74,7 @@ pub struct Keys {
 struct Shared {
     route: Mutex<UdpRoute>,
     frames: Mutex<Option<Frames>>,
+    servers: Mutex<Option<ServerKeys>>,
 }
 
 impl Shared {
@@ -74,6 +84,11 @@ impl Shared {
 
     fn frames(&self) -> Option<Frames> {
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).clone()
+    }
+
+    fn server_key(&self, ip: u32) -> Option<u32> {
+        let keys = self.servers.lock().unwrap_or_else(PoisonError::into_inner).clone()?;
+        keys(ip)
     }
 }
 
@@ -88,7 +103,11 @@ impl KadSocket {
     /// receiving.
     pub fn open(local: Option<Ipv4Addr>, port: u16, keys: Keys, receiver: Receiver) -> io::Result<Self> {
         let socket = Arc::new(UdpSocket::from_std(bind(local, port)?)?);
-        let shared = Arc::new(Shared { route: Mutex::new(UdpRoute::Direct), frames: Mutex::new(None) });
+        let shared = Arc::new(Shared {
+            route: Mutex::new(UdpRoute::Direct),
+            frames: Mutex::new(None),
+            servers: Mutex::new(None),
+        });
         let reader = tokio::spawn(receive(Arc::clone(&socket), Arc::clone(&shared), keys, receiver));
         Ok(Self { socket, shared, reader: Some(reader) })
     }
@@ -113,6 +132,25 @@ impl KadSocket {
     /// Sends a client packet plain to an IPv6 address: clients do not obfuscate their datagrams over IPv6.
     pub fn send_client_to(&self, to: SocketAddr, packet: &Packet) {
         self.transmit(to, &udp_framing::encode(packet));
+    }
+
+    /// Sends a packet to a server along `route`, obfuscated when it has a key.
+    pub fn send_to_server(&self, route: &ServerRoute, packet: &Packet) {
+        let mut datagram = udp_framing::encode(packet);
+        if route.is_obfuscated() {
+            datagram = datagram_obfuscation::encrypt_for_server(&datagram, route.key, &mut rand::rng());
+        }
+        self.transmit(route.target, &datagram);
+    }
+
+    /// Sends a message to the `PR_NAT` registry of a server.
+    pub fn send_to_registry(&self, to: SocketAddr, message: &PrNatMessage) {
+        self.transmit(to, &message.encode_datagram());
+    }
+
+    /// Takes the datagrams of the servers `keys` knows from now on.
+    pub fn take_servers(&self, keys: ServerKeys) {
+        *self.shared.servers.lock().unwrap_or_else(PoisonError::into_inner) = Some(keys);
     }
 
     /// What sends client packets plain from other tasks; it stops sending once the socket is closed.
@@ -274,7 +312,11 @@ async fn receive(socket: Arc<UdpSocket>, shared: Arc<Shared>, keys: Keys, receiv
             continue;
         }
         let opened = match sender {
-            SocketAddr::V4(v4) => open(u32::from(*v4.ip()), v4.port(), payload, &keys),
+            SocketAddr::V4(v4) => {
+                let ip = u32::from(*v4.ip());
+                let from_server = shared.server_key(ip).and_then(|key| open_from_server(sender, payload, key));
+                from_server.map(Opened::Incoming).or_else(|| open(ip, v4.port(), payload, &keys))
+            }
             SocketAddr::V6(_) => open_over_ipv6(sender, payload).map(Opened::Incoming),
         };
         match opened {
@@ -291,6 +333,16 @@ async fn receive(socket: Arc<UdpSocket>, shared: Arc<Shared>, keys: Keys, receiv
             None => {}
         }
     }
+}
+
+// What a server sends; none for anything else, as a client or a Kad node may share its address.
+fn open_from_server(from: SocketAddr, payload: &[u8], key: u32) -> Option<Incoming> {
+    let packet = if payload.first() == Some(&protocol::NAT) {
+        PrNatMessage::decode_datagram(payload).ok()?.to_packet()
+    } else {
+        datagram_obfuscation::decode_from_server(payload, key).ok()?.packet
+    };
+    matches!(packet.protocol(), protocol::NAT | protocol::EDONKEY).then_some(Incoming::Server { from, packet })
 }
 
 fn open(ip: u32, port: u16, payload: &[u8], keys: &Keys) -> Option<Opened> {

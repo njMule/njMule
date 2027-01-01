@@ -44,6 +44,7 @@ use crate::peer::peer_software;
 use crate::protocol::ed2k::client_messages::{FileStatus, PartStatus};
 use crate::protocol::ed2k::client_reasks;
 use crate::protocol::ed2k::hello::{self, Hello};
+use crate::protocol::ed2k::nat_traversal_messages::{OPTION_DIRECT_CALLBACK, OPTION_QUIC, OPTION_UTP};
 use crate::protocol::ed2k::server_datagrams::SourceQuery;
 use crate::protocol::ed2k::server_messages::{FoundSources, LOW_ID_LIMIT};
 use crate::protocol::ed2k::source_exchange as exchange;
@@ -87,6 +88,8 @@ pub const RECOVERY_WAIT: Duration = Duration::from_secs(30);
 /// Firewalled sources asked for at once, and how long a callback is awaited.
 pub const MAX_CALLBACKS: usize = 32;
 pub const CALLBACK_WAIT: Duration = Duration::from_secs(60);
+/// How long a firewalled source is awaited while we are firewalled too: the server tries one way after the other.
+pub const MEETING_WAIT: Duration = Duration::from_secs(210);
 /// A buddy or a firewalled source is asked for a callback this rarely at most: receivers drop more.
 pub const KAD_CALLBACK_GAP: Duration = Duration::from_secs(3 * 60);
 /// Sessions starting at once at most.
@@ -147,6 +150,23 @@ pub trait ServerLink {
     fn ask_sources(&mut self, file: &[u8; 16], size: u64) -> bool;
     /// Asks the server to have the LowID client `low_id` connect to us.
     fn request_callback(&mut self, low_id: u32) -> bool;
+    /// Whether, firewalled ourselves, we meet firewalled clients with the help of their servers.
+    fn meets_low_ids(&self) -> bool {
+        false
+    }
+    /// Meets a LowID client while we have a LowID too; false when no way leads to it.
+    /// [`DownloadManager::not_met`] tells when none did.
+    fn meet(&mut self, _source: &LowIdSource) -> bool {
+        false
+    }
+}
+
+/// A firewalled client, by its LowID and the server that gave it, none for ours.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LowIdSource {
+    pub server: Option<SocketAddrV4>,
+    pub low_id: u32,
+    pub user_hash: Option<[u8; 16]>,
 }
 
 /// Kad, as far as the downloads use it.
@@ -219,6 +239,8 @@ pub enum Action {
     Connect { address: SocketAddr, obfuscate_for: Option<[u8; 16]> },
     /// Resolve the host names of link sources; each address goes to [`DownloadManager::resolved`].
     Resolve { file: [u8; 16], hosts: Vec<ed2k_link::Source> },
+    /// The client on `link`, asked for sources, offers to be our Kad buddy.
+    BuddyOffered { link: LinkId, offer: exchange::BuddyOffer },
 }
 
 /// What the downloads tell the front ends.
@@ -260,7 +282,10 @@ struct Callback {
     crypt_options: u8,
     // How a firewalled Kad source is asked; none for one asked through the server.
     kad: Option<KadSource>,
+    // The server of a LowID source, none for ours.
+    server: Option<SocketAddrV4>,
     since: Instant,
+    wait: Duration,
     requested: bool,
 }
 
@@ -284,8 +309,10 @@ struct Client {
     session: Option<DownloadSession>,
     user_hash: Option<[u8; 16]>,
     crypt_options: u8,
-    // The id of a firewalled source on our server, reached only by callbacks; 0 otherwise.
+    // The id of a firewalled source on its server, reached only by callbacks; 0 otherwise.
     low_id: u32,
+    // That server, none for ours.
+    low_id_server: Option<SocketAddrV4>,
     next_ask: Instant,
     last_ask: Instant,
     asked: bool,
@@ -307,6 +334,8 @@ struct Client {
     pinged_at: Option<IpAddr>,
     pings: u32,
     unanswered_pings: u32,
+    // How others reach a firewalled source, as it told when it called us back.
+    reached: Option<Box<exchange::ExtendedSource>>,
     // How a source firewalled on Kad is asked to connect to us; none for any other source.
     kad: Option<KadSource>,
 }
@@ -393,8 +422,12 @@ pub struct DownloadManager {
     clients: IndexMap<SocketAddr, Client>,
     // The link of each session, to its client.
     links: HashMap<LinkId, SocketAddr>,
-    // Firewalled sources asked, through the server, to connect to us: by their LowID.
-    callbacks: IndexMap<u32, Callback>,
+    // Firewalled sources asked, through the server, to connect to us: by the address of their server, 0 for ours, and
+    // their LowID.
+    callbacks: IndexMap<(u32, u32), Callback>,
+    // Whether firewalled sources are met while we are firewalled too, and our server's address, as last seen.
+    meets_low_ids: bool,
+    our_server: u32,
     // Sources firewalled on Kad asked to connect to us, by their user hash, and when each buddy or source was last
     // asked.
     kad_callbacks: IndexMap<[u8; 16], Callback>,
@@ -468,6 +501,8 @@ impl DownloadManager {
             clients: IndexMap::new(),
             links: HashMap::new(),
             callbacks: IndexMap::new(),
+            meets_low_ids: false,
+            our_server: 0,
             kad_callbacks: IndexMap::new(),
             kad_callback_targets: HashMap::new(),
             random: StdRng::from_rng(&mut rand::rng()),
@@ -1052,7 +1087,7 @@ impl DownloadManager {
     }
 
     /// Sources a server found. A LowID source is asked through the server to connect to us, which needs a HighID of
-    /// ours.
+    /// ours, or that the server helps two firewalled clients to meet.
     pub fn found_sources(&mut self, found: &FoundSources, settings: &Settings, our_id: u32, ours: &Hello) {
         if self.queue.get(&found.file).is_none_or(|d| !d.is_active()) {
             return;
@@ -1063,8 +1098,10 @@ impl DownloadManager {
                 continue;
             }
             if source.is_low_id() {
-                if our_id >= LOW_ID_LIMIT && source.client_id != 0 {
-                    self.ask_callback(&found.file, source.client_id, source.user_hash, source.crypt_options, settings);
+                if (our_id >= LOW_ID_LIMIT || self.meets_low_ids) && source.client_id != 0 && source.client_id != our_id
+                {
+                    let asked = LowIdSource { server: None, low_id: source.client_id, user_hash: source.user_hash };
+                    self.ask_callback(&found.file, &asked, source.crypt_options, settings);
                 }
                 continue;
             }
@@ -1354,6 +1391,8 @@ impl DownloadManager {
         for (hash, part) in held {
             self.unhold(&hash, part, ours);
         }
+        self.meets_low_ids = server.meets_low_ids();
+        self.our_server = server.server_ip();
         self.send_callbacks(server, now);
         self.send_kad_callbacks(kad.as_deref_mut(), now);
         self.comment_filter = CommentFilter::of(&settings.comment_filter);
@@ -1674,8 +1713,8 @@ impl DownloadManager {
     }
 
     /// Sources of an active download that we spoke with, for other clients asking for sources: HighIDs with a known
-    /// user hash, and those at a public IPv6 address alone.
-    pub fn exchangeable(&self, hash: &[u8; 16]) -> Vec<exchange::Source> {
+    /// user hash, those at a public IPv6 address alone, and firewalled ones with the ways to them.
+    pub fn exchangeable(&self, hash: &[u8; 16]) -> Vec<exchange::ExtendedSource> {
         let (Some(entry), true) = (self.entries.get(hash), self.queue.get(hash).is_some_and(|d| d.is_active())) else {
             return Vec::new();
         };
@@ -1684,24 +1723,39 @@ impl DownloadManager {
             let Some(client) = self.clients.get(address) else {
                 continue;
             };
-            // A firewalled source passed on by its address would be tried in vain.
-            let firewalled = client.low_id != 0 || client.kad.is_some();
-            let Some(user_hash) = client.user_hash.filter(|_| source.parts.is_some() && !firewalled) else {
+            let Some(user_hash) = client.user_hash.filter(|_| source.parts.is_some()) else {
                 continue;
             };
+            if client.low_id != 0 || client.kad.is_some() {
+                // Its address alone would be tried in vain.
+                sources.extend(client.reached.as_deref().map(|reached| {
+                    let buddy = buddy_of(client).and_then(|route| {
+                        Some(exchange::BuddyRoute {
+                            ip: route.buddy_ip,
+                            udp_port: route.buddy_port,
+                            id: route.buddy_id?,
+                        })
+                    });
+                    exchange::ExtendedSource { route: exchange::Route { buddy, ..reached.route }, ..*reached }
+                }));
+                continue;
+            }
             match address.ip() {
-                IpAddr::V4(ip) => sources.push(exchange::Source {
-                    ip: u32::from(ip),
-                    low_id: 0,
-                    port: address.port(),
-                    server_ip: 0,
-                    server_port: 0,
-                    user_hash: Some(user_hash),
-                    crypt_options: client.crypt_options,
-                    ipv6: None,
-                }),
+                IpAddr::V4(ip) => sources.push(
+                    exchange::Source {
+                        ip: u32::from(ip),
+                        low_id: 0,
+                        port: address.port(),
+                        server_ip: 0,
+                        server_port: 0,
+                        user_hash: Some(user_hash),
+                        crypt_options: client.crypt_options,
+                        ipv6: None,
+                    }
+                    .into(),
+                ),
                 IpAddr::V6(ip) if ipv6::is_public(&ip) => {
-                    sources.push(exchange::Source::ipv6_only(ip, address.port(), Some(user_hash)));
+                    sources.push(exchange::Source::ipv6_only(ip, address.port(), Some(user_hash)).into());
                 }
                 IpAddr::V6(_) => {}
             }
@@ -2073,7 +2127,13 @@ impl DownloadManager {
                     self.with_session(&address, ours, |session, _| session.ask_sources(extended));
                 }
             }
-            Note::SourcesFound(answer) => self.sources_found(&address, &answer, ours),
+            Note::SourcesFound(answer) => {
+                let link = self.clients.get(&address).and_then(|c| c.session.as_ref()).and_then(DownloadSession::link);
+                if let (Some(offer), Some(link)) = (answer.offer, link.map(LinkHandle::id)) {
+                    self.actions.push(Action::BuddyOffered { link, offer });
+                }
+                self.sources_found(&address, &answer, ours);
+            }
             Note::NothingHere { has_file } => match self.another(&address, has_file, ours) {
                 Some(next) => self.with_session(&address, ours, |session, ctx| session.ask_for(next, ctx)),
                 None => self.with_session(&address, ours, |session, ctx| session.give_up(has_file, ctx)),
@@ -2143,7 +2203,7 @@ impl DownloadManager {
     }
 
     // The sources another client told of: those it may pass on and we can reach, IPv6 ones when we have IPv6 too.
-    fn sources_found(&mut self, from: &SocketAddr, answer: &exchange::Answer, ours: &Hello) {
+    fn sources_found(&mut self, from: &SocketAddr, answer: &exchange::ExtendedAnswer, ours: &Hello) {
         let Some(settings) = self.settings.clone() else {
             return;
         };
@@ -2155,14 +2215,17 @@ impl DownloadManager {
         }
         let our_ipv6 = ours.ipv6();
         let mut added = 0usize;
-        for told in &answer.sources {
+        for extended in &answer.sources {
+            let told = &extended.source;
             if told.user_hash == Some(ours.user_hash) || (told.ipv6.is_some() && told.ipv6 == our_ipv6) {
                 continue;
             }
             let address = if told.is_low_id() || told.is_ipv6_only() {
-                // Reached at its IPv6 address, when we have IPv6 too; a LowID would otherwise need a callback through
-                // its server, and ours may differ.
+                // Reached at its IPv6 address, when we have IPv6 too; else a LowID is asked to connect to us.
                 let Some(ipv6) = told.ipv6.filter(|_| our_ipv6.is_some() && told.port != 0) else {
+                    if told.is_low_id() {
+                        self.ask_told(&answer.file, extended, &settings, ours);
+                    }
                     continue;
                 };
                 if !self.allowed(IpAddr::V6(ipv6)) {
@@ -2191,6 +2254,62 @@ impl DownloadManager {
             }
         }
         tracing::debug!("{added} of {} sources from {from} are new", answer.sources.len());
+    }
+
+    // A firewalled source another client told us of is asked the simplest way: through our server with a HighID, by its
+    // Kad buddy or a datagram, or with the help of the server it is on when we are both firewalled.
+    fn ask_told(&mut self, file: &[u8; 16], told: &exchange::ExtendedSource, settings: &Settings, ours: &Hello) {
+        let source = &told.source;
+        let high_id = self.our_id >= LOW_ID_LIMIT;
+        let named = source.low_id != 0 && source.server_ip != 0 && source.server_port != 0;
+        let on_ours = source.server_ip == ours.server_ip;
+        if named && on_ours && source.low_id == self.our_id {
+            return;
+        }
+        let server = (!on_ours).then(|| SocketAddrV4::new(Ipv4Addr::from(source.server_ip), source.server_port));
+        let on_server = LowIdSource { server, low_id: source.low_id, user_hash: source.user_hash };
+        // Two firewalled clients meet by a buddy only when they go through their routers.
+        let meets = told.route.buddy.is_some() && source.crypt_options & (OPTION_UTP | OPTION_QUIC) != 0;
+        match self.kad_route(told, settings) {
+            _ if named && on_ours && high_id => {
+                self.ask_callback(file, &on_server, source.crypt_options, settings);
+            }
+            Some(kad) if high_id || meets || !named || !self.meets_low_ids => {
+                self.ask_kad_callback(file, &kad, settings);
+            }
+            _ if named && !high_id && self.meets_low_ids => {
+                self.ask_callback(file, &on_server, source.crypt_options, settings);
+            }
+            _ => {}
+        }
+    }
+
+    // A source told of as if Kad had found it: none without its address, and its buddy or a UDP port it is called at.
+    fn kad_route(&self, told: &exchange::ExtendedSource, settings: &Settings) -> Option<KadSource> {
+        let (source, route) = (&told.source, &told.route);
+        source.user_hash?;
+        let ip = Ipv4Addr::from(route.ip);
+        if !usable(route.ip, source.port, settings, self.our_id) || !self.allowed(IpAddr::V4(ip)) {
+            return None;
+        }
+        let direct = source.crypt_options & OPTION_DIRECT_CALLBACK != 0 && route.kad_port != 0;
+        let callback = match route.buddy.filter(|buddy| server_list::is_usable(buddy.ip)) {
+            Some(buddy) => KadCallback {
+                buddy_ip: buddy.ip,
+                buddy_port: buddy.udp_port,
+                buddy_id: Some(buddy.id),
+                udp_port: route.kad_port,
+            },
+            None if direct => KadCallback { buddy_ip: 0, buddy_port: 0, buddy_id: None, udp_port: route.kad_port },
+            None => return None,
+        };
+        Some(KadSource {
+            address: SocketAddrV4::new(ip, source.port),
+            user_hash: source.user_hash,
+            crypt_options: source.crypt_options,
+            callback: Some(callback),
+            ipv6: source.ipv6,
+        })
     }
 
     // The client has nothing for the download its session asks for: the next of its downloads that may have something,
@@ -2518,16 +2637,15 @@ impl DownloadManager {
         settings: &Settings,
         ours: &Hello,
     ) -> bool {
-        let wanted = self.callbacks.get(&hello.client_id).is_some_and(|callback| {
-            callback.requested
-                && hello.server_ip != 0
-                && hello.server_ip == server_ip
-                && callback.user_hash.is_none_or(|user| user == hello.user_hash)
+        let server = if hello.server_ip == server_ip { 0 } else { hello.server_ip };
+        let id = (server, hello.client_id);
+        let wanted = self.callbacks.get(&id).is_some_and(|callback| {
+            callback.requested && hello.server_ip != 0 && callback.user_hash.is_none_or(|user| user == hello.user_hash)
         });
         if !wanted {
             return false;
         }
-        let Some(callback) = self.callbacks.shift_remove(&hello.client_id) else {
+        let Some(callback) = self.callbacks.shift_remove(&id) else {
             return false;
         };
         self.called_back(link, hello, &callback, settings, ours)
@@ -2572,8 +2690,15 @@ impl DownloadManager {
                 client.low_id = 0;
                 client.kad = Some(follow_buddy(kad, hello));
             }
-            None => client.low_id = hello.client_id,
+            None => {
+                client.low_id = hello.client_id;
+                client.low_id_server = callback.server;
+            }
         }
+        client.reached = match link.remote().ip().to_canonical() {
+            IpAddr::V4(seen) => exchange::ExtendedSource::firewalled(hello, seen).map(Box::new),
+            IpAddr::V6(_) => None,
+        };
         client.user_hash = Some(hello.user_hash);
         client.crypt_options = callback.crypt_options;
         client.asked = true;
@@ -2650,25 +2775,28 @@ impl DownloadManager {
     }
 
     // Queues a callback request; one goes out each tick, and those not answered soon are dropped.
-    fn ask_callback(
-        &mut self,
-        file: &[u8; 16],
-        low_id: u32,
-        user_hash: Option<[u8; 16]>,
-        crypt: u8,
-        settings: &Settings,
-    ) {
+    fn ask_callback(&mut self, file: &[u8; 16], source: &LowIdSource, crypt: u8, settings: &Settings) {
+        let id = (source.server.map_or(0, |server| u32::from(*server.ip())), source.low_id);
         let full = self.entries.get(file).is_none_or(|e| e.sources.len() >= settings.max_sources_per_file);
-        if !suits_obfuscation(settings.obfuscation, crypt, user_hash)
+        if !suits_obfuscation(settings.obfuscation, crypt, source.user_hash)
             || self.callbacks.len() >= MAX_CALLBACKS
-            || self.callbacks.contains_key(&low_id)
+            || self.callbacks.contains_key(&id)
             || full
         {
             return;
         }
         let since = (self.clock)();
-        let callback = Callback { file: *file, user_hash, crypt_options: crypt, kad: None, since, requested: false };
-        self.callbacks.insert(low_id, callback);
+        let callback = Callback {
+            file: *file,
+            user_hash: source.user_hash,
+            crypt_options: crypt,
+            kad: None,
+            server: source.server,
+            since,
+            wait: CALLBACK_WAIT,
+            requested: false,
+        };
+        self.callbacks.insert(id, callback);
     }
 
     // Queues a callback request for a source firewalled on Kad, unless we talk with it already.
@@ -2696,7 +2824,9 @@ impl DownloadManager {
             user_hash: Some(user),
             crypt_options: source.crypt_options,
             kad: Some(source.clone()),
+            server: None,
             since: (self.clock)(),
+            wait: CALLBACK_WAIT,
             requested: false,
         };
         self.kad_callbacks.insert(user, callback);
@@ -2730,18 +2860,30 @@ impl DownloadManager {
     }
 
     fn send_callbacks(&mut self, server: &mut dyn ServerLink, now: Instant) {
-        self.callbacks.retain(|_, callback| now.saturating_duration_since(callback.since) < CALLBACK_WAIT);
-        let next = self.callbacks.iter().find(|(_, callback)| !callback.requested).map(|(low_id, _)| *low_id);
-        if let Some(low_id) = next {
-            if server.request_callback(low_id) {
-                if let Some(callback) = self.callbacks.get_mut(&low_id) {
-                    callback.requested = true;
-                    callback.since = now;
-                }
-            } else {
-                self.callbacks.shift_remove(&low_id);
-            }
+        self.callbacks.retain(|_, callback| now.saturating_duration_since(callback.since) < callback.wait);
+        let Some((id, callback)) = self.callbacks.iter_mut().find(|(_, callback)| !callback.requested) else {
+            return;
+        };
+        let id = *id;
+        let asked = if server.client_id() < LOW_ID_LIMIT {
+            callback.wait = MEETING_WAIT;
+            server.meet(&LowIdSource { server: callback.server, low_id: id.1, user_hash: callback.user_hash })
+        } else {
+            // Our server calls its own clients only.
+            callback.server.is_none() && server.request_callback(id.1)
+        };
+        if asked {
+            callback.requested = true;
+            callback.since = now;
+        } else {
+            self.callbacks.shift_remove(&id);
         }
+    }
+
+    /// No way led to a LowID source we wanted to meet: another may be tried in its place.
+    pub fn not_met(&mut self, server: SocketAddrV4, low_id: u32) {
+        let ip = u32::from(*server.ip());
+        self.callbacks.shift_remove(&(if ip == self.our_server { 0 } else { ip }, low_id));
     }
 
     // The clients asked for the download whose time has come are asked again.
@@ -2789,9 +2931,11 @@ impl DownloadManager {
             if client.low_id != 0 {
                 // Firewalled: asked again through the server, while it keeps the same LowID.
                 client.next_ask = instants::later(now, REASK_INTERVAL);
-                let (low_id, user_hash, crypt) = (client.low_id, client.user_hash, client.crypt_options);
-                if server.client_id() >= LOW_ID_LIMIT {
-                    self.ask_callback(&chosen, low_id, user_hash, crypt, settings);
+                let source =
+                    LowIdSource { server: client.low_id_server, low_id: client.low_id, user_hash: client.user_hash };
+                let crypt = client.crypt_options;
+                if server.client_id() >= LOW_ID_LIMIT || server.meets_low_ids() {
+                    self.ask_callback(&chosen, &source, crypt, settings);
                 }
                 continue;
             }
@@ -2866,6 +3010,7 @@ impl DownloadManager {
             user_hash: None,
             crypt_options: 0,
             low_id: 0,
+            low_id_server: None,
             next_ask: now,
             last_ask: now,
             asked: false,
@@ -2881,6 +3026,7 @@ impl DownloadManager {
             pinged_at: None,
             pings: 0,
             unanswered_pings: 0,
+            reached: None,
             kad: None,
         });
         client.sources.push(*hash);

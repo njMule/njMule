@@ -187,7 +187,9 @@ A client firewalled on both ports cannot be reached on Kad by itself. njMule the
 near the opposite of its Kad ID for a **buddy**: an open node that keeps a link to it and relays
 the callback requests of other clients, so that they can still download from you. It looks for one
 a few minutes after the firewall check, keeps a single buddy with pings, names it in the hello it
-sends to other clients, and lets it go once you are reachable again. The **Buddy** line of the Kad
+sends to other clients, and lets it go once you are reachable again. A client you are connected to
+may offer itself as your buddy too, with no search at all (see
+[NAT traversal](./nat-traversal.mdx#sources-other-clients-tell-of)). The **Buddy** line of the Kad
 view and of My Info tells the state.
 
 Open on both ports, njMule serves as the buddy of one firewalled node (**Buddy of a firewalled

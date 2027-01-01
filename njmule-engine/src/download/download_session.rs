@@ -109,7 +109,7 @@ pub enum Note {
         extended: bool,
     },
     /// The source told the sources it knows of a file the session asked it about.
-    SourcesFound(exchange::Answer),
+    SourcesFound(exchange::ExtendedAnswer),
     /// A download slot ended after delivering `payload` bytes; `by_peer` is true when the peer ended or timed out the
     /// slot rather than us closing it.
     SlotEnded {
@@ -602,12 +602,12 @@ impl DownloadSession {
             }
             extended::AICHANSWER => self.aich_answer(packet)?,
             extended::ANSWERSOURCES2 => {
-                let extended = self.peer.as_ref().is_some_and(Hello::supports_extended_source_exchange)
-                    && packet.reader().u8()? == exchange::EXTENDED_VERSION;
-                let answer = if extended {
-                    exchange::Answer::decode_extended(packet)?
-                } else {
-                    exchange::Answer::decode(packet)?
+                let extended = self.peer.as_ref().filter(|peer| peer.supports_extended_source_exchange());
+                let answer = match extended {
+                    Some(peer) if packet.reader().u8()? == exchange::EXTENDED_VERSION => {
+                        exchange::ExtendedAnswer::decode(packet, peer.supports_extxs_skiptags())?
+                    }
+                    _ => exchange::Answer::decode(packet)?.into(),
                 };
                 // Only answers we asked for, about a file we asked for.
                 if let Some(at) = self.sources_asked.iter().position(|file| *file == answer.file) {
@@ -964,7 +964,7 @@ impl DownloadSession {
         self.idle_since = None;
         self.release_blocks(ctx);
         if let Some(link) = self.link.take() {
-            link.close();
+            link.done();
         }
         self.notes.push(Note::Ended { outcome, reason: reason.to_owned() });
     }

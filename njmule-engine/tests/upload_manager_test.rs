@@ -25,7 +25,7 @@ use njmule_engine::peer::peer_link::{self, LinkEvent, LinkHandle, LinkId};
 use njmule_engine::protocol::ed2k::client_messages::{self, FileStatus, PartStatus, Range, RequestParts, SendingPart};
 use njmule_engine::protocol::ed2k::client_reasks::{self, Ack, Ping};
 use njmule_engine::protocol::ed2k::file_description;
-use njmule_engine::protocol::ed2k::hello::{Hello, Ours};
+use njmule_engine::protocol::ed2k::hello::{Hello, MISC2_DIRECT_UDP_CALLBACK, Ours};
 use njmule_engine::protocol::ed2k::low_id_messages::UdpCheckRequest;
 use njmule_engine::protocol::ed2k::source_exchange as exchange;
 use njmule_engine::protocol::io::PacketWriter;
@@ -82,7 +82,7 @@ struct Loop {
     shared: Arc<Mutex<HashMap<[u8; 16], SharedFile>>>,
     // Our downloads with their checked parts, and the sources each of them has.
     downloads: Arc<Mutex<HashMap<[u8; 16], Uploadable>>>,
-    download_sources: Arc<Mutex<Vec<exchange::Source>>>,
+    download_sources: Arc<Mutex<Vec<exchange::ExtendedSource>>>,
     visible: Arc<Mutex<Option<Vec<SharedFile>>>>,
     settings: Arc<Mutex<Settings>>,
     base: Instant,
@@ -324,7 +324,7 @@ struct Uploads {
     settings: Arc<Mutex<Settings>>,
     shared: Arc<Mutex<HashMap<[u8; 16], SharedFile>>>,
     downloads: Arc<Mutex<HashMap<[u8; 16], Uploadable>>>,
-    download_sources: Arc<Mutex<Vec<exchange::Source>>>,
+    download_sources: Arc<Mutex<Vec<exchange::ExtendedSource>>>,
     visible: Arc<Mutex<Option<Vec<SharedFile>>>>,
     // What a client got up to an answer.
     seen: Vec<Packet>,
@@ -340,6 +340,7 @@ struct Uploads {
     status: Option<FileStatus>,
     block: Option<SendingPart>,
     told_sources: Vec<exchange::Source>,
+    told_offer: Option<exchange::BuddyOffer>,
     priorities: Arc<Mutex<HashMap<[u8; 16], UploadPriority>>>,
     dir: tempfile::TempDir,
     clients: HashMap<u8, Downloader>,
@@ -391,6 +392,7 @@ impl Uploads {
             status: None,
             block: None,
             told_sources: Vec::new(),
+            told_offer: None,
             priorities: Arc::default(),
             dir: tempfile::tempdir().unwrap(),
             clients: HashMap::new(),
@@ -1298,14 +1300,38 @@ impl Uploads {
 
     fn given_the_download_has_sources(&self, count: u8) {
         *self.download_sources.lock().unwrap() =
-            (1..=count).map(|at| ipv4_source(Ipv4Addr::new(198, 51, 100, at), [100 + at; 16], None)).collect();
+            (1..=count).map(|at| ipv4_source(Ipv4Addr::new(198, 51, 100, at), [100 + at; 16], None).into()).collect();
     }
 
     fn given_the_download_has_an_ipv4_source_and_one_at_its_ipv6_address_alone(&self) {
         *self.download_sources.lock().unwrap() = vec![
-            ipv4_source(Ipv4Addr::new(198, 51, 100, 1), [101; 16], Some("2001:db8::60".parse().unwrap())),
-            exchange::Source::ipv6_only("2001:db8::61".parse().unwrap(), 4662, Some([102; 16])),
+            ipv4_source(Ipv4Addr::new(198, 51, 100, 1), [101; 16], Some("2001:db8::60".parse().unwrap())).into(),
+            exchange::Source::ipv6_only("2001:db8::61".parse().unwrap(), 4662, Some([102; 16])).into(),
         ];
+    }
+
+    fn given_the_download_has_an_ipv4_source_and_a_firewalled_one(&self) {
+        let firewalled = exchange::Source { low_id: 1234, ..ipv4_source(Ipv4Addr::UNSPECIFIED, [102; 16], None) };
+        *self.download_sources.lock().unwrap() =
+            vec![ipv4_source(Ipv4Addr::new(198, 51, 100, 1), [101; 16], None).into(), firewalled.into()];
+    }
+
+    async fn given_we_offer_to_be_a_buddy(&self) {
+        self.on_loop(|state| state.manager.set_buddy_offer(Some(OFFER))).await;
+    }
+
+    // Firewalled, on Kad and without a buddy, but for what `change` does.
+    async fn given_a_firewalled_client_on_kad_connected(&mut self, seed: u8, change: Change) {
+        let mut client = FirewalledClient { client_id: 1234, kad_port: 4672, misc_options2: 0, buddy_ip: 0 };
+        change(&mut client);
+        let FirewalledClient { client_id, kad_port, misc_options2, buddy_ip } = client;
+        let ours = Ours { nick: "firewalled", udp_port: kad_port, kad_port, misc_options1: 0, misc_options2 };
+        let hello = Hello::of([seed; 16], client_id, 5000 + u16::from(seed), &ours, 0, 0);
+        let hello = hello.with_extended_source_exchange();
+        let hello = if buddy_ip == 0 { hello } else { hello.with_buddy(buddy_ip, 4673) };
+        self.clients.insert(seed, Downloader::connect(self.port, &hello).await);
+        self.hellos.insert(seed, hello);
+        self.client = seed;
     }
 
     fn given_we_have_the_ipv6_address(&mut self, address: &str) {
@@ -1380,7 +1406,9 @@ impl Uploads {
         let client = self.clients.get_mut(&self.client).unwrap();
         client.send(&exchange::request_in_version(&file, exchange::EXTENDED_VERSION)).await;
         let seen = client.until(protocol::EMULE, extended::ANSWERSOURCES2).await;
-        self.told_sources = exchange::Answer::decode_extended(seen.last().unwrap()).unwrap().sources;
+        let answer = exchange::ExtendedAnswer::decode(seen.last().unwrap(), true).unwrap();
+        self.told_sources = answer.sources.iter().map(|told| told.source).collect();
+        self.told_offer = answer.offer;
     }
 
     async fn when_a_client_asks_for_it_and_for_unknown_files(&mut self, unknown: usize) {
@@ -1418,6 +1446,14 @@ impl Uploads {
         assert_eq!(self.told_sources.len(), count, "{why}");
     }
 
+    fn then_a_firewalled_source_is_told_as(&self, low_id: u32) {
+        assert!(self.told_sources.iter().any(|source| source.low_id == low_id), "{:?}", self.told_sources);
+    }
+
+    fn then_the_offer_told_is(&self, offer: Option<exchange::BuddyOffer>) {
+        assert_eq!(self.told_offer, offer);
+    }
+
     fn then_one_source_told_is_at(&self, ipv6: &str) {
         let alone: Vec<_> = self.told_sources.iter().filter(|source| source.is_ipv6_only()).collect();
         assert_eq!(alone.len(), 1);
@@ -1442,6 +1478,26 @@ impl Uploads {
         for seed in 1..=3 {
             self.ask(seed, file).await;
         }
+    }
+
+    async fn given_a_file_a_firewalled_client_waits_for(&mut self, low_id: u32) {
+        self.given_the_settings(1, 100);
+        self.given_the_shared_file("sought.bin", 3000, 18);
+        self.given_the_uploads_started().await;
+        let file = self.files["sought.bin"].hash;
+        self.client_of(1, 0).await;
+        self.ask(1, file).await;
+        self.client_of(2, low_id).await;
+        self.ask(2, file).await;
+        self.download = file;
+    }
+
+    async fn when_the_client_asks_for_the_file_and_its_sources_the_extended_way(&mut self) {
+        let file = self.download;
+        let client = self.clients.get_mut(&self.client).unwrap();
+        client.send(&client_messages::for_file(client::REQUESTFILENAME, &file)).await;
+        client.until(protocol::EDONKEY, client::REQFILENAMEANSWER).await;
+        self.when_the_client_asks_for_the_sources_of_the_download_the_extended_way().await;
     }
 
     async fn given_a_client_that_asked_for_another_file(&mut self) {
@@ -1849,6 +1905,18 @@ fn is_sending_part(packet: &Packet) -> bool {
 
 fn is_source_answer(packet: &Packet) -> bool {
     packet.protocol() == protocol::EMULE && packet.opcode() == extended::ANSWERSOURCES2
+}
+
+const OFFER: exchange::BuddyOffer = exchange::BuddyOffer { ip: 0xC633_6407, tcp_port: 4662, kad_port: 4672 };
+
+type Change = fn(&mut FirewalledClient);
+
+/// What the hello of a firewalled client says.
+struct FirewalledClient {
+    client_id: u32,
+    kad_port: u16,
+    misc_options2: u32,
+    buddy_ip: u32,
 }
 
 fn plain(nick: &str) -> Ours<'_> {
@@ -2374,6 +2442,73 @@ async fn should_leave_sources_at_an_ipv6_address_alone_out_for_a_client_not_taki
     uploads.when_the_client_asks_for_the_sources_of_the_download().await;
 
     uploads.then_the_sources_told_are(1, "only the IPv4 source");
+}
+
+#[tokio::test]
+async fn should_tell_of_firewalled_sources_the_extended_way() {
+    let mut uploads = Uploads::new();
+    uploads.given_a_download_with_only_its_last_part_checked("low.bin", 1000, 11);
+    uploads.given_the_download_has_an_ipv4_source_and_a_firewalled_one();
+    uploads.given_we_have_the_ipv6_address("2001:db8::99");
+    uploads.given_the_uploads_started().await;
+    uploads.given_a_client_taking_the_extended_source_exchange_connected(1).await;
+    uploads.given_the_client_told_the_download_has_only_its_last_part().await;
+
+    uploads.when_the_client_asks_for_the_sources_of_the_download_the_extended_way().await;
+
+    uploads.then_the_sources_told_are(2, "both");
+    uploads.then_a_firewalled_source_is_told_as(1234);
+}
+
+#[tokio::test]
+async fn should_leave_firewalled_sources_out_for_a_client_not_taking_the_extended_way() {
+    let mut uploads = Uploads::new();
+    uploads.given_a_download_with_only_its_last_part_checked("low.bin", 1000, 11);
+    uploads.given_the_download_has_an_ipv4_source_and_a_firewalled_one();
+    uploads.given_we_have_the_ipv6_address("2001:db8::99");
+    uploads.given_the_uploads_started().await;
+    uploads.given_a_client_connected(1).await;
+    uploads.given_the_client_told_the_download_has_only_its_last_part().await;
+
+    uploads.when_the_client_asks_for_the_sources_of_the_download().await;
+
+    uploads.then_the_sources_told_are(1, "only the IPv4 source");
+}
+
+#[tokio::test]
+async fn should_tell_of_a_firewalled_client_that_waits_for_the_file() {
+    let mut uploads = Uploads::new();
+    uploads.given_we_have_the_ipv6_address("2001:db8::99");
+    uploads.given_a_file_a_firewalled_client_waits_for(1234).await;
+    uploads.given_a_client_taking_the_extended_source_exchange_connected(4).await;
+
+    uploads.when_the_client_asks_for_the_file_and_its_sources_the_extended_way().await;
+
+    uploads.then_the_sources_told_are(2, "the client with the slot and the one waiting");
+    uploads.then_a_firewalled_source_is_told_as(1234);
+}
+
+#[tokio::test]
+async fn should_offer_to_be_the_buddy_of_a_firewalled_client_that_has_none() {
+    let cases: [(&str, Option<exchange::BuddyOffer>, Change); 5] = [
+        ("firewalled without a buddy", Some(OFFER), |_| {}),
+        ("reached at its address", None, |client| client.client_id = 0x0A0B_0C0D),
+        ("not on Kad", None, |client| client.kad_port = 0),
+        ("with a buddy", None, |client| client.buddy_ip = 0x0102_0304),
+        ("taking direct callbacks", None, |client| client.misc_options2 = MISC2_DIRECT_UDP_CALLBACK),
+    ];
+    for (why, offer, change) in cases {
+        let mut uploads = Uploads::new();
+        uploads.given_we_have_the_ipv6_address("2001:db8::99");
+        uploads.given_a_file_a_firewalled_client_waits_for(1234).await;
+        uploads.given_we_offer_to_be_a_buddy().await;
+        uploads.given_a_firewalled_client_on_kad_connected(4, change).await;
+
+        uploads.when_the_client_asks_for_the_file_and_its_sources_the_extended_way().await;
+
+        uploads.then_the_sources_told_are(2, why);
+        uploads.then_the_offer_told_is(offer);
+    }
 }
 
 #[tokio::test]

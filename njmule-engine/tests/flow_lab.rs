@@ -1229,8 +1229,9 @@ impl BlackBoxEngine {
         let dirs = AppDirectories::under_root(root).unwrap();
         fs::create_dir_all(&dirs.config).unwrap();
         let tcp_port = free_port::free_port();
-        fs::write(dirs.config.join("njmule.properties"), format!("net.tcpPort={tcp_port}\nsecurity.filterLan=false\n"))
-            .unwrap();
+        // Without Kad, whose port other tests may hold, and which changes what we log in with.
+        let preferences = format!("net.tcpPort={tcp_port}\nsecurity.filterLan=false\nnet.kad.enabled=false\n");
+        fs::write(dirs.config.join("njmule.properties"), preferences).unwrap();
         let log_path = root.join("engine.log");
         let mut child = Command::new(env!("CARGO_BIN_EXE_njmule"))
             .args([

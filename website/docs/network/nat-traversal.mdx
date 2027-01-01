@@ -72,25 +72,34 @@ you do (see below); they follow a change of obfuscation or proxy at once. Only
 clients that support it can use it; njMule does, so two njMule users behind routers can trade
 with each other.
 
-### Server-assisted NAT traversal and extended source exchange
+### Through an eD2K server
 
-In addition to Kad serving buddies, njMule implements the server-assisted NAT traversal and
-extended source exchange (`ExtSX`) extensions so firewalled clients can also meet through modern
-eD2K servers:
+With a LowID you can also meet other LowID clients with the help of their eD2K server, without a
+Kad buddy. njMule uses what the server says it can do, and goes on to the next way when one does not
+lead to the source within 45 seconds:
 
-- **Ordered path selection**: when connecting to a firewalled peer, njMule orders available
-  introducer paths automatically — same-server LowID hole punching (`0x60`/`0x61`/`0x62` with
-  token or HMAC-SHA256 authenticated `0x9F` UDP keepalives), `PR_NAT` (`0xF1`) IPv4/IPv6 UDP
-  rendezvous, same-server and foreign-server UDP/TCP NAT callbacks (`0xA6`/`0xA7`/`0x37`), Kad
-  serving buddies (with optional IPv6 endpoint TLV and `0xB2 0x04` fast failure frames), and
-  direct UDP callbacks for UDP-open sources.
-- **Split TCP/UDP NAT handling**: per-peer key IPs learned from extended server hole-punch notices
-  or peer address echoes (`0xAB`) keep UDP obfuscation working behind carrier-grade NATs that map
-  TCP and UDP to different public IPv4 addresses.
-- **Extended source exchange (`ExtSX`) & TCP buddy claiming**: clients advertising
-  `MOD_MISC_EXTXS_SKIPTAGS` exchange LowID reachability tags (direct address, UDP/Kad ports,
-  relay-safe serving buddy endpoints/IDs) and optional trailing buddy offers, allowing a firewalled
-  peer to claim a Kad buddy slot directly over an open TCP connection (`OP_BUDDYCLAIM`).
+| Way | Servers | What happens |
+|---|---|---|
+| Hole punching | those with the LowID hole punching extension | The server tells each client the address and UDP port of the other, learnt from small datagrams both send it every minute. |
+| Registry | those with a `PR_NAT` registry | Both clients register on the server's UDP registry, which tells each where the other is; some servers wake the source only when it is wanted. |
+| NAT callback | Lugdunum servers and others that take them | njMule asks the server over its obfuscated UDP port, and the source answers the same way. |
+| NAT callback from elsewhere | those that say so in their UDP status | As above for a source on **another** server of your list, which need not be the one you are connected to. |
+
+From there on it is as with a buddy: both open a hole in their router, and the connection runs over
+QUIC or uTP. Kad must be running, as all of this leaves from its UDP port, but it need not be
+connected.
+
+### Sources other clients tell of
+
+Clients that download the same file tell each other their sources. With those that take the
+extended source exchange (njMule does while Kad is connected or you have IPv6), firewalled sources
+go along with the ways to them: their server, their address and UDP ports, and their Kad buddy.
+njMule then asks such a source through your server when it is on the same one, else through its
+buddy or directly over UDP, else through its own server as above.
+
+An open client may also offer a firewalled one to be its buddy together with the sources. njMule
+makes such offers while both its ports are open and it has a place left, and takes one when it needs
+a buddy: the two become buddies at once over the connection they have, without a Kad search.
 
 ## What you see
 
@@ -108,10 +117,13 @@ the transfers as any other; nothing else changes.
 
 | Situation | Why |
 |---|---|
-| Kad is off | The meeting goes through Kad buddies, and the UDP port is Kad's. |
+| Kad is off | The UDP port is Kad's, also for the ways through an eD2K server. |
 | [Obfuscation](./obfuscation.mdx) is **Required** | These connections are not obfuscated the eD2K way, which **Required** forbids. |
 | A [proxy](./proxy.mdx) is set | The other client would see the proxy's address, not yours. |
 | You are reachable | A plain connection or a callback works, so none is needed. |
+
+The holes are opened over IPv4 only: clients that both have IPv6 connect over it instead (see
+[IPv6](./ipv6.mdx)).
 
 Forwarding your ports (see [Ports](./ports.mdx)) remains the better fix: a reachable client gets
 every source, not only those that support NAT traversal.

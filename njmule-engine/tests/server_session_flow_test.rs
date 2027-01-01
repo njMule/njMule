@@ -240,17 +240,28 @@ fn should_tell_in_the_capabilities_how_much_obfuscation_we_want() {
     let plain = server_messages::CAP_ZLIB
         | server_messages::CAP_NEWTAGS
         | server_messages::CAP_UNICODE
-        | server_messages::CAP_LARGEFILES
-        | server_messages::CAP_NAT_TRAVERSAL;
+        | server_messages::CAP_LARGEFILES;
     let supports = server_messages::CAP_SUPPORTS_CRYPT;
     let requests = server_messages::CAP_REQUESTS_CRYPT;
     let requires = server_messages::CAP_REQUIRES_CRYPT;
 
-    assert_eq!(server_session::capabilities(ObfuscationMode::Disabled), plain);
-    assert_eq!(server_session::capabilities(ObfuscationMode::Supported), plain | supports);
-    assert_eq!(server_session::capabilities(ObfuscationMode::Requested), plain | supports | requests);
-    assert_eq!(server_session::capabilities(ObfuscationMode::Required), plain | supports | requests | requires);
-    assert_eq!(server_session::capabilities(ObfuscationMode::Requested), 0x1719);
+    assert_eq!(server_session::capabilities(ObfuscationMode::Disabled, false), plain);
+    assert_eq!(server_session::capabilities(ObfuscationMode::Supported, false), plain | supports);
+    assert_eq!(server_session::capabilities(ObfuscationMode::Requested, false), plain | supports | requests);
+    assert_eq!(server_session::capabilities(ObfuscationMode::Required, false), plain | supports | requests | requires);
+    assert_eq!(server_session::capabilities(ObfuscationMode::Requested, false), 0x0719);
+}
+
+#[test]
+fn should_tell_in_the_capabilities_that_we_meet_firewalled_clients_only_while_we_do() {
+    let traversal =
+        server_messages::CAP_NAT_CALLBACK | server_messages::CAP_NATT_EXTENSION | server_messages::CAP_NAT_WAKE;
+
+    for (traverse, told) in [(false, 0), (true, traversal)] {
+        let capabilities = server_session::capabilities(ObfuscationMode::Supported, traverse);
+
+        assert_eq!(capabilities & traversal, told);
+    }
 }
 
 // Additional edge cases: the branches its other tests reach.

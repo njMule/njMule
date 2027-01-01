@@ -97,6 +97,21 @@ impl ServerPinger {
         Vec::new()
     }
 
+    /// Asks a server for its status now, which brings a new key for its obfuscated datagrams.
+    pub fn ping(&mut self, address: &Address, servers: &ServerList, random: &mut impl Rng) -> Vec<Effect> {
+        self.pending.retain(|_, pending| pending.sent.elapsed() <= ANSWER_TIMEOUT);
+        let target = servers.get(address).filter(|server| server.ip != 0).and_then(|server| {
+            let port = server.port.checked_add(PORT_OFFSET)?;
+            Some(SocketAddr::from((Ipv4Addr::from(server.ip), port)))
+        });
+        let Some(target) = target.filter(|_| !self.pending.contains_key(address)) else {
+            return Vec::new();
+        };
+        let challenge = CHALLENGE_BASE | u32::from(random.random::<u16>());
+        self.pending.insert(address.clone(), Pending { challenge, sent: Instant::now() });
+        vec![Effect::Send(target, server_datagrams::status_request(challenge))]
+    }
+
     /// A datagram from a server's UDP port: a status or a description we asked for.
     pub fn received(
         &mut self,

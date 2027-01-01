@@ -3,10 +3,11 @@
 
 //! The TCP links between Kad buddies.
 //!
-//! Firewalled, we dial all offering nodes in parallel and keep the first link whose hello matches; failed candidates
-//! are skipped for one hour. Open, we can serve multiple firewalled nodes simultaneously (bounded by configured or
-//! upload-capacity-tiered slots, at most one tenth of `max_connections`, and at most one buddy per IP), enforcing a
-//! 64 KiB/min relay byte budget per buddy, per-sender callback throttling, and a 30-minute cool-off for silent links.
+//! Firewalled, we dial all offering nodes in parallel and keep the first link whose hello matches, or claim the slot a
+//! client we are connected to offers; failed candidates are skipped for one hour. Open, we can serve multiple firewalled
+//! nodes simultaneously (bounded by configured or upload-capacity-tiered slots, at most one tenth of `max_connections`,
+//! and at most one buddy per IP), enforcing a 64 KiB/min relay byte budget per buddy, per-sender callback throttling, and
+//! a 30-minute cool-off for silent links.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
@@ -22,7 +23,9 @@ use crate::peer::peer_link::{LinkHandle, LinkId};
 use crate::protocol::ed2k::client_reasks::{Relayed, ThroughBuddy};
 use crate::protocol::ed2k::hello::Hello;
 use crate::protocol::ed2k::low_id_messages::{self, Callback};
-use crate::protocol::ed2k::nat_traversal_messages::{Forward, Rendezvous};
+use crate::protocol::ed2k::nat_traversal_messages::{
+    FAIL_NO_SUCH_BUDDY, FAIL_RATE_LIMITED, FailureFrame, Forward, Rendezvous,
+};
 use crate::protocol::ed2k::server_nat_messages::{BuddyClaim, BuddyRefuseReason};
 use crate::protocol::packet::opcodes::{client_udp, extended};
 use crate::protocol::packet::{Packet, protocol};
@@ -47,6 +50,9 @@ pub const RELAY_GAP: Duration = Duration::from_secs(30);
 /// A candidate that failed to dial or complete the hello handshake is skipped for 1 hour.
 pub const FAILED_CANDIDATE_COOLDOWN: Duration = Duration::from_secs(60 * 60);
 
+/// A client that offered to be our buddy answers our claim within this long.
+pub const CLAIM_WAIT: Duration = Duration::from_secs(30);
+
 /// A served buddy that stays silent for at least 15 minutes gets a 30-minute cool-off when its link drops.
 pub const SILENT_BUDDY_AGE: Duration = Duration::from_secs(15 * 60);
 pub const SILENT_BUDDY_COOL_OFF: Duration = Duration::from_secs(30 * 60);
@@ -61,6 +67,7 @@ const MAX_RELAYED: usize = 512;
 const MAX_OFFERS: usize = 10;
 // Total pending claims kept at once; a further one evicts the oldest so forged UDP requests cannot lock out real peers.
 const MAX_PENDING_CLAIMS: usize = 64;
+const HASH_LENGTH: usize = 16;
 const RELAY_WINDOW: Duration = Duration::from_secs(60);
 
 pub type Clock = Box<dyn Fn() -> Instant + Send>;
@@ -116,6 +123,15 @@ pub enum BuddyAction {
     Rendezvous { from: SocketAddr, rendezvous: Rendezvous },
 }
 
+/// What became of a client datagram for a node we serve.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Relay {
+    Passed,
+    Dropped,
+    /// The sender waits for the node to meet it, which will not be: it is told so.
+    Refused(FailureFrame),
+}
+
 /// A node that offered to be our buddy.
 #[derive(Debug, Clone, Copy)]
 struct Offer {
@@ -139,6 +155,13 @@ struct Connecting {
     attempt: u64,
     offer: Offer,
     link: Option<LinkHandle>,
+}
+
+/// The slot claimed over `link`, until its answer.
+struct Claiming {
+    link: LinkHandle,
+    offer: Offer,
+    since: Instant,
 }
 
 /// One firewalled node we currently serve as its buddy.
@@ -221,6 +244,7 @@ pub struct BuddyLink {
     // Firewalled side: our active buddy link and parallel dial attempts.
     connecting: Vec<Connecting>,
     next_attempt: u64,
+    claiming: Option<Claiming>,
     link: Option<LinkHandle>,
     buddy: Option<(u32, u16)>,
     next_ping: Instant,
@@ -243,6 +267,7 @@ impl BuddyLink {
             known,
             connecting: Vec::new(),
             next_attempt: 1,
+            claiming: None,
             link: None,
             buddy: None,
             next_ping: now,
@@ -316,7 +341,7 @@ impl BuddyLink {
         {
             return false;
         }
-        link.set_timeout(LINK_TIMEOUT);
+        link.keep(LINK_TIMEOUT);
         let next_pong = instants::later(expected.since, PONG_GAP);
         self.served.insert(expected.buddy_id, ServedBuddy::new(link.clone(), at, now, next_pong));
         tracing::info!("Kad: serving buddy {} ({}/{})", link.remote(), self.served.len(), self.served_limit);
@@ -324,38 +349,42 @@ impl BuddyLink {
     }
 
     /// Relays to the served node named in `through_buddy` the re-ask a client at `ip` and UDP `port` sent us.
-    pub fn relay_reask(&mut self, ip: u32, port: u16, through_buddy: &Packet) -> bool {
-        if self.served.is_empty()
-            || through_buddy.payload().len() > usize::try_from(MAX_REASK_CALLBACK_UDP_SIZE).unwrap_or(usize::MAX)
-        {
-            return false;
+    pub fn relay_reask(&mut self, ip: u32, port: u16, through_buddy: &Packet) -> Relay {
+        if through_buddy.payload().len() > usize::try_from(MAX_REASK_CALLBACK_UDP_SIZE).unwrap_or(usize::MAX) {
+            return Relay::Dropped;
         }
         let reask = match ThroughBuddy::decode(through_buddy) {
             Ok(reask) => reask,
             Err(e) => {
                 tracing::debug!("Bad re-ask through us from {}: {e}", Ipv4Addr::from(ip));
-                return false;
+                return Relay::Dropped;
             }
         };
-        let buddy_id = UInt128::from_big_endian(reask.buddy_id);
-        let Some(served) = self.served.get_mut(&buddy_id) else {
-            return false;
+        let refused = |reason| match reask.ping.payload().split_at_checked(HASH_LENGTH) {
+            Some((file, [client_udp::RENDEZVOUS, ..])) if file == [0; HASH_LENGTH] => {
+                Relay::Refused(FailureFrame { id: reask.buddy_id, reason })
+            }
+            _ => Relay::Dropped,
+        };
+        let Some(served) = self.served.get_mut(&UInt128::from_big_endian(reask.buddy_id)) else {
+            return refused(FAIL_NO_SUCH_BUDDY);
         };
         let now = (self.clock)();
         served.prune_windows(now);
-        let last = served.relayed_reasks.get(&(ip, port)).copied();
-        if last.is_some_and(|at| now.saturating_duration_since(at) < RELAY_GAP)
-            || (last.is_none() && served.relayed_reasks.len() >= MAX_RELAYED)
-        {
-            return false;
+        if served.relayed_reasks.contains_key(&(ip, port)) {
+            return Relay::Dropped;
         }
-        let relayed_size = relayed_reask_size(u32::try_from(through_buddy.payload().len()).unwrap_or(u32::MAX), false);
-        if !served.try_charge_bytes(relayed_size, now) {
-            return false;
+        let size = relayed_reask_size(u32::try_from(through_buddy.payload().len()).unwrap_or(u32::MAX), false);
+        if served.relayed_reasks.len() >= MAX_RELAYED || !served.try_charge_bytes(size, now) {
+            return refused(FAIL_RATE_LIMITED);
         }
         served.relayed_reasks.insert((ip, port), now);
         served.had_activity = true;
-        served.link.send(Relayed { requester_ip: ip, requester_port: port, ping: reask.ping }.encode())
+        if served.link.send(Relayed { requester_ip: ip, requester_port: port, ping: reask.ping.clone() }.encode()) {
+            Relay::Passed
+        } else {
+            refused(FAIL_NO_SUCH_BUDDY)
+        }
     }
 
     /// Runs every second: pings our buddy and expires stale claims, cool-offs and relay windows.
@@ -364,6 +393,9 @@ impl BuddyLink {
         self.forget_stale(now);
         for served in self.served.values_mut() {
             served.prune_windows(now);
+        }
+        if self.claiming.as_ref().is_some_and(|claim| now.saturating_duration_since(claim.since) >= CLAIM_WAIT) {
+            self.claim_failed("no answer");
         }
         if self.link.is_some() && now >= self.next_ping {
             self.next_ping = instants::later(now, PING_EVERY);
@@ -404,19 +436,67 @@ impl BuddyLink {
         let (offer, Some(handle)) = (connecting.offer, connecting.link) else {
             return;
         };
-        // First candidate to succeed wins; close every other parallel dial attempt.
+        let udp_port = hello.udp_port();
+        self.found(handle, Offer { udp_port: if udp_port != 0 { udp_port } else { offer.udp_port }, ..offer });
+    }
+
+    // First candidate to succeed wins; every other dial attempt is closed, and a claim forgotten.
+    fn found(&mut self, link: LinkHandle, offer: Offer) {
         for other in self.connecting.drain(..) {
             if let Some(other_link) = other.link {
                 other_link.close();
             }
         }
-        tracing::info!("Kad: {} is our buddy", handle.remote());
-        handle.set_timeout(LINK_TIMEOUT);
-        self.link = Some(handle);
-        let udp_port = hello.udp_port();
-        self.buddy = Some((offer.ip, if udp_port != 0 { udp_port } else { offer.udp_port }));
+        self.claiming = None;
+        tracing::info!("Kad: {} is our buddy", link.remote());
+        link.keep(LINK_TIMEOUT);
+        self.link = Some(link);
+        self.buddy = Some((offer.ip, offer.udp_port));
         self.next_ping = instants::later((self.clock)(), PING_EVERY);
         self.actions.push(BuddyAction::BuddyConnected { ip: offer.ip, tcp_port: offer.tcp_port });
+    }
+
+    /// Claims the slot the client on `link`, which said `hello`, offers us, by the id our buddy knows us by; false when
+    /// none is wanted or it failed lately.
+    pub fn claim(&mut self, link: &LinkHandle, hello: &Hello, kad_port: u16, buddy_id: [u8; 16]) -> bool {
+        let IpAddr::V4(ip) = link.remote().ip().to_canonical() else {
+            return false;
+        };
+        let udp_port = if hello.udp_port() != 0 { hello.udp_port() } else { kad_port };
+        let offer = Offer { ip: u32::from(ip), tcp_port: hello.listen_port(), udp_port, user_hash: hello.user_hash };
+        if self.state() != BuddyState::None
+            || udp_port == 0
+            || self.is_failed_candidate(offer.ip)
+            || !link.send(BuddyClaim::Claim(buddy_id).encode())
+        {
+            return false;
+        }
+        tracing::debug!("Kad: claiming the buddy slot of {}", link.remote());
+        self.claiming = Some(Claiming { link: link.clone(), offer, since: (self.clock)() });
+        true
+    }
+
+    /// The client on `link` answered our claim.
+    pub fn claim_answered(&mut self, link: LinkId, accepted: bool) {
+        if !self.is_claiming(link) {
+            return;
+        }
+        if !accepted {
+            self.claim_failed("refused");
+        } else if let Some(claiming) = self.claiming.take() {
+            self.found(claiming.link, claiming.offer);
+        }
+    }
+
+    fn is_claiming(&self, link: LinkId) -> bool {
+        self.claiming.as_ref().is_some_and(|claiming| claiming.link.id() == link)
+    }
+
+    fn claim_failed(&mut self, reason: &str) {
+        if let Some(claiming) = self.claiming.take() {
+            tracing::debug!("Kad: no buddy slot from {}: {reason}", claiming.link.remote());
+            self.failed_candidates.insert(claiming.offer.ip, (self.clock)());
+        }
     }
 
     /// A packet for the buddy side from the client on `link`.
@@ -450,45 +530,38 @@ impl BuddyLink {
         }
     }
 
-    /// Handles an incoming `OP_BUDDYCLAIM` (`0xBD`) on an already-open TCP link from a LowID peer.
-    ///
-    /// When `we_are_open` is false, refuses with [`BuddyRefuseReason::NotEligible`]. When the peer's IP already holds
-    /// a served slot, refuses with [`BuddyRefuseReason::AlreadyServed`]. When all served slots are full or the IP is
-    /// in silent cool-off, refuses with [`BuddyRefuseReason::Busy`]. Otherwise accepts the claim and starts serving
-    /// the peer immediately on `link`.
-    pub fn handle_tcp_buddy_claim(
-        &mut self,
-        link: LinkHandle,
-        peer_ip: u32,
-        claim: BuddyClaim,
-        we_are_open: bool,
-    ) -> BuddyClaim {
-        let BuddyClaim::Claim(raw_id) = claim else {
-            return BuddyClaim::Refuse(BuddyRefuseReason::NotEligible);
+    /// The firewalled client on `link` claims the slot we offered it, to be known by `buddy_id`. It is told whether we
+    /// serve it, which we do not when it is not `eligible`.
+    pub fn claimed(&mut self, link: &LinkHandle, buddy_id: [u8; 16], eligible: bool) -> BuddyClaim {
+        let answer = match self.serve(link, UInt128::from_big_endian(buddy_id), eligible) {
+            Ok(()) => BuddyClaim::Accept,
+            Err(reason) => BuddyClaim::Refuse(reason),
         };
-        if !we_are_open {
-            let reply = BuddyClaim::Refuse(BuddyRefuseReason::NotEligible);
-            link.send(reply.encode());
-            return reply;
+        link.send(answer.encode());
+        answer
+    }
+
+    fn serve(&mut self, link: &LinkHandle, buddy_id: UInt128, eligible: bool) -> Result<(), BuddyRefuseReason> {
+        let IpAddr::V4(ip) = link.remote().ip().to_canonical() else {
+            return Err(BuddyRefuseReason::NotEligible);
+        };
+        if !eligible {
+            return Err(BuddyRefuseReason::NotEligible);
         }
+        let ip = u32::from(ip);
         let now = (self.clock)();
         self.forget_stale(now);
-        let buddy_id = UInt128::from_big_endian(raw_id);
-        if self.served.contains_key(&buddy_id) || self.served.values().any(|s| s.ip == peer_ip) {
-            let reply = BuddyClaim::Refuse(BuddyRefuseReason::AlreadyServed);
-            link.send(reply.encode());
-            return reply;
+        if self.served.contains_key(&buddy_id) || self.served.values().any(|served| served.ip == ip) {
+            return Err(BuddyRefuseReason::AlreadyServed);
         }
-        if self.served.len() >= self.served_limit || self.is_in_silent_cool_off(peer_ip, now) {
-            let reply = BuddyClaim::Refuse(BuddyRefuseReason::Busy);
-            link.send(reply.encode());
-            return reply;
+        if !self.can_serve_another() || self.is_in_silent_cool_off(ip, now) {
+            return Err(BuddyRefuseReason::Busy);
         }
-        link.set_timeout(LINK_TIMEOUT);
-        let reply = BuddyClaim::Accept;
-        link.send(reply.encode());
-        self.served.insert(buddy_id, ServedBuddy::new(link, peer_ip, now, now));
-        reply
+        self.expected.retain(|expected| expected.ip != ip && expected.buddy_id != buddy_id);
+        link.keep(LINK_TIMEOUT);
+        self.served.insert(buddy_id, ServedBuddy::new(link.clone(), ip, now, now));
+        tracing::info!("Kad: serving buddy {} ({}/{})", link.remote(), self.served.len(), self.served_limit);
+        Ok(())
     }
 
     /// `link` is closed.
@@ -497,6 +570,10 @@ impl BuddyLink {
             tracing::info!("Kad: buddy link closed{}", reason.map(|r| format!(": {r}")).unwrap_or_default());
             self.link = None;
             self.buddy = None;
+            return;
+        }
+        if self.is_claiming(link) {
+            self.claim_failed(reason.unwrap_or("closed before the answer"));
             return;
         }
         if let Some(pos) = self.connecting.iter().position(|c| c.link.as_ref().is_some_and(|h| h.id() == link)) {
@@ -593,7 +670,7 @@ impl Buddies for BuddyLink {
     fn state(&self) -> BuddyState {
         if self.link.is_some() {
             BuddyState::Connected
-        } else if !self.connecting.is_empty() {
+        } else if !self.connecting.is_empty() || self.claiming.is_some() {
             BuddyState::Connecting
         } else if !self.served.is_empty() {
             BuddyState::Serving
@@ -619,7 +696,7 @@ impl Buddies for BuddyLink {
     }
 
     fn can_serve_another(&self) -> bool {
-        self.link.is_none() && self.connecting.is_empty() && self.served.len() < self.served_limit
+        matches!(self.state(), BuddyState::None | BuddyState::Serving) && self.served.len() < self.served_limit
     }
 
     fn is_failed_candidate(&self, ip: u32) -> bool {
@@ -693,6 +770,7 @@ impl Buddies for BuddyLink {
 
     fn release(&mut self) {
         self.expected.clear();
+        self.claiming = None;
         for connecting in self.connecting.drain(..) {
             if let Some(link) = connecting.link {
                 link.close();

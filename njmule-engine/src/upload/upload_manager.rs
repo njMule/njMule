@@ -25,7 +25,8 @@ use crate::protocol::ed2k::client_reasks::{self, Ack};
 use crate::protocol::ed2k::file_description;
 use crate::protocol::ed2k::hello::{self, Hello};
 use crate::protocol::ed2k::low_id_messages::UdpCheckRequest;
-use crate::protocol::ed2k::source_exchange as exchange;
+use crate::protocol::ed2k::server_messages::LOW_ID_LIMIT;
+use crate::protocol::ed2k::source_exchange::{self as exchange, BuddyOffer, ExtendedAnswer, ExtendedSource};
 use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
@@ -168,7 +169,7 @@ type PowerShared = Box<dyn Fn(&[u8; 16]) -> bool + Send>;
 pub use crate::upload::upload_session::Find;
 /// The sources of a file we download, to tell clients asking for them: none for a file we do not download, the
 /// sources of a running download (the list empty while it waits).
-pub type Sources<'a> = &'a dyn Fn(&[u8; 16]) -> Option<Vec<exchange::Source>>;
+pub type Sources<'a> = &'a dyn Fn(&[u8; 16]) -> Option<Vec<exchange::ExtendedSource>>;
 
 /// What clients that run Kad tell our Kad node over their upload connections, from their IPv4 address (in the order the
 /// network gives it).
@@ -261,6 +262,8 @@ impl Slot {
 pub struct UploadManager {
     // When each client, by its address and the port it listens on, was last told sources.
     sources_answered: HashMap<(IpAddr, u16), Instant>,
+    // What a firewalled client that asks for sources is offered, while we may be its Kad buddy.
+    buddy_offer: Option<BuddyOffer>,
     sessions: HashMap<LinkId, UploadSession>,
     // The clients waiting for a slot, by user hash.
     waiting: IndexMap<[u8; 16], Client>,
@@ -314,6 +317,7 @@ impl UploadManager {
     pub fn new(reads: UnboundedSender<BlockRead>, credits: Credits, settings: Settings) -> Self {
         Self {
             sources_answered: HashMap::new(),
+            buddy_offer: None,
             sessions: HashMap::new(),
             waiting: IndexMap::new(),
             slots: Vec::new(),
@@ -369,6 +373,11 @@ impl UploadManager {
     }
 
     /// Installs the persistent store for saved upload queue waiting times.
+    /// Offers firewalled clients that ask for sources to be their Kad buddy, or no longer.
+    pub fn set_buddy_offer(&mut self, offer: Option<BuddyOffer>) {
+        self.buddy_offer = offer;
+    }
+
     pub fn set_wait_times(&mut self, wait_times: WaitTimes) {
         self.wait_times = wait_times;
         if !self.settings.save_wait_time {
@@ -1147,8 +1156,8 @@ impl UploadManager {
     }
 
     // A client that asked for the file on this connection is told its other sources: those of our download, else the
-    // clients that wait for or download it from us, not more often than a rare file needs. IPv6 sources only the
-    // extended way, LAN and loopback ones only within the client's network.
+    // clients that wait for or download it from us, not more often than a rare file needs. Firewalled and IPv6 sources
+    // only the extended way, LAN and loopback ones only within the client's network.
     fn answer_sources(
         &mut self,
         id: LinkId,
@@ -1183,22 +1192,21 @@ impl UploadManager {
             told = self.uploaders(&request.file);
         }
         let extended = peer.supports_extended_source_exchange() && ours.supports_extended_source_exchange();
-        told.retain(|source| {
-            (extended || !source.is_ipv6_only())
-                && source.user_hash != Some(peer.user_hash)
-                && (source.is_ipv6_only() || crate::download::download_manager::passes_on(source.ip, ip))
+        told.retain(|ExtendedSource { source, .. }| {
+            source.user_hash != Some(peer.user_hash)
+                && if source.ip == 0 { extended } else { crate::download::download_manager::passes_on(source.ip, ip) }
         });
-        if told.is_empty() {
+        let offer = self.buddy_offer.filter(|_| extended && wants_buddy(&peer, ip));
+        if told.is_empty() && offer.is_none() {
             return;
         }
         self.sources_answered.insert(asker, now);
-        told.truncate(exchange::MAX_SOURCES);
-        let version = request.version.min(exchange::VERSION);
+        told.truncate(exchange::MAX_SOURCES.saturating_sub(usize::from(offer.is_some())));
         let answer = if extended {
-            exchange::Answer { version: exchange::EXTENDED_VERSION, file: request.file, sources: told }
-                .encode_extended()
+            ExtendedAnswer { file: request.file, sources: told, offer }.encode(peer.supports_extxs_skiptags())
         } else {
-            exchange::Answer { version, file: request.file, sources: told }.encode()
+            let sources = told.iter().map(|told| told.source).collect();
+            exchange::Answer { version: request.version.min(exchange::VERSION), file: request.file, sources }.encode()
         };
         let Ok(answer) = answer else {
             return;
@@ -1211,24 +1219,29 @@ impl UploadManager {
     }
 
     // The clients waiting for or downloading the file from us, which a client asking for sources may be told.
-    fn uploaders(&self, file: &[u8; 16]) -> Vec<exchange::Source> {
+    fn uploaders(&self, file: &[u8; 16]) -> Vec<ExtendedSource> {
         self.waiting
             .values()
             .chain(self.slots.iter().map(|slot| &slot.client))
-            .filter(|client| client.file == *file && !client.low_id)
+            .filter(|client| client.file == *file)
             .filter_map(|client| match client.ip {
-                IpAddr::V4(ip) => Some(exchange::Source {
-                    ip: u32::from(ip),
-                    low_id: 0,
-                    port: client.port,
-                    server_ip: 0,
-                    server_port: 0,
-                    user_hash: Some(client.user_hash),
-                    crypt_options: 0,
-                    ipv6: None,
-                }),
+                IpAddr::V4(ip) if client.low_id => ExtendedSource::firewalled(&client.hello, ip),
+                _ if client.low_id => None,
+                IpAddr::V4(ip) => Some(
+                    exchange::Source {
+                        ip: u32::from(ip),
+                        low_id: 0,
+                        port: client.port,
+                        server_ip: 0,
+                        server_port: 0,
+                        user_hash: Some(client.user_hash),
+                        crypt_options: 0,
+                        ipv6: None,
+                    }
+                    .into(),
+                ),
                 IpAddr::V6(ip) if ipv6::is_public(&ip) => {
-                    Some(exchange::Source::ipv6_only(ip, client.port, Some(client.user_hash)))
+                    Some(exchange::Source::ipv6_only(ip, client.port, Some(client.user_hash)).into())
                 }
                 IpAddr::V6(_) => None,
             })
@@ -1349,7 +1362,7 @@ impl UploadManager {
     fn end_slot(&mut self, link: LinkId) {
         self.slot_gone(link);
         if let Some(session) = self.sessions.get(&link) {
-            session.link().close();
+            session.link().done();
         }
     }
 
@@ -1860,6 +1873,16 @@ fn state(client: &Client, sent: Option<u64>, rate: u64, now: Instant) -> UploadS
         rate,
         waited: client.waited(now),
     }
+}
+
+// A client only a buddy makes reachable, on Kad and without one.
+fn wants_buddy(peer: &Hello, ip: IpAddr) -> bool {
+    peer.supports_extxs_skiptags()
+        && (1..LOW_ID_LIMIT).contains(&peer.client_id)
+        && peer.kad_port() != 0
+        && peer.buddy_ip() == 0
+        && !peer.supports_direct_callback()
+        && ip.to_canonical().is_ipv4()
 }
 
 fn unix_now() -> u64 {
