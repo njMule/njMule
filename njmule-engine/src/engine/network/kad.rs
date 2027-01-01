@@ -49,7 +49,7 @@ use crate::persist::format::nodes_dat;
 use crate::protocol::ed2k::client_reasks::Relayed;
 use crate::protocol::ed2k::hello::Hello;
 use crate::protocol::ed2k::low_id_messages::{Callback, DirectCallbackRequest, UdpCheckRequest};
-use crate::protocol::ed2k::nat_traversal_messages::{OPTION_QUIC, OPTION_UTP};
+use crate::protocol::ed2k::nat_traversal_messages::{OPTION_QUIC, OPTION_UTP, Rendezvous};
 use crate::protocol::ed2k::server_messages::LOW_ID_LIMIT;
 use crate::protocol::ed2k::server_nat_messages::BuddyClaim;
 use crate::protocol::ed2k::source_exchange::BuddyOffer;
@@ -246,13 +246,17 @@ impl KadLink for KadFinding<'_> {
     }
 
     // Clients do not obfuscate their datagrams over IPv6.
-    fn send_datagram(&mut self, to: SocketAddr, packet: &Packet, obfuscate_for: Option<[u8; 16]>) {
+    fn send_datagram(&mut self, to: SocketAddr, packet: &Packet, obfuscate_for: Option<[u8; 16]>) -> bool {
+        if packet.opcode() == client_udp::REASKCALLBACKUDP && !self.relays(to, packet) {
+            return false;
+        }
         match to {
             SocketAddr::V4(v4) => {
                 self.socket.send_client(u32::from(*v4.ip()), v4.port(), packet, obfuscate_for, self.our_ip);
             }
             SocketAddr::V6(_) => self.socket.send_client_to(to, packet),
         }
+        true
     }
 
     // Through the buddy of the source, plain; or straight to its Kad port, obfuscated when either side asks for it.
@@ -317,6 +321,14 @@ impl KadLink for KadFinding<'_> {
 }
 
 impl KadFinding<'_> {
+    // Whether the buddy at `to` has room for one more re-ask to the client it serves, which names it first.
+    fn relays(&mut self, to: SocketAddr, packet: &Packet) -> bool {
+        let size = u32::try_from(packet.payload().len()).unwrap_or(u32::MAX);
+        packet.reader().hash16().is_ok_and(|buddy_id| {
+            self.relay_budget.try_charge(to.ip(), buddy_id, RelayRequest::ReaskCallback, size, Instant::now())
+        })
+    }
+
     fn meets_through_routers(&self, source: &KadSource) -> bool {
         self.calling.through_routers
             && source.crypt_options & (OPTION_UTP | OPTION_QUIC) != 0
@@ -325,7 +337,7 @@ impl KadFinding<'_> {
 
     // The connection, when it opens, comes as a callback would, through the greetings.
     fn rendezvous(
-        &self,
+        &mut self,
         traversal: &NatTraversal,
         source: &KadSource,
         route: &KadCallback,
@@ -337,6 +349,11 @@ impl KadFinding<'_> {
             return false;
         };
         if route.udp_port == 0 || (self.calling.blocked)(ip) || (self.calling.banned)(route.buddy_ip) {
+            return false;
+        }
+        let relay = IpAddr::V4(Ipv4Addr::from(route.buddy_ip));
+        let size = Rendezvous::THROUGH_BUDDY_SIZE;
+        if !self.relay_budget.try_charge(relay, buddy_id, RelayRequest::ReaskCallback, size, Instant::now()) {
             return false;
         }
         let our_ip = if self.node.public_ip() != 0 { self.node.public_ip() } else { self.calling.public_ip };
@@ -1331,6 +1348,9 @@ impl Network {
             self.start_kad();
             return;
         };
+        if let Err(e) = running.node.save_buddy_store() {
+            tracing::debug!("Cannot save the remembered buddies: {e}");
+        }
         running.node.close();
         running.relay.close();
         let ticks = self.ticks.clone();

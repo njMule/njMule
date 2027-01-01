@@ -181,8 +181,8 @@ pub trait KadLink {
     /// Our address where Kad found us reachable; 0 when unknown or firewalled.
     fn public_ip(&self) -> u32;
     /// Sends a client packet over Kad's UDP port, which clients take re-asks on, obfuscated for `obfuscate_for` when
-    /// given.
-    fn send_datagram(&mut self, to: SocketAddr, packet: &Packet, obfuscate_for: Option<[u8; 16]>);
+    /// given; false when the buddy it goes through would drop it now.
+    fn send_datagram(&mut self, to: SocketAddr, packet: &Packet, obfuscate_for: Option<[u8; 16]>) -> bool;
     /// Asks a firewalled source to connect to us for `file`, as its `callback` says; false when it cannot be asked now.
     fn request_callback(&mut self, source: &KadSource, file: &[u8; 16]) -> bool;
 }
@@ -1376,7 +1376,9 @@ impl DownloadManager {
             let Ok(packet) = encoded else {
                 continue;
             };
-            kad.send_datagram(target, &packet, key);
+            if !kad.send_datagram(target, &packet, key) {
+                continue;
+            }
             if let Some(client) = self.clients.get_mut(&address) {
                 client.pinged = Some(*hash);
                 client.pinged_at = Some(at_ipv6.map_or(address.ip(), |at| at.ip()));

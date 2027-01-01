@@ -1603,7 +1603,7 @@ impl KadNode {
             self.asked_remembered_on_connect = true;
             self.ask_remembered_buddies(now, true);
         }
-        if state == BuddyState::None && self.find_buddy {
+        if state == BuddyState::None && self.find_buddy && self.is_firewalled_udp() {
             self.find_buddy = false;
             self.ask_remembered_buddies(now, false);
             // First search targets ~KadID as in classic Kad; subsequent retries probe fresh random neighborhoods.
@@ -1657,7 +1657,12 @@ impl KadNode {
 
     // Firewalled on both ports, a node needs a buddy to be reached.
     fn needs_buddy(&self) -> bool {
-        self.is_connected() && self.is_firewalled() && self.is_firewalled_udp()
+        self.is_connected() && self.is_firewalled() && (self.is_firewalled_udp() || self.expects_udp_firewalled())
+    }
+
+    // The test of our UDP port takes minutes: until it tells, a node that ended firewalled takes itself for it.
+    fn expects_udp_firewalled(&self) -> bool {
+        !self.udp_test.is_verified() && self.buddy_store.last_session_verdict() == SessionVerdict::Firewalled
     }
 
     fn stop_lookups(&mut self, kind: Kind) {
