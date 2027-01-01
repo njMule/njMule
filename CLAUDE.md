@@ -76,10 +76,12 @@ All three follow [Conventional Commits 1.0.0](https://www.conventionalcommits.or
 - `0.y.z` during pre-1.0 development, pre-releases `-alpha.N` / `-beta.N` / `-rc.N`, `1.0.0` at
   feature parity.
 - Tags are annotated: `vX.Y.Z`. `CHANGELOG.md` follows
-  [Keep a Changelog](https://keepachangelog.com/): each user-visible change adds a short line under
-  `[Unreleased]` (Added, Changed, Fixed, Security).
-- A release: a pull request updates `VERSION` and turns `[Unreleased]` into `[X.Y.Z] - <date>`
-  under a new empty `[Unreleased]`; once merged, the annotated tag `vX.Y.Z` on that commit of
+  [Keep a Changelog](https://keepachangelog.com/) and only a release writes in it: each user-visible
+  change adds its short entry as a file in `changelog.d/` (`501.changed.md`, or `+media-info.added.md`
+  without an issue; see its `README.md`), so that pull requests never conflict there.
+- A release: a pull request updates `VERSION` and gathers `changelog.d/` under `[X.Y.Z] - <date>` in
+  `CHANGELOG.md`, with `uvx towncrier==26.9.0 build --yes --version X.Y.Z` (towncrier, configured in
+  `towncrier.toml`); once merged, the annotated tag `vX.Y.Z` on that commit of
   `main` runs `release.yml`, whose draft release waits for the maintainer's approval of the
   `release` environment and is then published by hand. Then the pinned Roadmap issue (#38) gets the
   release under "Released" and its completed "Next" items ticked.
@@ -102,6 +104,7 @@ All three follow [Conventional Commits 1.0.0](https://www.conventionalcommits.or
 | `branding/` | original artwork (master SVG + generated PNG/ICO/ICNS) — never reuse eMule assets |
 | `tools/` | helper scripts (`render-assets.mjs`, `e2e-update-server.sh`) and golden vector generators (`tools/golden/`) |
 | `VERSION` | single source of the project version |
+| `changelog.d/` | the changelog entries of the next release, one file each |
 | `docs/` (local, git-ignored) | `PLAN.md`, `ARCHITECTURE.md`, `PROTOCOL.md`, `FORMATS.md`, `adr/` |
 
 ## Tooling and commands
