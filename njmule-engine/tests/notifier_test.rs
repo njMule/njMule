@@ -391,7 +391,7 @@ impl Telling {
 
     async fn when_posted_as(&mut self, body: WebhookFormat) {
         let address = format!("http://{}/notify", self.hook.unwrap());
-        let client = http_route::client(&Routes::direct()).unwrap();
+        let client = http_route::client(&Routes::direct()).await.unwrap();
         self.outcome = Some(notifier::post(&client, &address, body, "njMule: Test", "test").await);
     }
 

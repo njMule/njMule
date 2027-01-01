@@ -1016,7 +1016,7 @@ async fn send_message<E: NjMuleEngine>(
     Extension(chats): Extension<Chats>,
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
-    let to = client_address(text(&body, "to")?).await?;
+    let to = client_address(&engine, text(&body, "to")?).await?;
     let message = text(&body, "text")?.to_owned();
     engine.send_message(to, message.clone()).await;
     chatting(&chats).sent(&to.to_string(), &message, SystemTime::now());
@@ -1385,7 +1385,7 @@ fn guest_events(wanted: &mut Vec<String>) -> Result<(), ApiError> {
 }
 
 async fn hello<E: NjMuleEngine>(State(engine): State<E>, Path(address): Path<String>) -> Result<Json<Value>, ApiError> {
-    let target = client_address(&address).await?;
+    let target = client_address(&engine, &address).await?;
     let info = engine.hello(target).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(api_json::peer_info(&info)))
 }
@@ -1394,17 +1394,18 @@ async fn browse_client<E: NjMuleEngine>(
     State(engine): State<E>,
     Path(address): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let target = client_address(&address).await?;
+    let target = client_address(&engine, &address).await?;
     let files = engine.browse(target).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(Value::Array(files.iter().filter_map(api_json::shared_by_client).collect())))
 }
 
 // A client's `host:port`, its name looked up.
-async fn client_address(address: &str) -> Result<std::net::SocketAddr, ApiError> {
-    tokio::net::lookup_host(address)
+async fn client_address<E: NjMuleEngine>(engine: &E, address: &str) -> Result<std::net::SocketAddr, ApiError> {
+    engine
+        .look_up(address)
         .await
         .ok()
-        .and_then(|mut found| found.next())
+        .and_then(|found| found.first().copied())
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("Not a client address: {address}")))
 }
 
@@ -1485,9 +1486,11 @@ async fn bootstrap_kad<E: NjMuleEngine>(State(engine): State<E>, Body(body): Bod
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Give the node's address."));
     };
     let invalid = || ApiError::new(StatusCode::BAD_REQUEST, format!("Not a node's address: {text}"));
-    let node = tokio::net::lookup_host(text)
+    let node = engine
+        .look_up(text)
         .await
         .map_err(|_| invalid())?
+        .into_iter()
         .find_map(|address| match address {
             std::net::SocketAddr::V4(v4) if v4.port() != 0 => Some(v4),
             _ => None,
@@ -2180,7 +2183,7 @@ async fn add_download_source<E: NjMuleEngine>(
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
     let hash = file_hash(&hash)?;
-    let source = client_address(text(&body, "address")?.trim()).await?;
+    let source = client_address(&engine, text(&body, "address")?.trim()).await?;
     let made = engine.add_source(hash, source).await;
     changed(&engine, hash, made).await
 }
@@ -2191,7 +2194,7 @@ async fn swap_source_to_download<E: NjMuleEngine>(
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
     let hash = file_hash(&hash)?;
-    let source = client_address(text(&body, "address")?.trim()).await?;
+    let source = client_address(&engine, text(&body, "address")?.trim()).await?;
     Ok(Json(json!({"moved": engine.swap_source_to_download(hash, source).await})))
 }
 

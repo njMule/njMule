@@ -339,6 +339,10 @@ impl Api {
     }
 
     // The fake keeps the slot it is given.
+    fn given_the_engine_looks_up(&self, name: &str, address: &str) {
+        self.engine.with(|fake| fake.names.insert(name.to_owned(), address.parse().unwrap()));
+    }
+
     fn given_the_engine_keeps_the_friend_slot(&self) {
         self.engine.with(|fake| fake.friend_slot = Some([0x42; 16]));
     }
@@ -1155,6 +1159,31 @@ async fn should_list_the_files_a_client_shares() {
 
     api.then_the_status_is(200);
     api.then_the_body_contains(&["\"name\":\"talk.bin\"", &format!("\"link\":\"{LINK}\"")]);
+}
+
+#[tokio::test]
+async fn should_let_the_engine_look_up_the_name_of_a_client() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_a_client_sharing("203.0.113.5:4662", "talk.bin");
+    api.given_the_engine_looks_up("client.example.test:4662", "203.0.113.5:4662");
+
+    api.when_called("POST", "/api/v1/clients/client.example.test:4662/files", "").await;
+
+    api.then_the_status_is(200);
+    api.then_the_body_contains(&["\"name\":\"talk.bin\""]);
+}
+
+#[tokio::test]
+async fn should_let_the_engine_look_up_the_name_of_a_kad_node() {
+    let mut api = Api::new();
+    api.given_the_api_runs().await;
+    api.given_the_engine_looks_up("node.example.test:4672", "198.51.100.40:4672");
+
+    api.when_called("POST", "/api/v1/kad/bootstrap", "{\"address\":\"node.example.test:4672\"}").await;
+
+    api.then_the_status_is(200);
+    api.then_the_engine_was_asked("bootstrap_kad 198.51.100.40:4672");
 }
 
 #[tokio::test]

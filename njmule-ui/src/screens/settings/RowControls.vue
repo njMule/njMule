@@ -240,6 +240,7 @@ function hear(field: Field): void {
                 :tip="tipOf(field)"
                 :invalid="wrong(field)"
                 :lines="field.kind === 'lines' ? (field.lines ?? 3) : undefined"
+                :suggestions="field.suggestions"
                 :type="field.kind === 'password' ? 'password' : 'text'"
                 :autocomplete="field.kind === 'password' ? 'new-password' : 'off'"
                 :inputmode="field.kind === 'number' ? 'numeric' : undefined"

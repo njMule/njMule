@@ -324,7 +324,7 @@ async fn call_hook(routes: &Routes, n: &Notifications, title: &str, text: &str) 
     let client = if http_route::is_loopback_url(&url) {
         http_route::direct_client(http_route::CONNECT_TIMEOUT)
     } else {
-        http_route::client(routes)
+        http_route::client(routes).await
     }
     .map_err(|e| e.to_string())?;
     post(&client, &url, n.webhook_body, title, text).await

@@ -51,6 +51,8 @@ use crate::ed3k::session::Ed3kStatus;
 use crate::engine::NotesError;
 use crate::engine::network::{ConnectError, MoreAnswer};
 use crate::files::container_sniffer::ContainerVerdict;
+use crate::net::doh_resolver;
+use crate::net::routes::Routes;
 use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
@@ -347,6 +349,11 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
 
     fn preview_target(&self, _hash: [u8; 16], _shared: bool) -> impl Future<Output = Option<PreviewTarget>> + Send {
         std::future::ready(None)
+    }
+
+    /// The addresses of `address`, written `host:port`, its name looked up as the proxy settings say.
+    fn look_up(&self, address: &str) -> impl Future<Output = io::Result<Vec<SocketAddr>>> + Send {
+        async move { doh_resolver::resolve_address(address, &Routes::direct()).await }
     }
 
     /// How many bytes of `[start, end]` of a download are on the disk before its first gap.

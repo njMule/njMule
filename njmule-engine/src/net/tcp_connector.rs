@@ -106,7 +106,7 @@ pub async fn open(address: SocketAddr, limit: Duration, routes: &Routes) -> io::
     let proxy = routes.proxy();
     match proxy.kind {
         ProxyType::None => within(limit, socks5::connect_from(address, local)).await,
-        ProxyType::Socks => through_socks(&proxy, address, local, limit).await,
+        ProxyType::Socks => through_socks(&proxy, Target::Address(address), local, limit).await,
         ProxyType::Http => {
             let mut stream = socks5::connect_to_proxy(&proxy, local, limit).await?;
             within(limit, http_connect(&mut stream, &address.to_string())).await?;
@@ -134,12 +134,7 @@ pub async fn open_host(host: &str, port: u16, limit: Duration, routes: &Routes) 
                 .ok_or_else(|| io::Error::new(ErrorKind::NotFound, format!("no address of {host} to reach")))?;
             open(address, limit, routes).await
         }
-        ProxyType::Socks => {
-            let mut stream = socks5::open(&proxy, local, limit).await?;
-            let target = Target::Name(host.to_owned(), port);
-            within(limit, async { Ok(socks5::request(&mut stream, socks5::CONNECT, &target).await?) }).await?;
-            Ok(stream)
-        }
+        ProxyType::Socks => through_socks(&proxy, Target::Name(host.to_owned(), port), local, limit).await,
         ProxyType::Http => {
             let mut stream = socks5::connect_to_proxy(&proxy, local, limit).await?;
             within(limit, http_connect(&mut stream, &format!("{host}:{port}"))).await?;
@@ -150,22 +145,19 @@ pub async fn open_host(host: &str, port: u16, limit: Duration, routes: &Routes) 
 
 async fn through_socks(
     proxy: &ProxySettings,
-    address: SocketAddr,
+    target: Target,
     local: Option<std::net::Ipv4Addr>,
     limit: Duration,
 ) -> io::Result<TcpStream> {
     match socks5::open(proxy, local, limit).await {
         Ok(mut stream) => {
-            within(limit, async {
-                Ok(socks5::request(&mut stream, socks5::CONNECT, &Target::Address(address)).await?)
-            })
-            .await?;
+            within(limit, async { Ok(socks5::request(&mut stream, socks5::CONNECT, &target).await?) }).await?;
             Ok(stream)
         }
         // A SOCKS4 proxy, asked again in its own version on a new connection.
         Err(Socks5Error::NotVersion5) => {
             let mut stream = socks5::connect_to_proxy(proxy, local, limit).await?;
-            within(limit, socks5::connect4(&mut stream, address)).await?;
+            within(limit, socks5::connect4(&mut stream, &target)).await?;
             Ok(stream)
         }
         Err(e) => Err(e.into()),

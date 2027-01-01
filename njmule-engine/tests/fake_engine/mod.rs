@@ -73,6 +73,8 @@ pub struct Fake {
     pub pausing: Option<[u8; 16]>,
     pub data: Option<PathBuf>,
     pub preview_target: Option<PreviewTarget>,
+    /// The addresses of the names it can look up, by `name:port`.
+    pub names: HashMap<String, SocketAddr>,
     /// How many bytes of the download are on the disk, from its start on.
     pub on_disk: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub swapping: usize,
@@ -418,8 +420,18 @@ impl NjMuleEngine for FakeEngine {
         false
     }
 
-    async fn bootstrap_kad(&self, _node: SocketAddrV4) -> Result<(), String> {
+    async fn bootstrap_kad(&self, node: SocketAddrV4) -> Result<(), String> {
+        self.with(|fake| fake.calls.push(format!("bootstrap_kad {node}")));
         Ok(())
+    }
+
+    // The names it knows; addresses as they are.
+    async fn look_up(&self, address: &str) -> io::Result<Vec<SocketAddr>> {
+        let known = self.with(|fake| fake.names.get(address).copied());
+        match known.or_else(|| address.parse().ok()) {
+            Some(found) => Ok(vec![found]),
+            None => Err(io::ErrorKind::NotFound.into()),
+        }
     }
 
     async fn add_kad_contacts(&self, source: ListSource) -> Result<usize, ListError> {

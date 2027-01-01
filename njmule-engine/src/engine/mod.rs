@@ -93,6 +93,7 @@ use crate::engine::network::{Command, ConnectError, DownloadChange, MoreAnswer};
 use crate::engine::notifier::Notifier;
 use crate::engine::switches::Switches;
 use crate::net::country_table::CountryTable;
+use crate::net::doh_resolver;
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
 use crate::net::web_lists::WebLists;
@@ -1918,6 +1919,10 @@ impl NjMuleEngine for Engine {
 
     fn download_data(&self, hash: [u8; 16]) -> impl Future<Output = Option<PathBuf>> + Send {
         Engine::download_data(self, hash)
+    }
+
+    async fn look_up(&self, address: &str) -> io::Result<Vec<SocketAddr>> {
+        doh_resolver::resolve_address(address, &self.shared.routes).await
     }
 
     fn preview_target(&self, hash: [u8; 16], shared: bool) -> impl Future<Output = Option<PreviewTarget>> + Send {
