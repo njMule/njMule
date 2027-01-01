@@ -8,12 +8,14 @@
 //! standard output (skipping `202 Accepted` notification acknowledgements).
 
 use std::io::{self, BufRead, Write};
+use std::path::Path;
 use std::time::Duration;
 
 use reqwest::StatusCode;
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE};
 use serde_json::{Value, json};
 
+use crate::config::app_directories::AppDirectories;
 use crate::net::http_route;
 
 const BRIDGE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -34,6 +36,22 @@ pub fn resolve_mcp_url(remote_url: Option<&str>, web_port: u16) -> String {
         }
         None => format!("http://127.0.0.1:{web_port}/mcp"),
     }
+}
+
+/// The command an MCP client of this computer starts to reach the njMule whose profile is `dirs`: the executable and its
+/// arguments, naming the profile unless the command finds it by itself.
+pub fn local_command(
+    executable: &Path,
+    dirs: &AppDirectories,
+    found_alone: Option<&AppDirectories>,
+) -> (String, Vec<String>) {
+    let mut arguments = vec!["--mcp-bridge".to_owned()];
+    let profile = dirs.config.parent().filter(|_| found_alone.is_none_or(|found| found.config != dirs.config));
+    if let Some(profile) = profile {
+        arguments.push("--config-dir".to_owned());
+        arguments.push(profile.display().to_string());
+    }
+    (executable.display().to_string(), arguments)
 }
 
 /// Runs the stdio bridge loop over arbitrary `reader` and `writer` streams (used by CLI and tests).

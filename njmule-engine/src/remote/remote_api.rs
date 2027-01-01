@@ -39,6 +39,8 @@ use crate::api::shared_directory::{self, SharedDirectory};
 use crate::api::update_status::{Install, UpdateStatus};
 use crate::api::upload_priority::UploadPriority;
 use crate::api::{nj_mule_info, search_request};
+use crate::app::mcp_bridge;
+use crate::config::app_directories::AppDirectories;
 use crate::config::bind_interface;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::Schedule;
@@ -286,6 +288,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/folders/check", post(check_folder))
         .route("/folders/browse", get(browse_folders))
         .route("/categories", get(categories::<E>).put(set_categories::<E>))
+        .route("/mcp/command", get(mcp_command::<E>))
         .route("/shutdown", post(shutdown))
         .route("/status", get(status::<E>))
         .route(
@@ -514,6 +517,15 @@ async fn set_limits<E: NjMuleEngine>(State(engine): State<E>, Body(body): Body) 
     }
     let now = engine.update_preferences(&changes).map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
     Ok(Json(api_json::limits(&now)))
+}
+
+/// What an MCP client of the engine's computer starts to reach this njMule.
+async fn mcp_command<E: NjMuleEngine>(State(engine): State<E>) -> Result<Json<Value>, ApiError> {
+    let executable = std::env::current_exe()
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "njMule does not know where it runs from."))?;
+    let alone = AppDirectories::found_by_others();
+    let (command, arguments) = mcp_bridge::local_command(&executable, &engine.directories(), alone.as_ref());
+    Ok(Json(json!({"command": command, "args": arguments})))
 }
 
 /// The folders downloads go to, the profile's own where the preferences name none.

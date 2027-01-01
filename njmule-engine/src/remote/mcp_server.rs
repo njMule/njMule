@@ -6,8 +6,9 @@
 //! Speaks JSON-RPC 2.0 statelessly (`initialize`, `server/discover`, `ping`, `tools/list`,
 //! `tools/call`) with Bearer / `X-API-Key` authentication against `api-token`, Origin checking to
 //! prevent cross-site DNS rebinding, paginated list responses, and explicit `confirm: true` guards
-//! on destructive actions.
+//! on destructive actions. With `mcp.readOnly` only the tools that change nothing are offered.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -28,6 +29,7 @@ use crate::api::nj_mule_info;
 use crate::api::search_request::Scope;
 use crate::remote::api_json;
 use crate::remote::api_token;
+use crate::remote::recent_log::RecentLog;
 use crate::remote::remote_api::{Client, Guard};
 use crate::remote::search_collector::{Asked, SearchCollector};
 use crate::server::server_list::Address;
@@ -42,6 +44,9 @@ const INSTRUCTIONS: &str = "Controls an njMule eD2K and Kad client. Call get_sta
     poll search_results until done is true, then call add_download with the ed2k link. Lists are paginated via limit \
     and offset. Destructive actions (cancel_download, clear_completed_downloads) require confirm: true — ask the user \
     first.";
+const READ_ONLY_INSTRUCTIONS: &str = "Shows what an njMule eD2K and Kad client is doing. Access is read-only: nothing \
+    can be changed, downloaded or searched for until the user turns off read-only access in njMule's settings. Lists \
+    are paginated via limit and offset.";
 
 /// Shared state for the MCP HTTP router.
 #[derive(Clone)]
@@ -50,14 +55,22 @@ pub struct McpServer<E: NjMuleEngine> {
     config_dir: PathBuf,
     guard: Guard,
     searches: Arc<Mutex<SearchCollector>>,
+    log: Arc<Mutex<RecentLog>>,
 }
 
 impl<E: NjMuleEngine> McpServer<E> {
     /// Creates an MCP server backed by `engine`, collecting search results from its event stream.
     pub fn new(engine: E, config_dir: PathBuf, guard: Guard) -> Self {
         let searches = Arc::new(Mutex::new(SearchCollector::default()));
+        let log = Arc::new(Mutex::new(RecentLog::default()));
         let mut subscription = engine.subscribe();
         let collector = Arc::clone(&searches);
+        let lines = Arc::clone(&log);
+        for event in std::mem::take(&mut subscription.missed) {
+            if let EngineEvent::Log(line) = event {
+                lines.lock().unwrap_or_else(PoisonError::into_inner).add(line);
+            }
+        }
         tokio::spawn(async move {
             loop {
                 match subscription.live.recv().await {
@@ -67,12 +80,13 @@ impl<E: NjMuleEngine> McpServer<E> {
                     Ok(EngineEvent::SearchEnded { search, .. }) => {
                         collector.lock().unwrap_or_else(PoisonError::into_inner).ended(search);
                     }
+                    Ok(EngineEvent::Log(line)) => lines.lock().unwrap_or_else(PoisonError::into_inner).add(line),
                     Ok(_) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {}
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 }
             }
         });
-        Self { engine, config_dir, guard, searches }
+        Self { engine, config_dir, guard, searches, log }
     }
 
     /// Builds an Axum router serving `/mcp`.
@@ -82,6 +96,10 @@ impl<E: NjMuleEngine> McpServer<E> {
 
     fn is_enabled(&self) -> bool {
         self.engine.preferences().mcp_enabled
+    }
+
+    fn is_read_only(&self) -> bool {
+        self.engine.preferences().mcp_read_only
     }
 
     fn authorize(&self, headers: &HeaderMap, client: IpAddr) -> bool {
@@ -166,6 +184,7 @@ async fn dispatch<E: NjMuleEngine>(server: &McpServer<E>, id: Value, method: &st
         "version": nj_mule_info::version(),
     });
     let capabilities = json!({"tools": {"listChanged": false}});
+    let instructions = if server.is_read_only() { READ_ONLY_INSTRUCTIONS } else { INSTRUCTIONS };
 
     match method {
         "initialize" => {
@@ -181,7 +200,7 @@ async fn dispatch<E: NjMuleEngine>(server: &McpServer<E>, id: Value, method: &st
                     "protocolVersion": chosen,
                     "capabilities": capabilities,
                     "serverInfo": server_info,
-                    "instructions": INSTRUCTIONS,
+                    "instructions": instructions,
                 }),
             )
         }
@@ -191,11 +210,11 @@ async fn dispatch<E: NjMuleEngine>(server: &McpServer<E>, id: Value, method: &st
                 "supportedVersions": [PROTOCOL_VERSION],
                 "capabilities": capabilities,
                 "serverInfo": server_info,
-                "instructions": INSTRUCTIONS,
+                "instructions": instructions,
             }),
         ),
         "ping" => rpc_result(id, json!({})),
-        "tools/list" => rpc_result(id, json!({"tools": tool_definitions()})),
+        "tools/list" => rpc_result(id, json!({"tools": tool_definitions(server.is_read_only())})),
         "tools/call" => {
             let Some(name) = params.get("name").and_then(Value::as_str) else {
                 return rpc_error(id, -32602, "Missing tool name");
@@ -209,6 +228,9 @@ async fn dispatch<E: NjMuleEngine>(server: &McpServer<E>, id: Value, method: &st
 }
 
 async fn call_tool<E: NjMuleEngine>(server: &McpServer<E>, name: &str, args: &Value) -> Value {
+    if server.is_read_only() && !READING_TOOLS.contains(&name) {
+        return tool_err("Access is read-only: the user can allow changes in njMule's settings (mcp.readOnly).");
+    }
     match name {
         "get_status" => match server.engine.status().await {
             Some(status) => {
@@ -234,6 +256,46 @@ async fn call_tool<E: NjMuleEngine>(server: &McpServer<E>, name: &str, args: &Va
         "list_servers" => {
             let items: Vec<Value> = server.engine.servers().await.iter().map(api_json::server).collect();
             tool_ok(paginate(&items, args))
+        }
+        "get_kad" => tool_ok(json!({"kad": server.engine.kad().await.as_ref().map(api_json::kad)})),
+        "list_categories" => {
+            let items: Vec<Value> = server.engine.categories().await.iter().map(api_json::category).collect();
+            tool_ok(paginate(&items, args))
+        }
+        "get_limits" => tool_ok(api_json::limits(&server.engine.preferences())),
+        "get_log" => {
+            let after = args.get("after").and_then(Value::as_u64).unwrap_or(0);
+            let lines = server.log.lock().unwrap_or_else(PoisonError::into_inner).after(after);
+            let wanted = args.get("limit").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok());
+            let wanted = wanted.filter(|&v| v > 0).map_or(DEFAULT_PAGE_SIZE, |v| v.min(MAX_PAGE_SIZE));
+            let latest = lines.len().saturating_sub(wanted);
+            tool_ok(json!({"lines": lines.iter().skip(latest).map(api_json::log_entry).collect::<Vec<_>>()}))
+        }
+        "set_limits" => {
+            let mut changes = BTreeMap::new();
+            for (name, key) in [("uploadKiBps", "limits.uploadKiBps"), ("downloadKiBps", "limits.downloadKiBps")] {
+                if let Some(limit) = args.get(name) {
+                    let Some(limit) = limit.as_u64() else {
+                        return tool_err(&format!("'{name}' must be a whole number of KiB/s, 0 for no limit."));
+                    };
+                    changes.insert(key.to_owned(), limit.to_string());
+                }
+            }
+            match server.engine.update_preferences(&changes) {
+                Ok(now) => tool_ok(api_json::limits(&now)),
+                Err(reason) => tool_err(&reason),
+            }
+        }
+        "set_download_category" => {
+            let Some(category) = args.get("category").and_then(Value::as_u64).and_then(|v| u32::try_from(v).ok())
+            else {
+                return tool_err("Missing integer 'category' (0 for none).");
+            };
+            match parse_hash_arg(args) {
+                Ok(hash) if server.engine.set_download_category(hash, category).await => tool_ok(json!({"ok": true})),
+                Ok(_) => tool_err("Download or category not found."),
+                Err(msg) => tool_err(msg),
+            }
         }
         "connect_server" => {
             let address = match args.get("address").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -410,8 +472,32 @@ fn paginate(items: &[Value], args: &Value) -> Value {
     })
 }
 
-/// Tool schemas advertised by `tools/list`.
-pub fn tool_definitions() -> Vec<Value> {
+// The tools that change nothing, all there are with read-only access.
+const READING_TOOLS: [&str; 10] = [
+    "get_status",
+    "get_kad",
+    "get_limits",
+    "get_log",
+    "list_categories",
+    "list_downloads",
+    "list_servers",
+    "list_shared_files",
+    "list_uploads",
+    "search_results",
+];
+
+/// Tool schemas advertised by `tools/list`, those that change something left out with read-only access.
+pub fn tool_definitions(read_only: bool) -> Vec<Value> {
+    let mut tools = all_tools();
+    tools.retain(|tool| !read_only || READING_TOOLS.contains(&name_of(tool)));
+    tools
+}
+
+fn name_of(tool: &Value) -> &str {
+    tool.get("name").and_then(Value::as_str).unwrap_or_default()
+}
+
+fn all_tools() -> Vec<Value> {
     let page_props = json!({
         "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": DEFAULT_PAGE_SIZE},
         "offset": {"type": "integer", "minimum": 0, "default": 0},
@@ -452,6 +538,55 @@ pub fn tool_definitions() -> Vec<Value> {
             "disconnect_server",
             "Disconnect from the current eD2K server.",
             json!({"type": "object", "properties": {}}),
+        ),
+        tool(
+            "get_kad",
+            "Return the state of the Kad network: contacts, firewall, estimated users and files.",
+            json!({"type": "object", "properties": {}}),
+        ),
+        tool(
+            "list_categories",
+            "List the download categories (paginated).",
+            json!({"type": "object", "properties": page_props}),
+        ),
+        tool(
+            "get_limits",
+            "Return the speed limits in KiB/s, 0 for none.",
+            json!({"type": "object", "properties": {}}),
+        ),
+        tool(
+            "get_log",
+            "Return the latest log lines, oldest first; 'after' skips those up to that sequence number.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "limit": {"type": "integer", "minimum": 1, "maximum": MAX_PAGE_SIZE, "default": DEFAULT_PAGE_SIZE},
+                    "after": {"type": "integer", "minimum": 0},
+                },
+            }),
+        ),
+        tool(
+            "set_limits",
+            "Change the speed limits in KiB/s, 0 for none; a limit left out stays as it is.",
+            json!({
+                "type": "object",
+                "properties": {
+                    "uploadKiBps": {"type": "integer", "minimum": 0},
+                    "downloadKiBps": {"type": "integer", "minimum": 0},
+                },
+            }),
+        ),
+        tool(
+            "set_download_category",
+            "Move a download to a category by its id (see list_categories), 0 for none.",
+            json!({
+                "type": "object",
+                "required": ["hash", "category"],
+                "properties": {
+                    "hash": {"type": "string", "description": "32-character hex MD4 file hash"},
+                    "category": {"type": "integer", "minimum": 0},
+                },
+            }),
         ),
         tool("connect_kad", "Start or join the Kad DHT network.", json!({"type": "object", "properties": {}})),
         tool("disconnect_kad", "Leave the Kad DHT network.", json!({"type": "object", "properties": {}})),
@@ -521,7 +656,17 @@ pub fn tool_definitions() -> Vec<Value> {
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
-    json!({"name": name, "description": description, "inputSchema": input_schema})
+    let reads = READING_TOOLS.contains(&name);
+    let destroys = ["cancel_download", "clear_completed_downloads"].contains(&name);
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": input_schema,
+        "annotations": {
+            "readOnlyHint": reads,
+            "destructiveHint": destroys,
+        },
+    })
 }
 
 fn tool_ok(structured: Value) -> Value {

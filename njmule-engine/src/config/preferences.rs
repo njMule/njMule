@@ -193,6 +193,8 @@ pub struct Preferences {
     pub gluetun_api_key: String,
     /// Serves the Model Context Protocol endpoint (`POST /mcp`) on the web interface.
     pub mcp_enabled: bool,
+    /// Offers the MCP clients only the tools that change nothing.
+    pub mcp_read_only: bool,
     /// Global PowerShare mode (`OFF`, `AUTO`, `ON`).
     pub power_share: crate::upload::power_share::PowerShareGlobal,
     /// Maximum percentage of upload slots PowerShare may occupy while normal peers wait (10-95).
@@ -296,6 +298,7 @@ impl Default for Preferences {
             gluetun_url: crate::upnp::gluetun_port_sync::DEFAULT_URL.to_owned(),
             gluetun_api_key: String::new(),
             mcp_enabled: false,
+            mcp_read_only: true,
             power_share: crate::upload::power_share::PowerShareGlobal::Off,
             power_share_slot_percent: crate::upload::power_share::DEFAULT_SLOT_PERCENT,
             power_share_stop_copies: crate::upload::power_share::DEFAULT_STOP_COPIES,

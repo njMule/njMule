@@ -222,6 +222,7 @@ mod lookup_stopping_test;
 mod lookup_test;
 mod low_id_messages_test;
 mod main_test;
+mod mcp_access_test;
 mod mcp_server_test;
 mod md4_test;
 mod media_info_test;

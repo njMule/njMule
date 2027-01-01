@@ -79,6 +79,7 @@ fn should_round_trip_through_the_file() {
         hashing_disk_load: 75,
         auto_clear_completed: true,
         mcp_enabled: true,
+        mcp_read_only: false,
         update_mode: UpdateMode::Download,
         update_install_time: UpdateInstallTime::ExitOrNight,
         night_hours: NightHours::parse("01:00-04:30").unwrap(),
@@ -105,6 +106,7 @@ fn should_round_trip_through_the_file() {
         "upload.slotSpeedKiBps=40",
         "upload.saveWaitTime=false",
         "mcp.enabled=true",
+        "mcp.readOnly=false",
         "update.mode=DOWNLOAD",
         "update.installAt=EXIT_OR_NIGHT",
         "update.nightHours=01\\:00-04\\:30",
@@ -265,6 +267,21 @@ fn should_install_new_versions_where_a_file_of_the_first_format_kept_the_former_
     );
 
     assert_eq!(loaded.update_mode, UpdateMode::Install);
+}
+
+#[test]
+fn should_let_mcp_clients_change_things_only_where_they_already_could() {
+    for (text, read_only) in [
+        ("preferences.format=2\nmcp.enabled=true\n", false),
+        ("preferences.format=2\nmcp.enabled=false\n", true),
+        ("preferences.format=2\nmcp.enabled=true\nmcp.readOnly=true\n", true),
+        // Written by hand: what it does not say has its default.
+        ("mcp.enabled=true\n", true),
+    ] {
+        let loaded = preferences_codec::parse(text);
+
+        assert_eq!(loaded.mcp_read_only, read_only, "{text}");
+    }
 }
 
 #[test]

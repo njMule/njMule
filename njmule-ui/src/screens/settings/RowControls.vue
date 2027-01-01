@@ -50,6 +50,7 @@ const BUTTONS: Record<Action, { text: string; icon: IconName }> = {
     updateIpFilter: { text: 'IDS_SV_UPDATE', icon: 'REFRESH' },
     testNotifications: { text: 'IDS_TEST', icon: 'SEND' },
     migrateEd3kHash: { text: 'nj.settings.ed3k.migrateHashButton', icon: 'SHIELD' },
+    copyMcpSetup: { text: 'IDS_COPY', icon: 'COPY' },
 };
 
 // A button before the switch it goes with; after the field otherwise.
@@ -59,6 +60,9 @@ const buttonFirst = computed(() => props.row.action === 'serverLists');
 const buttonOff = computed(() => {
     if (props.row.action === 'migrateEd3kHash') {
         return value('ed3k.enabled') !== 'true';
+    }
+    if (props.row.action === 'copyMcpSetup') {
+        return value('mcp.enabled') !== 'true';
     }
     const field = props.row.fields[0];
     if (props.row.action !== 'updateIpFilter' || field === undefined) {

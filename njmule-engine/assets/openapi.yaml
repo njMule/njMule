@@ -135,6 +135,23 @@ paths:
           $ref: "#/components/responses/BadRequest"
         default:
           $ref: "#/components/responses/Error"
+  /mcp/command:
+    get:
+      operationId: getMcpCommand
+      tags: [engine]
+      summary: The command an MCP client on the engine's computer starts to reach this njMule.
+      description: >-
+        For the configuration of clients that start a local program; the others use `POST /mcp` of the web interface
+        with the API token.
+      responses:
+        "200":
+          description: The command.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpCommand"
+        default:
+          $ref: "#/components/responses/Error"
   /preferences:
     get:
       operationId: getPreferences
@@ -3386,6 +3403,17 @@ components:
               contentEncoding: base64
               minLength: 1
               description: The content of the file, in Base64.
+    McpCommand:
+      type: object
+      required: [command, args]
+      properties:
+        command:
+          type: string
+          description: The njMule executable.
+        args:
+          type: array
+          items:
+            type: string
     Limits:
       type: object
       description: Speed limits in KiB/s; 0 is unlimited.

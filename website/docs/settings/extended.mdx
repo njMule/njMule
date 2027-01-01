@@ -48,5 +48,7 @@ option is 0, njMule also backs the configuration up before a new version of itse
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Enable MCP server (POST /mcp)** | Off | Exposes a stateless Streamable HTTP JSON-RPC 2.0 MCP endpoint at `POST /mcp` on the web interface, authenticated with the REST API token (`Authorization: Bearer` or `X-API-Key`) and protected against cross-site DNS rebinding. Also usable over stdio via `njmule --mcp-bridge`. Key `mcp.enabled`. Also in the web interface. |
+| **Read-only access** | On | Assistants see transfers, files, servers, Kad, speed limits and the log, but cannot change anything, search or download. Turn it off to let them act. Where MCP was on before this option existed, it starts off. Key `mcp.readOnly`. Also in the web interface. |
+| **Assistant configuration** | | **Copy** puts on the clipboard the `mcpServers` entry to paste into the assistant's configuration file; see [Remote control](../server/remote-control.mdx#model-context-protocol-mcp). |
 
 See [Remote control](../server/remote-control.mdx#integrations) for usage examples of both bridges.

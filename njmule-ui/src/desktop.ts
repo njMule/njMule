@@ -97,6 +97,7 @@ function iconImage(data: Uint8Array): string | null {
 
 export const desktop: Platform = {
     desktop: true,
+    elsewhere: () => elsewhere,
     endpoint: reached,
     chooseFolder: async (title, initial) => {
         if (elsewhere) {

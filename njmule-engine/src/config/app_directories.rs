@@ -67,6 +67,12 @@ impl AppDirectories {
         Self::resolve(OsFamily::current(), &env, &home, override_root, executable_dir, downloads)
     }
 
+    /// The layout a program started by another one finds: the environment of this one may not be that one's.
+    pub fn found_by_others() -> Option<Self> {
+        let named = std::env::var_os(CONFIG_DIR_VARIABLE).is_some_and(|value| !value.is_empty());
+        if named { None } else { Self::resolve_current(None).ok() }
+    }
+
     /// The layout from explicit inputs, without reading the real environment; `windows_downloads` gives the Downloads
     /// folder Windows keeps for the user, moved maybe.
     pub fn resolve(

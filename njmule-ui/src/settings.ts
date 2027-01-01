@@ -90,7 +90,8 @@ export interface Field {
 }
 
 /** A button of a row, which acts rather than sets. */
-export type Action = 'checkUpdate' | 'serverLists' | 'updateIpFilter' | 'testNotifications' | 'migrateEd3kHash';
+export type Action =
+    'checkUpdate' | 'serverLists' | 'updateIpFilter' | 'testNotifications' | 'migrateEd3kHash' | 'copyMcpSetup';
 
 export interface Row {
     /** A translation key, or a word the same in every language such as UDP; empty for none. */
@@ -161,6 +162,7 @@ const FOLDER = {
     columns: 32,
     placeholder: 'nj.settings.defaultDir',
 } as const;
+const MCP_ON: Condition = { key: 'mcp.enabled', values: ['true'] };
 const PROXY_ON: Condition = { key: 'proxy.type', values: ['SOCKS', 'HTTP'] };
 const PROXY_DOH_ON: Condition = { key: 'proxy.dohEnabled', values: ['true'] };
 
@@ -963,7 +965,14 @@ export const PAGES: Page[] = [
             },
             {
                 title: 'nj.mcp.section',
-                rows: [toggle('mcp.enabled', 'nj.mcp.enabled', { hint: 'nj.mcp.enabled.hint' })],
+                rows: [
+                    toggle('mcp.enabled', 'nj.mcp.enabled', { hint: 'nj.mcp.enabled.hint' }),
+                    one(
+                        { key: 'mcp.readOnly', kind: 'switch', enabledWhen: [MCP_ON] },
+                        { label: 'nj.mcp.readOnly', hint: 'nj.mcp.readOnly.hint' },
+                    ),
+                    { label: 'nj.mcp.setup', hint: 'nj.mcp.setup.hint', fields: [], action: 'copyMcpSetup' },
+                ],
             },
         ],
     },
