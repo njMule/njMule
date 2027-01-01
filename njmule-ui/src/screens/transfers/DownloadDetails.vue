@@ -27,10 +27,11 @@ import { filesHere, isMediaFile, preview } from '../../files';
 import { duration, percent, rate, size } from '../../format';
 import { t } from '../../i18n';
 import { mediaRows } from '../../media';
-import { categories, folders, sources, type Download, type Source } from '../../model/engine';
+import { categories, folders, preferences, sources, type Download, type Source } from '../../model/engine';
 import { withShortcutKey } from '../../places';
 import type { Platform } from '../../platform';
 import { guest } from '../../role';
+import { useSimilar } from '../../similar';
 import { message, problem } from '../../toasts';
 import {
     headActions,
@@ -49,6 +50,7 @@ import {
     stateNote,
     withoutColon,
     type HeadAction,
+    type Shown,
 } from '../../transfers';
 import {
     askCancel,
@@ -65,6 +67,7 @@ import EmptyState from '../../ui/EmptyState.vue';
 import FileIcon from '../../ui/FileIcon.vue';
 import Icon from '../../ui/Icon.vue';
 import PartBar from '../../ui/PartBar.vue';
+import SimilarFiles from '../../ui/SimilarFiles.vue';
 import Tip from '../../ui/Tip.vue';
 import Country from './Country.vue';
 
@@ -99,6 +102,9 @@ const PRIORITIES: { value: Download['priority']; key: string }[] = [
     { value: 'high', key: 'IDS_PRIOHIGH' },
     { value: 'auto', key: 'IDS_PRIOAUTO' },
 ];
+const RUNNING: Shown[] = ['downloading', 'waiting', 'noSources'];
+// Within the minute the engine keeps the part of a file asked for first in turn.
+const ARCHIVE_AGAIN_MS = 15_000;
 const NO_PARTS: Schemas['PartMap'] = { size: 0, missing: [], requested: [], sources: [] };
 // The characters of a long name kept whole at its end, its extension among them: the name is cut in its middle.
 const NAME_END = 12;
@@ -200,6 +206,8 @@ const facts = computed(() => {
         ...mediaFacts.value,
     ];
 });
+
+const similar = useSimilar(() => one.value);
 
 const mediaFacts = computed<[string, string][]>(() => mediaRows(mediaInfo.value, t));
 
@@ -390,6 +398,29 @@ async function loadArchive(hash: string): Promise<void> {
 watch(tab, (now) => {
     if (now === 'archive' && one.value !== null && archive.value === null && !archiveLoading.value) {
         void loadArchive(one.value.hash);
+    }
+});
+
+// What tells that part of the list of an archive's files is still to come, downloaded before the rest or not.
+const archiveWaits = computed(() => {
+    if ((archive.value?.needs.length ?? 0) === 0) {
+        return null;
+    }
+    const first = !guest && state.value !== null && RUNNING.includes(state.value);
+    return first && preferences.value['download.seeking'] === 'true'
+        ? 'nj.archive.listFirst'
+        : 'nj.archive.listMissing';
+});
+
+// The list grows as what it waits for comes, and asking for it keeps that first in turn.
+watch([tab, archive], (_now, _before, onCleanup) => {
+    if (tab.value === 'archive' && archiveWaits.value !== null) {
+        const timer = setTimeout(() => {
+            if (one.value !== null) {
+                void loadArchive(one.value.hash);
+            }
+        }, ARCHIVE_AGAIN_MS);
+        onCleanup(() => clearTimeout(timer));
     }
 });
 
@@ -707,6 +738,10 @@ defineExpose({ neededHeight });
                             </button>
                         </Tip>
                     </div>
+                    <template v-if="similar.length > 0">
+                        <span class="muted">{{ t('nj.similar.title') }}</span>
+                        <SimilarFiles :files="similar" />
+                    </template>
                 </div>
                 <div v-else-if="tab === 'names'" class="details-page">
                     <div class="names" role="grid" :aria-label="t('IDS_SOURCENAMES')">
@@ -788,7 +823,15 @@ defineExpose({ neededHeight });
                     <p v-if="archiveError" class="details-note danger">
                         <Icon name="ERROR" /><span>{{ archiveError }}</span>
                     </p>
-                    <p v-else-if="archive?.note" class="muted small">{{ archive.note }}</p>
+                    <p v-else-if="archive?.note && !archiveWaits && !archive.headersEncrypted" class="muted small">
+                        {{ archive.note }}
+                    </p>
+                    <p v-if="archive?.headersEncrypted" class="details-note warning">
+                        <Icon name="LOCK" /><span>{{ t('nj.archive.namesEncrypted') }}</span>
+                    </p>
+                    <p v-else-if="archiveWaits" class="details-note warning">
+                        <Icon name="HOURGLASS" /><span>{{ t(archiveWaits) }}</span>
+                    </p>
                     <div
                         v-if="archive && archive.entries.length > 0"
                         class="names"
@@ -823,7 +866,10 @@ defineExpose({ neededHeight });
                             </div>
                         </div>
                     </div>
-                    <p v-else-if="!archiveLoading && !archiveError" class="muted">
+                    <p
+                        v-else-if="!archiveLoading && !archiveError && !archiveWaits && !archive?.headersEncrypted"
+                        class="muted"
+                    >
                         {{ t('nj.archive.empty') }}
                     </p>
                 </div>

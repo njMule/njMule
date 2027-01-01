@@ -214,7 +214,13 @@ fn run_action(cli: &LaunchOptions, raw_args: &[String]) -> ExitCode {
     // Links for the njMule already running go to it, instead of failing on its lock.
     if !cli.links.is_empty() && !cli.network.is_one_shot() {
         let uris: Vec<String> = cli.links.iter().map(Ed2kLink::to_uri).collect();
-        if LinkHandoff::deliver(&dirs.config, &uris) {
+        // A collection may hold more than one exchange takes.
+        let mut batches = uris.chunks(link_handoff::MAX_LINKS);
+        if batches.next().is_some_and(|first| LinkHandoff::deliver(&dirs.config, first)) {
+            if !batches.all(|batch| LinkHandoff::deliver(&dirs.config, batch)) {
+                eprintln!("The {} already running took only some of the links.", nj_mule_info::NAME);
+                return ExitCode::FAILURE;
+            }
             println!("The links went to the {} already running.", nj_mule_info::NAME);
             return ExitCode::SUCCESS;
         }

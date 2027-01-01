@@ -2,9 +2,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
-import { CONFIDENCE_META, confidenceRank, confidenceReasonsText, hasConfidenceBadge, isFlagged } from '../confidence';
+import {
+    CONFIDENCE_META,
+    confidenceRank,
+    confidenceReasonsText,
+    hasConfidenceBadge,
+    isFlagged,
+    verdictWarning,
+} from '../confidence';
 
 describe('confidence helpers', () => {
+    it('should warn only of a shared file that holds something else than its name tells', () => {
+        const told = (['matches', 'unknown', 'mislabelled', 'fake'] as const).map((v) => verdictWarning(v, (k) => k));
+        expect(told).toEqual([null, null, 'nj.confidence.container.mislabelled', 'nj.confidence.container.fake']);
+    });
+
     it('flags only suspicious, likely_fake, fake and spam bands', () => {
         expect(isFlagged(undefined)).toBe(false);
         expect(isFlagged('genuine')).toBe(false);

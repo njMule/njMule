@@ -7,8 +7,9 @@
 
 use std::fs;
 
+use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
@@ -21,6 +22,9 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tower::ServiceExt;
+
+use crate::api_samples;
+use crate::fake_engine::FakeEngine;
 
 #[test]
 fn should_rank_similar_file_names_with_trigram_dice_and_containment() {
@@ -83,20 +87,35 @@ async fn should_serve_similar_files_over_rest_api() {
     let (_stop, closing) = watch::channel(false);
     let app = remote_api::router(engine.clone(), None, closing, None, None);
 
-    let mut req = Request::builder()
-        .method(Method::GET)
-        .uri("/files/similar?name=Debian+12+Bookworm&limit=5")
-        .body(Body::empty())
-        .unwrap();
-    req.extensions_mut().insert(Caller::Guest);
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body: Value =
-        serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
-    let arr = body.as_array().unwrap();
+    let arr = similar_to(&app, "Debian+12+Bookworm", Caller::Guest).await;
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["name"], "Debian_12_Bookworm_netinst.iso");
     assert_eq!(arr[0]["source"], "download");
 
     engine.stop().await;
+}
+
+#[tokio::test]
+async fn should_tell_a_guest_no_shared_file_named_like_another() {
+    let temp = TempDir::new().unwrap();
+    let fake = FakeEngine::new(temp.path());
+    fake.with(|fake| fake.files = vec![api_samples::shared()]);
+    let (_stop, closing) = watch::channel(false);
+    let app = remote_api::router(fake, None, closing, None, None);
+    let name = api_samples::shared().name.replace(' ', "+");
+
+    let to_admin = similar_to(&app, &name, Caller::Admin).await;
+    let to_guest = similar_to(&app, &name, Caller::Guest).await;
+
+    assert_eq!(to_admin[0]["source"], "shared");
+    assert!(to_guest.is_empty());
+}
+
+async fn similar_to(app: &Router, name: &str, caller: Caller) -> Vec<Value> {
+    let mut request =
+        Request::builder().uri(format!("/files/similar?name={name}&limit=5")).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(caller);
+    let answer = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1024 * 1024).await.unwrap()).unwrap()
 }

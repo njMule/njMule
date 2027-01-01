@@ -568,6 +568,7 @@ impl Network {
                 power_share: self.shares.power_share.mode(&file.hash),
                 power_share_active: active.contains(&file.hash),
                 complete_sources: self.shares.availability.complete_sources(&file.hash, now),
+                container_verdict: files.contents(&file.hash).unwrap_or_default().verdict,
                 statistics: files.statistics(&file.hash),
                 individual: context.is_individual(&file.path),
                 unshareable: context.is_unshareable(&file.path),

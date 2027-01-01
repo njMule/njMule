@@ -50,6 +50,7 @@ import CollectionViewDialog from '../dialogs/CollectionViewDialog.vue';
 import CommentDialog from '../dialogs/CommentDialog.vue';
 import MassRenameDialog from '../dialogs/MassRenameDialog.vue';
 import MediaInfoDialog from '../dialogs/MediaInfoDialog.vue';
+import { verdictWarning } from '../confidence';
 import DataTable, { type ColumnMeta } from '../ui/DataTable.vue';
 import EmptyState from '../ui/EmptyState.vue';
 import FileIcon from '../ui/FileIcon.vue';
@@ -61,6 +62,16 @@ import Tip from '../ui/Tip.vue';
 // chosen under it; the files of that place, narrowed by name, with this run's counters or every run's.
 
 const props = defineProps<{ platform: Platform }>();
+
+// The sign of a file that holds something else than its name tells.
+function misnamed(file: SharedFile) {
+    const told = verdictWarning(file.containerVerdict, t);
+    return told === null
+        ? null
+        : h(Tip, { text: told }, () =>
+              h('span', { class: 'misnamed', role: 'img', 'aria-label': told }, [h(Icon, { name: 'WARNING' })]),
+          );
+}
 
 type Counter = 'session' | 'total';
 type Priority = Schemas['UploadPriority'];
@@ -244,6 +255,7 @@ const columns: ColumnDef<any, SharedFile, any>[] = [
                         kind: kindIcon(fileKind((row.original as SharedFile).name)),
                     }),
                     h('span', { class: 'ellipsis', dir: 'auto' }, (row.original as SharedFile).name),
+                    misnamed(row.original as SharedFile),
                 ]),
             ),
     },
@@ -1039,6 +1051,13 @@ onMounted(() => void readDirectories());
 /* In a narrow window the Priority button shows only its icons, its name as tooltip. */
 .njmule.narrow .tool-text {
     display: none;
+}
+
+:deep(.misnamed) {
+    display: inline-flex;
+    flex: none;
+    --nj-icon-size: 16px;
+    --nj-icon-color: var(--color-warning-fg);
 }
 
 :deep(.name-cell) {

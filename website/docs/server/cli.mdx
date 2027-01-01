@@ -65,6 +65,15 @@ them and keeps running.
 njmule "ed2k://|file|example.iso|1048576|0123456789ABCDEF0123456789ABCDEF|/"
 ```
 
+The path of an `.emulecollection` file stands for the links of all its files:
+
+```bash
+njmule Songs.emulecollection
+```
+
+`njmule` takes them all, and refuses a collection changed since its author signed it; `njmule-gui`
+opens it in the window instead, for you to choose.
+
 A file link becomes a download, a server link adds the server, and a server-list or `nodes.dat`
 link takes the servers or Kad contacts found at its address. To download and then exit instead,
 use `--download`.

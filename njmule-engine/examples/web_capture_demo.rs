@@ -64,6 +64,7 @@ use njmule_engine::config::schedule::{DayOfWeek, Rule, Schedule};
 use njmule_engine::engine::network::{ConnectError, MoreAnswer};
 use njmule_engine::engine::switches::Switches;
 use njmule_engine::engine::{Engine, NotesError};
+use njmule_engine::files::container_sniffer::ContainerVerdict;
 use njmule_engine::files::hash::ed2k;
 use njmule_engine::files::part_file::PartMap;
 use njmule_engine::remote::control_endpoint::ControlEndpoint;
@@ -1214,6 +1215,7 @@ fn demo_shared_files() -> Vec<SharedFileInfo> {
                 power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
                 power_share_active: false,
                 complete_sources: None,
+                container_verdict: ContainerVerdict::Matches,
                 statistics: SharedStatistics::default(),
                 individual: false,
                 unshareable: true,
@@ -1229,6 +1231,7 @@ fn demo_shared_files() -> Vec<SharedFileInfo> {
                 power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
                 power_share_active: false,
                 complete_sources: None,
+                container_verdict: ContainerVerdict::Matches,
                 statistics: SharedStatistics::default(),
                 individual: true,
                 unshareable: true,
@@ -1242,6 +1245,7 @@ fn demo_shared_files() -> Vec<SharedFileInfo> {
                 power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
                 power_share_active: false,
                 complete_sources: None,
+                container_verdict: ContainerVerdict::Matches,
                 statistics: SharedStatistics::default(),
                 individual: true,
                 unshareable: true,

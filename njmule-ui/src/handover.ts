@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { answer, api, ApiError } from './api/client';
+import { isCollection, openCollections } from './collections';
 import { t } from './i18n';
 import { message, problem } from './toasts';
 import { addLinks } from './transfers-actions';
@@ -44,9 +45,13 @@ export function hostPort(host: string, port: number): string {
     return host.includes(':') && !host.startsWith('[') ? `[${host}]:${port}` : `${host}:${port}`;
 }
 
-/** Downloads the files of {@code links}, adds their servers and reads their lists, telling each one done. */
+/**
+ * Downloads the files of {@code links}, adds their servers and reads their lists, telling each one done; the
+ * collections among them open.
+ */
 export async function handOver(links: string[]): Promise<void> {
-    await addLinks(links.join('\n'));
+    openCollections(links.filter(isCollection));
+    await addLinks(links.filter((link) => !isCollection(link)).join('\n'));
     for (const link of otherLinks(links)) {
         try {
             if (link.kind === 'server') {
