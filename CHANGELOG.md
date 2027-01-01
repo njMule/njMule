@@ -123,6 +123,14 @@ All notable changes to this project are documented here. The format follows
   have and red, at half height, for what none has. Its segments have sharp edges, the bar and its
   legend an outline, and the legend keeps its colours under Windows high contrast (#501).
 
+### Fixed
+
+- The newer texts of the interface, left in English in every language but Italian, are translated in
+  all 36 languages.
+- In Spanish, the totals downloaded and uploaded no longer say "de ti" and "hacia ti" in Statistics
+  and Known Clients, and five more texts of the two views are corrected; the session's counters in
+  Statistics are also corrected in French and European Portuguese (#502).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

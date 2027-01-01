@@ -115,7 +115,7 @@ const uploadColumns: ColumnDef<any, Upload, any>[] = [
     { ...country, accessorFn: (u: Upload) => u.country ?? '' },
     {
         id: 'software',
-        header: t('IDS_CD_CSOFT'),
+        header: withoutColon(t('IDS_CD_CSOFT')),
         accessorFn: (u: Upload) => u.software,
         size: 130,
         sortFn: byText,
@@ -189,7 +189,7 @@ const knownColumns: ColumnDef<any, KnownClient, any>[] = [
     { ...country, accessorFn: (k: KnownClient) => k.country ?? '' },
     {
         id: 'software',
-        header: t('IDS_CD_CSOFT'),
+        header: withoutColon(t('IDS_CD_CSOFT')),
         accessorFn: (k: KnownClient) => k.software,
         size: 150,
         sortFn: byText,
