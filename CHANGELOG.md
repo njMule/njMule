@@ -116,6 +116,11 @@ All notable changes to this project are documented here. The format follows
     selection with already-known indicators, and optional category creation named after the
     collection.
 
+### Fixed
+
+- The newer texts of the interface, left in English in every language but Italian, are translated in
+  all 36 languages.
+
 ## [0.10.0] - 2026-12-30
 
 ### Added
