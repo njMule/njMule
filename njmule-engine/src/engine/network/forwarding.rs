@@ -223,7 +223,8 @@ impl Network {
                 );
             }
             if self.applied.tcp_port != port || self.applied.udp_port != port {
-                let mut changed = self.preferences();
+                // Those kept, without what a rule of the schedule changes for a while.
+                let mut changed = self.shared.preferences.borrow().clone();
                 changed.tcp_port = port;
                 changed.udp_port = port;
                 let file = self.shared.dirs.config.join(preferences_codec::FILE_NAME);

@@ -15,14 +15,18 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::routing::get;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
+use njmule_engine::config::schedule::{DayOfWeek, Rule, Schedule};
 use njmule_engine::engine::Engine;
 use njmule_engine::net::http_route;
 use njmule_engine::upnp::gluetun_port_sync::{
-    self, DEFAULT_URL, GluetunConfig, GluetunPortSync, GluetunUpdate, parse_port_response, parse_public_ip_response,
-    parse_vpn_status_response, poll_once, resolve_config, validate_url,
+    self, DEFAULT_URL, GluetunConfig, GluetunPortSync, GluetunUpdate, POLL_INTERVAL, parse_port_response,
+    parse_public_ip_response, parse_vpn_status_response, poll_once, resolve_config, validate_url,
 };
+use strum::VariantArray;
 use tempfile::TempDir;
 use tokio::net::TcpListener;
+
+use crate::free_port;
 
 #[derive(Clone)]
 struct MockState {
@@ -301,4 +305,58 @@ async fn should_sync_engine_ports_report_status_and_disable_via_preferences() {
 
     engine.stop().await;
     server.abort();
+}
+
+#[test]
+fn should_wait_longer_after_each_failed_poll_up_to_ten_minutes() {
+    for (failures, seconds) in [(0, 60), (1, 60), (2, 120), (3, 240), (4, 480), (5, 600), (40, 600)] {
+        let pause = gluetun_port_sync::pause_after(POLL_INTERVAL, failures);
+
+        assert_eq!(pause, Duration::from_secs(seconds), "after {failures} failures");
+    }
+}
+
+#[tokio::test]
+async fn should_keep_the_limits_of_a_schedule_rule_out_of_the_preferences_it_saves() {
+    let port = free_port::free_port();
+    let app = Router::new().route("/v1/portforward", get(move || async move { format!(r#"{{"port":{port}}}"#) }));
+    let (base, server) = start_server(app).await;
+    let tmp = TempDir::new().unwrap();
+    let engine = given_an_engine_limited_by_its_schedule(&tmp, 300, 50).await;
+
+    let on = [("gluetun.enabled", "true".to_owned()), ("gluetun.url", base)];
+    engine.update_preferences(&on.map(|(key, value)| (key.to_owned(), value)).into_iter().collect()).unwrap();
+
+    then_the_port_becomes(&engine, port).await;
+    assert_eq!(engine.preferences().max_upload_kibps, 300);
+    engine.stop().await;
+    server.abort();
+}
+
+// An engine whose upload limit of `own` KiB/s a rule that always holds replaces with `ruled`.
+async fn given_an_engine_limited_by_its_schedule(folder: &TempDir, own: u32, ruled: u32) -> Engine {
+    let dirs = AppDirectories::under_root(&folder.path().join("njmule")).unwrap();
+    std::fs::create_dir_all(&dirs.config).unwrap();
+    let offline = "net.ed2k.enabled=false\nnet.kad.enabled=false\nnet.autoConnect=false\nnet.upnp=false\n";
+    let port = free_port::free_port();
+    std::fs::write(
+        dirs.config.join("njmule.properties"),
+        format!("net.tcpPort={port}\nnet.udpPort={port}\nlimits.uploadKiBps={own}\n{offline}"),
+    )
+    .unwrap();
+    let engine = Engine::start(dirs).await.unwrap();
+    let rule =
+        Rule { days: DayOfWeek::VARIANTS.iter().copied().collect(), upload_kibps: Some(ruled), ..Rule::new("always") };
+    engine.update_schedule(Schedule { rules: vec![rule] }).await.unwrap();
+    assert!(engine.active_rule().await.is_some());
+    engine
+}
+
+async fn then_the_port_becomes(engine: &Engine, port: u16) {
+    let synced = async {
+        while engine.preferences().tcp_port != port {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), synced).await.expect("the port synced");
 }

@@ -105,7 +105,7 @@ control server every 60 seconds and keep its TCP and UDP ports in sync with the 
 
 | Option | Default | What it does |
 | --- | --- | --- |
-| **Sync forwarded port from Gluetun** | Off | Polls Gluetun's `/v1/portforward` (falling back to `/v1/openvpn/portforwarded` on 404), VPN status and public IP, rebinding TCP and UDP automatically when the assigned port changes and triggering reachability checks. Key `gluetun.enabled`. Also in the web interface. |
+| **Sync forwarded port from Gluetun** | Off | Polls Gluetun's `/v1/portforward` (falling back to `/v1/openvpn/portforwarded` on 404), VPN status and public IP, rebinding TCP and UDP automatically when the assigned port changes and triggering reachability checks. It asks every 60 seconds, and less often, up to every 10 minutes, while Gluetun does not answer. Key `gluetun.enabled`. Also in the web interface. |
 | **Gluetun control server URL** | `http://127.0.0.1:8000` | Base `http` or `https` URL of the Gluetun control server. Can be overridden with `NJMULE_GLUETUN_URL`. Key `gluetun.url`. Also in the web interface. |
 | **Gluetun API key** | empty | Optional `X-API-Key` secret for the Gluetun control server. Stored as a secret and never returned by the remote-control API; can be overridden via `NJMULE_GLUETUN_API_KEY`, `NJMULE_GLUETUN_API_KEY_FILE` or `/run/secrets/njmule_gluetun_api_key`. Key `gluetun.apiKey`. Also in the web interface. |
 
