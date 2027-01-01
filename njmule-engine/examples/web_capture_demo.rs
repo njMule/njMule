@@ -1289,6 +1289,7 @@ fn search_result(
         origin: Origin::default(),
         spam_rating: 0,
         aich_hash: None,
+        aich_disputed: false,
         names: Vec::new(),
     }
 }

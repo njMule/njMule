@@ -4,6 +4,7 @@
 //! Bounded, pure-Rust index of previously seen eD2K file hashes and their observed names, fronted
 //! by a 512 KiB in-memory Bloom filter for O(1) negative lookups without disk I/O.
 
+use std::collections::HashSet;
 use std::io::{self, Cursor, Read};
 use std::path::Path;
 
@@ -22,6 +23,9 @@ pub const MAX_NAMES_PER_HASH: usize = 8;
 pub const TTL_SECS: u64 = 180 * 24 * 3600;
 /// Size of the in-memory Bloom filter in bytes (512 KiB = 4,194,304 bits).
 pub const BLOOM_BYTES: usize = 512 * 1024;
+
+// A search's first results may be recorded a little before its start is noted.
+const SAME_SEARCH_SECS: u64 = 5;
 
 const MAGIC: &[u8; 4] = b"NJSE";
 const VERSION: u8 = 1;
@@ -76,6 +80,16 @@ impl SeenFileIndex {
         Ok(())
     }
 
+    /// The bytes to write to the index's file when it changed since they were last taken or saved.
+    pub fn take_unsaved(&mut self) -> Option<Vec<u8>> {
+        std::mem::take(&mut self.dirty).then(|| self.encode())
+    }
+
+    /// The bytes last taken could not be written: they are to be saved again.
+    pub fn not_saved(&mut self) {
+        self.dirty = true;
+    }
+
     /// Number of stored file hashes.
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -102,10 +116,15 @@ impl SeenFileIndex {
         self.entries.get(hash)
     }
 
+    /// Whether `hash` was seen before `since`, and not only by what started then.
+    pub fn seen_before(&self, hash: &[u8; 16], since: u64) -> bool {
+        self.get(hash).is_some_and(|entry| entry.first_seen.saturating_add(SAME_SEARCH_SECS) < since)
+    }
+
     /// Records an observation of `hash` under `name` and `size` at `now_unix`.
     pub fn record(&mut self, hash: [u8; 16], name: &str, size: u64, now_unix: u64) {
         let clean_name = truncate_utf8(name.trim(), MAX_NAME_LEN);
-        if let Some(mut entry) = self.entries.shift_remove(&hash) {
+        if let Some(entry) = self.entries.get_mut(&hash) {
             entry.last_seen = now_unix.max(entry.last_seen);
             if entry.size == 0 && size > 0 {
                 entry.size = size;
@@ -116,7 +135,6 @@ impl SeenFileIndex {
             {
                 entry.names.push(clean_name);
             }
-            self.entries.insert(hash, entry);
             self.dirty = true;
             return;
         }
@@ -125,12 +143,25 @@ impl SeenFileIndex {
         self.entries.insert(hash, SeenEntry { first_seen: now_unix, last_seen: now_unix, size, names });
         bloom_insert(&mut self.bloom, &hash);
         if self.entries.len() > self.max_entries {
-            while self.entries.len() > self.max_entries {
-                self.entries.shift_remove_index(0);
-            }
-            self.rebuild_bloom();
+            self.forget_the_oldest();
         }
         self.dirty = true;
+    }
+
+    // Some at once, as the whole index is gone through for it.
+    fn forget_the_oldest(&mut self) {
+        let spare = self.max_entries.checked_div(20).unwrap_or(0);
+        let kept = self.max_entries.saturating_sub(spare);
+        let gone = self.entries.len().saturating_sub(kept);
+        let mut ages: Vec<(u64, [u8; 16])> =
+            self.entries.iter().map(|(hash, entry)| (entry.last_seen, *hash)).collect();
+        if gone == 0 || gone > ages.len() {
+            return;
+        }
+        let (oldest, last, _) = ages.select_nth_unstable(gone.saturating_sub(1));
+        let forgotten: HashSet<[u8; 16]> = oldest.iter().chain([&*last]).map(|(_, hash)| *hash).collect();
+        self.entries.retain(|hash, _| !forgotten.contains(hash));
+        self.rebuild_bloom();
     }
 
     /// Counts how many previously recorded names for `hash` conflict semantically with `current_name`.
@@ -222,8 +253,8 @@ impl SeenFileIndex {
                 index.entries.insert(hash, SeenEntry { first_seen, last_seen, size, names });
             }
         }
-        while index.entries.len() > index.max_entries {
-            index.entries.shift_remove_index(0);
+        if index.entries.len() > index.max_entries {
+            index.forget_the_oldest();
         }
         index.rebuild_bloom();
         index.dirty = false;

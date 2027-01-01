@@ -454,6 +454,7 @@ async fn should_serve_qbit_v2_and_torznab_endpoints_only_when_enabled() {
                 origin: Origin::default(),
                 spam_rating: 0,
                 aich_hash: None,
+                aich_disputed: false,
                 names: Vec::new(),
             }],
         });

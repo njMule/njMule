@@ -73,6 +73,7 @@ struct Sources {
     second: Option<Link>,
     request: Option<Packet>,
     others: Vec<ScriptedSource>,
+    links: Vec<Link>,
     closed_port: u16,
     callbacks_before: usize,
     source: Option<ScriptedSource>,
@@ -99,6 +100,7 @@ impl Sources {
             second: None,
             request: None,
             others: Vec::new(),
+            links: Vec::new(),
             closed_port: 0,
             callbacks_before: 0,
             source: None,
@@ -307,6 +309,39 @@ impl Sources {
         }
         let probe = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         self.closed_port = probe.local_addr().unwrap().port();
+    }
+
+    async fn given_a_download_from_sources(&mut self, count: u8, file: [u8; 16]) {
+        for each in 0..count {
+            self.others.push(ScriptedSource::new([0xe0 + each; 16], 0, 0).await);
+        }
+        self.hash = file;
+        let sources =
+            self.others.iter().map(|other| Source { host: "127.0.0.1".to_owned(), port: other.port() }).collect();
+        let link = FileLink::new("film.mkv".to_owned(), 5000, file, None, Vec::new(), sources, Vec::new()).unwrap();
+        self.downloads().add(link).await;
+    }
+
+    async fn when_the_sources_name_the_file(&mut self, names: &[&str]) {
+        for (source, name) in self.others.iter_mut().zip(names) {
+            let mut link = source.accept().await;
+            link.until(protocol::EDONKEY, client::SETREQFILEID).await;
+            link.send(&FileName { file: self.hash, name: (*name).to_owned() }.encode().unwrap()).await;
+            self.links.push(link);
+        }
+        let named = names.len();
+        self.downloads()
+            .wait_for("the names", move |lab| {
+                lab.manager.sources().iter().filter(|source| source.reported_name.is_some()).count() == named
+            })
+            .await;
+    }
+
+    async fn then_the_names_told_are(&self, names: &[(&str, u32)]) {
+        let hash = self.hash;
+        let told = self.run(move |lab| lab.manager.told_by_sources(&hash).names).await;
+        let told: Vec<(&str, u32)> = told.iter().map(|name| (name.name.as_str(), name.sources)).collect();
+        assert_eq!(told, names);
     }
 
     async fn given_a_download_from_all_of_them(&mut self, file: [u8; 16]) {
@@ -1391,6 +1426,17 @@ async fn should_show_the_name_a_source_gives_the_file_without_control_characters
     sources.when_the_source_names_the_file("Sintel\t2010.mkv\u{7}").await;
 
     sources.then_the_source_gives_the_name("Sintel 2010.mkv").await;
+}
+
+#[tokio::test]
+async fn should_tell_the_names_that_more_than_one_source_gives_the_file() {
+    let mut sources = Sources::new();
+    sources.given_the_manager();
+    sources.given_a_download_from_sources(3, [0x47; 16]).await;
+
+    sources.when_the_sources_name_the_file(&["Film.mkv", "Something else.mkv", "Film.mkv"]).await;
+
+    sources.then_the_names_told_are(&[("Film.mkv", 2)]).await;
 }
 
 #[tokio::test]

@@ -22,6 +22,7 @@ use crate::api::ed2k_link::{self, FileLink};
 use crate::api::file_comment::FileComment;
 use crate::api::file_names;
 use crate::api::peer_comment::PeerComment;
+use crate::api::search_result::Name;
 use crate::config::next_download::NextDownload;
 use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::download::download_queue::{self, DownloadQueue, QueueEvent};
@@ -368,6 +369,17 @@ struct Client {
     reached: Option<Box<exchange::ExtendedSource>>,
     // How a source firewalled on Kad is asked to connect to us; none for any other source.
     kad: Option<KadSource>,
+}
+
+/// What the sources of a download tell of its file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToldBySources {
+    /// The names at least two sources give it.
+    pub names: Vec<Name>,
+    pub has_aich: bool,
+    /// How many AICH hashes at least two networks each announced.
+    pub aich_hashes: usize,
+    pub complete_sources: u32,
 }
 
 // A client as a source of one download.
@@ -1727,6 +1739,29 @@ impl DownloadManager {
     /// What the sources of the download said of the file.
     pub fn comments(&self, hash: &[u8; 16]) -> Vec<PeerComment> {
         self.entries.get(hash).map(|entry| entry.comments.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// What the sources of a download tell of the file. What one source alone says counts for nothing, as anyone can
+    /// be that one.
+    pub fn told_by_sources(&self, hash: &[u8; 16]) -> ToldBySources {
+        let (Some(entry), Some(download)) = (self.entries.get(hash), self.queue.get(hash)) else {
+            return ToldBySources::default();
+        };
+        let mut counts: HashMap<&str, u32> = HashMap::new();
+        for name in entry.sources.values().filter_map(|source| source.reported_name.as_deref()) {
+            let count = counts.entry(name).or_default();
+            *count = count.saturating_add(1);
+        }
+        let names = counts.into_iter().filter(|(_, sources)| *sources >= 2);
+        let has_aich = download.file.aich_hash().is_some();
+        ToldBySources {
+            names: names
+                .map(|(name, sources)| Name { name: name.to_owned(), sources, complete_sources: None })
+                .collect(),
+            has_aich,
+            aich_hashes: entry.aich_votes.announced_by(2).max(usize::from(has_aich)),
+            complete_sources: u32::try_from(self.complete_sources(hash, download.file.size())).unwrap_or(u32::MAX),
+        }
     }
 
     // A comment holding a word of the filter is left out, as spam; a source keeps its latest one.

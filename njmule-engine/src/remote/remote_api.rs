@@ -1707,6 +1707,7 @@ async fn search_results<E: NjMuleEngine>(
 ) -> Result<Json<Value>, ApiError> {
     let id = search_id(&id)?;
     let found = collected(&searches).results(id).ok_or_else(no_search)?;
+    let first_heard = collected(&searches).first_heard(id).unwrap_or(0);
     // Rated now, as the files marked since they came make them.
     let mut rated = engine.rate_spam(found).await;
     rated.sort_by_key(|result| (result.is_spam(), Reverse(result.sources)));
@@ -1714,7 +1715,7 @@ async fn search_results<E: NjMuleEngine>(
     // A search the server holds more results of waits for them to be asked: nothing comes until then.
     let running = collected(&searches).running(id) && !more;
     let known = Known::now(&engine).await;
-    let assessments = engine.assess_search_results(rated.clone()).await;
+    let assessments = engine.assess_search_results(rated.clone(), first_heard).await;
     let results: Vec<Value> = rated
         .iter()
         .enumerate()

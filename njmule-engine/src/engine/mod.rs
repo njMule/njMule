@@ -1433,12 +1433,14 @@ impl Engine {
         self.ask(|reply| Command::RateSpam(results, reply)).await.unwrap_or_default()
     }
 
-    /// Evaluates search results for fake-file heuristics and previously seen hashes.
+    /// Evaluates search results for fake-file heuristics, and tells which files were seen before `since`, in seconds
+    /// since 1970.
     pub async fn assess_search_results(
         &self,
         results: Vec<SearchResult>,
+        since: u64,
     ) -> Vec<(crate::search::fake_file_detector::Assessment, bool)> {
-        self.ask(|reply| Command::AssessSearchResults(results, reply)).await.unwrap_or_default()
+        self.ask(|reply| Command::AssessSearchResults(results, since, reply)).await.unwrap_or_default()
     }
 
     /// Evaluates downloads for fake-file heuristics and container sniffing.
@@ -2002,8 +2004,9 @@ impl NjMuleEngine for Engine {
     fn assess_search_results(
         &self,
         results: Vec<SearchResult>,
+        since: u64,
     ) -> impl Future<Output = Vec<(crate::search::fake_file_detector::Assessment, bool)>> + Send {
-        Engine::assess_search_results(self, results)
+        Engine::assess_search_results(self, results, since)
     }
 
     fn assess_downloads(

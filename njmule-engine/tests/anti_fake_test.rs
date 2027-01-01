@@ -392,10 +392,10 @@ fn should_persist_seen_files_with_bloom_eviction_ttl_and_conflict_detection() {
     assert_eq!(index.get(&h1).unwrap().names.len(), MAX_NAMES_PER_HASH);
     assert!(index.conflicting_names_count(&h1, "Alpine Linux 3.21 ISO.iso") >= 1);
 
-    // LRU eviction when exceeding max_entries = 3.
-    index.record(h2, "file_two.mp4", 1_000_000, now + 1);
-    index.record(h3, "file_three.mp4", 1_000_000, now + 2);
-    index.record(h4, "file_four.mp4", 1_000_000, now + 3);
+    // The one seen longest ago goes when exceeding max_entries = 3.
+    index.record(h2, "file_two.mp4", 1_000_000, now + 31);
+    index.record(h3, "file_three.mp4", 1_000_000, now + 32);
+    index.record(h4, "file_four.mp4", 1_000_000, now + 33);
     assert_eq!(index.len(), 3);
     assert!(index.get(&h1).is_none());
     assert!(index.get(&h4).is_some());
@@ -420,6 +420,48 @@ fn should_persist_seen_files_with_bloom_eviction_ttl_and_conflict_detection() {
     // Loading a corrupt file falls back cleanly to an empty index.
     fs::write(&path, b"BAD!corrupt").unwrap();
     assert!(SeenFileIndex::load(&path, now).is_empty());
+}
+
+#[test]
+fn should_take_a_file_as_seen_before_only_when_an_earlier_search_found_it() {
+    let start = 1_800_000_000u64;
+    let mut index = SeenFileIndex::default();
+    index.record(hash_of(1), "yesterday.iso", 1000, start - 86_400);
+    index.record(hash_of(1), "yesterday.iso", 1000, start + 1);
+    index.record(hash_of(2), "now.iso", 1000, start + 1);
+    index.record(hash_of(2), "now again.iso", 1000, start + 600);
+
+    let seen = [1, 2, 3].map(|file| index.seen_before(&hash_of(file), start));
+
+    assert_eq!(seen, [true, false, false]);
+}
+
+#[test]
+fn should_forget_the_files_seen_longest_ago_once_full() {
+    let mut index = SeenFileIndex::with_capacity(100);
+    for file in 0..100 {
+        index.record(hash_of(file), "file.iso", 1000, 1_800_000_000 + u64::from(file));
+    }
+    index.record(hash_of(0), "file.iso", 1000, 1_800_000_500);
+
+    index.record(hash_of(200), "new.iso", 1000, 1_800_000_501);
+
+    let kept = [0, 1, 6, 7, 99, 200].map(|file| index.get(&hash_of(file)).is_some());
+    assert_eq!(kept, [true, false, false, true, true, true]);
+    assert_eq!(index.len(), 95);
+}
+
+#[test]
+fn should_give_the_index_to_save_once_for_each_change() {
+    let mut index = SeenFileIndex::default();
+    index.record(hash_of(1), "file.iso", 1000, 1_800_000_000);
+
+    let taken = index.take_unsaved().unwrap();
+
+    assert_eq!(SeenFileIndex::decode(&taken, 1_800_000_000, 10).unwrap().len(), 1);
+    assert_eq!(index.take_unsaved(), None);
+    index.not_saved();
+    assert!(index.take_unsaved().is_some());
 }
 
 #[tokio::test]
@@ -451,7 +493,7 @@ async fn should_expose_confidence_and_container_verdict_via_engine_and_rest_api(
 
     // Verify assess_search_results directly on Engine.
     let search_item = SearchResult::new(fake_hash, "Ubuntu Desktop ISO.mp4.exe", 10_000_000, 5, Some(1), None);
-    let search_assessed = engine.assess_search_results(vec![search_item]).await;
+    let search_assessed = engine.assess_search_results(vec![search_item], now_unix).await;
     assert_eq!(search_assessed.len(), 1);
     assert_eq!(search_assessed[0].0.confidence, Confidence::Fake);
     assert!(search_assessed[0].1, "expected seen_before=true from persisted seen_files.dat");

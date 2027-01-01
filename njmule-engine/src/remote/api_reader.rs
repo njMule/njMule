@@ -64,6 +64,7 @@ pub fn result(n: &Value) -> Result<SearchResult, String> {
         origin: Origin::default(),
         spam_rating: count(n, "spamRating"),
         aich_hash,
+        aich_disputed: false,
         names,
     })
 }

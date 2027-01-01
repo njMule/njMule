@@ -4,7 +4,7 @@
 //! The results of the searches started through the API, gathered from the engine's events, so that a front end reads
 //! them when it wants: the latest searches only, each with a bounded number of results.
 
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use indexmap::IndexMap;
 
@@ -44,12 +44,15 @@ struct Found {
     results: IndexMap<[u8; 16], SearchResult>,
     asked: Asked,
     started_at: Instant,
+    // When it was first heard of, in seconds since 1970.
+    first_heard: u64,
     ended: bool,
 }
 
 impl Found {
     fn new(asked: Asked, started_at: Instant) -> Self {
-        Self { results: IndexMap::new(), asked, started_at, ended: false }
+        let first_heard = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        Self { results: IndexMap::new(), asked, started_at, first_heard, ended: false }
     }
 }
 
@@ -70,6 +73,7 @@ impl SearchCollector {
         if let Some(early) = self.others.shift_remove(&search) {
             found.results = early.results;
             found.ended = early.ended;
+            found.first_heard = early.first_heard;
         }
         self.ours.insert(search, found);
         trim(&mut self.ours);
@@ -83,6 +87,11 @@ impl SearchCollector {
     /// The results of a search started here, in the order they came; none for an unknown one.
     pub fn results(&self, search: u64) -> Option<Vec<SearchResult>> {
         self.ours.get(&search).map(|found| found.results.values().cloned().collect())
+    }
+
+    /// When a search started here was first heard of, in seconds since 1970.
+    pub fn first_heard(&self, search: u64) -> Option<u64> {
+        self.ours.get(&search).map(|found| found.first_heard)
     }
 
     pub fn result(&self, search: u64, hash: &[u8; 16]) -> Option<SearchResult> {

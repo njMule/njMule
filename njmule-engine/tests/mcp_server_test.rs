@@ -322,6 +322,7 @@ async fn should_execute_mcp_tools_with_pagination_search_and_confirm_guards() {
         complete_sources: Some(9),
         file_type: Some("Pro".to_owned()),
         aich_hash: None,
+        aich_disputed: false,
         media: Media::default(),
         names: Vec::new(),
         spam_rating: 0,

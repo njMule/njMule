@@ -415,10 +415,12 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     /// Rates results for spam by the marks as they are now; off in the preferences, nothing is spam.
     fn rate_spam(&self, results: Vec<SearchResult>) -> impl Future<Output = Vec<SearchResult>> + Send;
 
-    /// Evaluates search results for fake-file heuristics and previously seen hashes (`(assessment, seen_before)`).
+    /// Evaluates search results for fake-file heuristics, and tells which files were seen before `since`, in seconds
+    /// since 1970 (`(assessment, seen_before)`).
     fn assess_search_results(
         &self,
         results: Vec<SearchResult>,
+        _since: u64,
     ) -> impl Future<Output = Vec<(Assessment, bool)>> + Send {
         let rules = FakeRules::default();
         let assessed = results

@@ -503,6 +503,7 @@ fn should_keep_no_aich_root_of_a_file_given_two_even_when_the_first_comes_again(
     searching.answer(&[a.clone(), b, a], false);
 
     assert_eq!(searching.results()[0].aich_hash, None);
+    assert!(searching.results()[0].aich_disputed);
 }
 
 #[test]

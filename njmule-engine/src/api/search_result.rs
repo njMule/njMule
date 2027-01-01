@@ -28,6 +28,8 @@ pub struct SearchResult {
     pub origin: Origin,
     pub spam_rating: u32,
     pub aich_hash: Option<[u8; 20]>,
+    /// Whether its publishers gave different AICH hashes, which leaves it none.
+    pub aich_disputed: bool,
     /// The names the file was found under, when more than one.
     pub names: Vec<Name>,
 }
@@ -61,6 +63,7 @@ impl SearchResult {
             origin: Origin::default(),
             spam_rating: 0,
             aich_hash: None,
+            aich_disputed: false,
             names: Vec::new(),
         }
     }

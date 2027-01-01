@@ -581,6 +581,7 @@ impl SearchManager {
                     media: known.media.or(&file.media),
                     origin: known.origin.and(&file.origin),
                     aich_hash: agreed_aich(&mut search.aich_disputed, known, &file),
+                    aich_disputed: search.aich_disputed.contains(&file.hash),
                     ..result_names::found_again(known, &file, add_counts)
                 },
                 None => file,
