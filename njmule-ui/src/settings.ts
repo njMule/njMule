@@ -959,6 +959,46 @@ export const PAGES: Page[] = [
                         },
                         { label: 'nj.settings.arr.searchWait' },
                     ),
+                    one(
+                        {
+                            key: 'arr.sonarrUrl',
+                            kind: 'text',
+                            max: 2048,
+                            ltr: true,
+                            grow: true,
+                            columns: 28,
+                            placeholder: 'http://192.168.1.10:8989',
+                        },
+                        { label: 'nj.settings.arr.sonarrUrl', hint: 'nj.settings.arr.wantedHint' },
+                    ),
+                    one(
+                        {
+                            key: 'arr.sonarrApiKey',
+                            kind: 'password',
+                            columns: 28,
+                        },
+                        { label: 'nj.settings.arr.sonarrApiKey' },
+                    ),
+                    one(
+                        {
+                            key: 'arr.radarrUrl',
+                            kind: 'text',
+                            max: 2048,
+                            ltr: true,
+                            grow: true,
+                            columns: 28,
+                            placeholder: 'http://192.168.1.10:7878',
+                        },
+                        { label: 'nj.settings.arr.radarrUrl' },
+                    ),
+                    one(
+                        {
+                            key: 'arr.radarrApiKey',
+                            kind: 'password',
+                            columns: 28,
+                        },
+                        { label: 'nj.settings.arr.radarrApiKey' },
+                    ),
                 ],
             },
             {

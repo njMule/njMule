@@ -46,6 +46,7 @@ use crate::files::file_types;
 use crate::files::media_info::MediaInfo;
 use crate::files::part_file::PartMap;
 use crate::persist::preferences_codec;
+use crate::remote::arr_wanted::Wanted;
 use crate::remote::conversations::{Author, Chat, Notice};
 use crate::remote::desktop_integration::Settings as DesktopSettings;
 use crate::remote::rate_history::Rate;
@@ -54,7 +55,8 @@ use crate::remote::settings_file::WebView;
 use crate::search::fake_file_detector::Assessment;
 
 // The passwords the preferences hold, which never leave.
-const SECRETS: [&str; 3] = ["notify.smtpPassword", "proxy.password", "gluetun.apiKey"];
+const SECRETS: [&str; 5] =
+    ["notify.smtpPassword", "proxy.password", "gluetun.apiKey", "arr.sonarrApiKey", "arr.radarrApiKey"];
 
 pub fn preferences(preferences: &Preferences) -> Value {
     Value::Object(
@@ -75,6 +77,24 @@ pub fn preference_passwords(preferences: &Preferences) -> Value {
             .map(|&key| (key.to_owned(), json!(values.get(key).is_some_and(|value| !value.is_empty()))))
             .collect(),
     )
+}
+
+/// What the user's Sonarr and Radarr miss.
+pub fn arr_wanted(wanted: &Wanted) -> Value {
+    json!({
+        "configured": wanted.configured,
+        "read": wanted.read,
+        "wanted": wanted
+            .terms
+            .iter()
+            .map(|term| json!({ "query": term.query, "source": term.source }))
+            .collect::<Vec<_>>(),
+        "problems": wanted
+            .problems
+            .iter()
+            .map(|(source, why)| json!({ "source": source, "message": why }))
+            .collect::<Vec<_>>(),
+    })
 }
 
 /// What njMule knows of its new versions.

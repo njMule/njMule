@@ -42,6 +42,10 @@ option is 0, njMule also backs the configuration up before a new version of itse
 | --- | --- | --- |
 | **Enable Sonarr / Radarr bridge** | Off | Exposes an opt-in qBittorrent Web API v2 subset (`/api/v2/*`) backed by the eD2K download queue and a Torznab indexer (`/torznab/api`) backed by live eD2K/Kad searches on the web interface, authenticated with the REST API token. Key `arr.enabled`. Also in the web interface. |
 | **Search wait (seconds)** | `15` | How long the Torznab indexer waits for live eD2K/Kad search results before returning the RSS feed (3–60 seconds). Key `arr.searchWaitSeconds`. Also in the web interface. |
+| **Sonarr address** | empty | The address of your Sonarr, such as `http://192.168.1.10:8989`, with its path if it has one. With it set, [Search](../desktop/search.mdx#missing-in-sonarr-and-radarr) suggests searches for the episodes it misses. It needs no bridge. Key `arr.sonarrUrl`. Also in the web interface. |
+| **Sonarr API key** | empty | From **Settings → General** of Sonarr. It is sent to that address only, and never shown or logged. Key `arr.sonarrApiKey`. Also in the web interface. |
+| **Radarr address** | empty | As above, for the films Radarr misses. Key `arr.radarrUrl`. Also in the web interface. |
+| **Radarr API key** | empty | From **Settings → General** of Radarr. Key `arr.radarrApiKey`. Also in the web interface. |
 
 ## Model Context Protocol (MCP)
 

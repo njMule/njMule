@@ -152,7 +152,14 @@ async fn should_never_give_the_passwords_of_the_preferences() {
     assert!(!preferences.contains("secret") && !preferences.contains("proxy.password"), "{preferences}");
     assert_eq!(status, 200, "{passwords}");
     let set: Value = serde_json::from_str(&passwords[passwords.find("\r\n\r\n").unwrap() + 4..]).unwrap();
-    assert_eq!(set, serde_json::json!({"gluetun.apiKey": false, "notify.smtpPassword": false, "proxy.password": true}));
+    let expected = serde_json::json!({
+        "arr.radarrApiKey": false,
+        "arr.sonarrApiKey": false,
+        "gluetun.apiKey": false,
+        "notify.smtpPassword": false,
+        "proxy.password": true,
+    });
+    assert_eq!(set, expected);
     running.stop().await;
 }
 

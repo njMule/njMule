@@ -669,6 +669,33 @@ paths:
           $ref: "#/components/responses/Conflict"
         default:
           $ref: "#/components/responses/Error"
+  /arr/wanted:
+    get:
+      operationId: getArrWanted
+      tags: [searches]
+      summary: The episodes and films the user's Sonarr and Radarr miss, as read from them every half an hour.
+      responses:
+        "200":
+          description: What they miss, as searches for it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArrWanted"
+        default:
+          $ref: "#/components/responses/Error"
+    post:
+      operationId: refreshArrWanted
+      tags: [searches]
+      summary: Reads from Sonarr and Radarr what they miss now.
+      responses:
+        "200":
+          description: What they miss, as searches for it.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ArrWanted"
+        default:
+          $ref: "#/components/responses/Error"
   /log:
     get:
       operationId: getLog
@@ -4148,6 +4175,42 @@ components:
       additionalProperties:
         type: string
         maxLength: 16384
+    ArrWanted:
+      type: object
+      required: [configured, read, wanted, problems]
+      properties:
+        configured:
+          type: boolean
+          description: Whether an address of Sonarr or Radarr is set in the preferences.
+        read:
+          type: [integer, "null"]
+          format: int64
+          description: When they were read last, in seconds since 1970.
+        wanted:
+          type: array
+          items:
+            type: object
+            required: [query, source]
+            properties:
+              query:
+                type: string
+                description: The words to search for it.
+              source:
+                $ref: "#/components/schemas/ArrProgram"
+        problems:
+          type: array
+          description: The programs that could not be read, and why.
+          items:
+            type: object
+            required: [source, message]
+            properties:
+              source:
+                $ref: "#/components/schemas/ArrProgram"
+              message:
+                type: string
+    ArrProgram:
+      type: string
+      enum: [sonarr, radarr]
     Ed3kStatus:
       type: object
       description: How the node on the experimental ed3k network stands.
