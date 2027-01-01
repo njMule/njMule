@@ -116,6 +116,14 @@ All notable changes to this project are documented here. The format follows
     selection with already-known indicators, and optional category creation named after the
     collection.
 
+### Fixed
+
+- The newer texts of the interface, left in English in every language but Italian, are translated in
+  all 36 languages.
+- In Spanish, the totals downloaded and uploaded no longer say "de ti" and "hacia ti" in Statistics
+  and Known Clients, and five more texts of the two views are corrected; the session's counters in
+  Statistics are also corrected in French and European Portuguese (#502).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added
