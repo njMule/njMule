@@ -5,7 +5,7 @@
 //! unpacked, and their Kad and client packets go to the receiver; frames of the reserved protocol 0xB2, which carry
 //! connections through routers, go to their own receiver at once. Servers that introduce firewalled clients to us send
 //! here too, as they must see the port those clients meet us on. Kad stays on IPv4; over IPv6 only client packets come,
-//! plain.
+//! plain. Another protocol may be a guest on the port.
 
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -20,8 +20,9 @@ use crate::kad::kad_identity::KadIdentity;
 use crate::kad::kad_node::Transport;
 use crate::kad::lookup::AddressTest;
 use crate::kad::uint128::UInt128;
+use crate::net::shared_port::{GuestPort, Sharing};
 use crate::net::traffic;
-use crate::net::udp_route::{self, UdpRoute};
+use crate::net::udp_route::UdpRoute;
 use crate::protocol::crypt::datagram_obfuscation;
 use crate::protocol::ed2k::server_nat_messages::PrNatMessage;
 use crate::protocol::packet::{Packet, packing, protocol, udp_framing};
@@ -72,16 +73,12 @@ pub struct Keys {
 }
 
 struct Shared {
-    route: Mutex<UdpRoute>,
+    port: Arc<Sharing>,
     frames: Mutex<Option<Frames>>,
     servers: Mutex<Option<ServerKeys>>,
 }
 
 impl Shared {
-    fn route(&self) -> UdpRoute {
-        self.route.lock().unwrap_or_else(PoisonError::into_inner).clone()
-    }
-
     fn frames(&self) -> Option<Frames> {
         self.frames.lock().unwrap_or_else(PoisonError::into_inner).clone()
     }
@@ -103,11 +100,7 @@ impl KadSocket {
     /// receiving.
     pub fn open(local: Option<Ipv4Addr>, port: u16, keys: Keys, receiver: Receiver) -> io::Result<Self> {
         let socket = Arc::new(UdpSocket::from_std(bind(local, port)?)?);
-        let shared = Arc::new(Shared {
-            route: Mutex::new(UdpRoute::Direct),
-            frames: Mutex::new(None),
-            servers: Mutex::new(None),
-        });
+        let shared = Arc::new(Shared { port: Arc::default(), frames: Mutex::new(None), servers: Mutex::new(None) });
         let reader = tokio::spawn(receive(Arc::clone(&socket), Arc::clone(&shared), keys, receiver));
         Ok(Self { socket, shared, reader: Some(reader) })
     }
@@ -158,7 +151,7 @@ impl KadSocket {
         let (socket, shared) = (Arc::downgrade(&self.socket), Arc::clone(&self.shared));
         Arc::new(move |to, packet| {
             if let Some(socket) = socket.upgrade()
-                && let Err(e) = udp_route::transmit(&socket, &shared.route(), to, &udp_framing::encode(packet))
+                && let Err(e) = shared.port.transmit(&socket, to, &udp_framing::encode(packet))
             {
                 tracing::debug!("Cannot send to {to}: {e}");
             }
@@ -174,15 +167,20 @@ impl KadSocket {
         self.socket.local_addr().map_or(0, |address| address.port())
     }
 
+    /// The port for a guest on it.
+    pub fn for_guest(&self) -> io::Result<GuestPort> {
+        GuestPort::new(&self.socket, &self.shared.port)
+    }
+
     /// Sends and receives along `route` from now on.
     pub fn route(&self, route: UdpRoute) {
-        *self.shared.route.lock().unwrap_or_else(PoisonError::into_inner) = route;
+        self.shared.port.set_route(route);
     }
 
     /// What puts the socket on a route, for a keeper of the route that outlives a call.
     pub fn router(&self) -> impl Fn(UdpRoute) + Send + Sync + 'static {
         let shared = Arc::clone(&self.shared);
-        move |route| *shared.route.lock().unwrap_or_else(PoisonError::into_inner) = route
+        move |route| shared.port.set_route(route)
     }
 
     /// Stops receiving; the port is free once this returns, as when Kad starts again at once on the same port.
@@ -195,7 +193,7 @@ impl KadSocket {
 
     fn transmit(&self, to: SocketAddr, datagram: &[u8]) {
         // A bad address must not end the caller's work.
-        if let Err(e) = udp_route::transmit(&self.socket, &self.shared.route(), to, datagram) {
+        if let Err(e) = self.shared.port.transmit(&self.socket, to, datagram) {
             tracing::debug!("Cannot send to {to}: {e}");
         }
     }
@@ -252,7 +250,7 @@ impl Transport for KadTransport {
         }
         let to = SocketAddr::from((Ipv4Addr::from(ip), port));
         // A bad address must not end the caller's work, a lookup or the table's upkeep.
-        if let Err(e) = udp_route::transmit(&socket, &self.shared.route(), to, &datagram) {
+        if let Err(e) = self.shared.port.transmit(&socket, to, &datagram) {
             tracing::debug!("Cannot send to {to}: {e}");
         }
     }
@@ -300,17 +298,19 @@ async fn receive(socket: Arc<UdpSocket>, shared: Arc<Shared>, keys: Keys, receiv
                 continue;
             }
         };
-        traffic::received(length);
         let Some(data) = buffer.get(..length) else {
             continue;
         };
         let from = SocketAddr::new(from.ip().to_canonical(), from.port());
-        let Some((sender, payload)) = shared.route().incoming(from, data) else {
-            continue;
-        };
-        if sender.port() == 0 {
+        let taken = shared.port.route().incoming(from, data).filter(|(sender, _)| sender.port() != 0);
+        // The guest counts its own traffic.
+        if taken.is_some_and(|(sender, payload)| shared.port.is_for_guest(sender, payload)) {
             continue;
         }
+        traffic::received(length);
+        let Some((sender, payload)) = taken else {
+            continue;
+        };
         let opened = match sender {
             SocketAddr::V4(v4) => {
                 let ip = u32::from(*v4.ip());

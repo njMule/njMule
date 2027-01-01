@@ -8,8 +8,9 @@ use std::fmt;
 use std::net::IpAddr;
 use std::time::Instant;
 
-use super::{Network, Rater, filter};
+use super::{Network, Rater, Tick, filter};
 use crate::ed3k::host::{HostRequest, News};
+use crate::ed3k::links::node_links;
 use crate::ed3k::session::{Handle, Limits};
 use crate::ed3k::shares::SharedEntry;
 use crate::ed3k::socket::Blocked;
@@ -44,12 +45,60 @@ impl Network {
         self.uploads.set_over_ed3k(Box::new(trades(for_uploads)));
         self.ed3k = node;
         self.ed3k_second();
+        self.settle_ed3k_port();
         self.restart_forwarding();
     }
 
+    /// The port the `ed3k` node listens at by itself.
     pub(super) fn ed3k_udp_port(&self) -> Option<u16> {
-        let node = self.ed3k.as_ref()?;
+        let node = self.ed3k.as_ref().filter(|node| !node.is_guest())?;
         node.local_addr().map(|address| address.port())
+    }
+
+    /// Has the `ed3k` node use the client UDP port while its number is the one others look for `ed3k` at, and a port of
+    /// its own otherwise (`Protocol.md` §14.1).
+    pub(super) fn settle_ed3k_port(&mut self) {
+        let Some(node) = self.ed3k.clone() else {
+            return;
+        };
+        let wanted = self.preferences().ed3k_port();
+        if let Some(port) = self.client_port_for_guest(wanted) {
+            node.share_port(port);
+            tracing::info!("ed3k shares UDP port {wanted} with eD2K and Kad");
+        } else if node.is_guest() {
+            self.own_port_for(node, wanted);
+        }
+    }
+
+    /// The `ed3k` node let its port go for Kad: Kad starts there, or the node takes it back.
+    pub(super) fn ed3k_left_port(&mut self) {
+        if self.kad_is_wanted() {
+            self.start_kad();
+        }
+        if let Some(node) = self.ed3k.clone().filter(|node| !node.has_port()) {
+            self.own_port_for(node, self.preferences().ed3k_port());
+        }
+    }
+
+    fn own_port_for(&self, node: Handle, wanted: u16) {
+        let ticks = self.ticks.clone();
+        tokio::spawn(async move {
+            node.leave_shared_port(wanted).await;
+            let _ = ticks.send(Tick::Ed3kPortChanged);
+        });
+    }
+
+    /// Whether the `ed3k` node holds the port Kad is about to open: it lets it go then, and Kad starts after that.
+    pub(super) fn ed3k_lets_go_of(&self, port: u16) -> bool {
+        let Some(node) = self.ed3k.clone().filter(|node| node.owns_port(port)) else {
+            return false;
+        };
+        let ticks = self.ticks.clone();
+        tokio::spawn(async move {
+            node.let_port_go().await;
+            let _ = ticks.send(Tick::Ed3kLeftPort);
+        });
+        true
     }
 
     pub(super) fn tell_ed3k(&self, news: News) {
@@ -80,7 +129,8 @@ impl Network {
         Ok(search)
     }
 
-    /// Once a second: the limits in force, half of each for `ed3k` while eD2K uses the line too.
+    /// Once a second: the index nodes to use, and the limits in force, half of each for `ed3k` while eD2K uses the line
+    /// too.
     pub(super) fn ed3k_second(&mut self) {
         let Some(node) = &self.ed3k else {
             return;
@@ -94,6 +144,8 @@ impl Network {
             ed2k_downloads: self.downloads.is_receiving(),
         });
         node.set_disk_load(preferences.hashing_disk_load);
+        let of_server = self.server_index_node.clone().filter(|_| preferences.ed3k_server_index_node);
+        node.set_index_nodes(node_links(&preferences.ed3k_index_nodes).map(str::to_owned).chain(of_server).collect());
     }
 
     /// What `ed3k` moved since the last time counts in the limits and rates of eD2K.

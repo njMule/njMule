@@ -3,6 +3,8 @@
 
 //! The bandwidth of `ed3k` transfers: what a limit leaves, taken block by block.
 
+use std::collections::HashMap;
+use std::hash::Hash;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -55,5 +57,42 @@ impl Limit {
     /// The bytes moved since this was last asked.
     pub fn take_uncounted(&self) -> u64 {
         self.uncounted.swap(0, Ordering::Relaxed)
+    }
+}
+
+/// How often each of several things happened within a minute.
+pub struct PerMinute<K>(HashMap<K, Vec<std::time::Instant>>);
+
+impl<K> Default for PerMinute<K> {
+    fn default() -> Self {
+        Self(HashMap::new())
+    }
+}
+
+impl<K: Eq + Hash> PerMinute<K> {
+    const MINUTE: Duration = Duration::from_secs(60);
+
+    /// How long it takes until `key` may happen once more without being more than `most`; none when it may now.
+    pub fn wait(&mut self, key: &K, most: usize, now: std::time::Instant) -> Option<Duration> {
+        self.0.retain(|_, times| {
+            times.retain(|at| now.saturating_duration_since(*at) < Self::MINUTE);
+            !times.is_empty()
+        });
+        let times = self.0.get(key).filter(|times| times.len() >= most)?;
+        let first = times.get(times.len().saturating_sub(most))?;
+        Some(Self::MINUTE.saturating_sub(now.saturating_duration_since(*first)))
+    }
+
+    pub fn count(&mut self, key: K, now: std::time::Instant) {
+        self.0.entry(key).or_default().push(now);
+    }
+
+    /// Counts `key` once more; false, without counting, beyond `most`.
+    pub fn may(&mut self, key: K, most: usize, now: std::time::Instant) -> bool {
+        let may = self.wait(&key, most, now).is_none();
+        if may {
+            self.count(key, now);
+        }
+        may
     }
 }

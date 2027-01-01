@@ -6,14 +6,17 @@
 //!
 //! The key of a datagram depends on who accepted its connection, which QUIC does not tell the socket. So two QUIC
 //! endpoints share the port, one that only dials and one that only accepts, each with its [`Lane`].
+//!
+//! The port is one of our own, or that of eD2K and Kad, whose guest we are then (§14.1). It may change while
+//! connections are up.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::io::{self, IoSliceMut};
-use std::net::{IpAddr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,7 @@ use crate::ed3k::obfs::{
     split_handshake_fragments,
 };
 use crate::ed3k::transport::{DemuxResult, HostGroup, ObfsUdpRouter};
+use crate::net::shared_port::{Guest, GuestPort};
 
 // The IPv6 minimum MTU without the IP and UDP headers: no datagram of ours is larger while the path is unknown.
 const MAX_DATAGRAM: usize = 1_232;
@@ -79,35 +83,87 @@ pub type Blocked = Arc<dyn Fn(IpAddr) -> bool + Send + Sync>;
 
 type Datagram = (SocketAddr, Vec<u8>);
 
+/// What carries the datagrams.
+#[derive(Clone, Default)]
+enum Way {
+    /// Nothing, while the port changes.
+    #[default]
+    None,
+    Own {
+        v4: Option<Arc<UdpSocket>>,
+        v6: Option<Arc<UdpSocket>>,
+    },
+    Guest(GuestPort),
+}
+
+impl Way {
+    fn local_addr(&self, ipv6: bool) -> Option<SocketAddr> {
+        match self {
+            Self::None => None,
+            Self::Own { v4, v6 } => if ipv6 { v6 } else { v4 }.as_ref()?.local_addr().ok(),
+            Self::Guest(port) => match (port.address(), ipv6) {
+                (at @ SocketAddr::V4(_), false) | (at @ SocketAddr::V6(_), true) => Some(at),
+                // An IPv6 socket of every address takes IPv4 too.
+                (SocketAddr::V6(at), false) => Some(SocketAddr::from((Ipv4Addr::UNSPECIFIED, at.port()))),
+                (SocketAddr::V4(_), true) => None,
+            },
+        }
+    }
+
+    async fn send(&self, to: SocketAddr, datagram: &[u8]) -> io::Result<()> {
+        match self {
+            Self::None => Ok(()),
+            Self::Own { v4, v6 } => {
+                if let Some(port) = if to.is_ipv4() { v4 } else { v6 } {
+                    port.send_to(datagram, to).await?;
+                }
+                Ok(())
+            }
+            Self::Guest(port) => port.send(to, datagram).await,
+        }
+    }
+}
+
+// The node dialled or connected at an address, by how many dials and connections, and whether it answered.
+struct Dialled {
+    obf_id: [u8; 12],
+    users: usize,
+    heard: bool,
+}
+
 /// The port, shared by both lanes.
 pub(crate) struct ObfsSocket {
     net: NetworkId,
     own_obf_id: [u8; 12],
-    v4: Option<Arc<UdpSocket>>,
-    v6: Option<Arc<UdpSocket>>,
+    way: Mutex<Way>,
     router: Mutex<ObfsUdpRouter>,
-    dialled: Mutex<HashMap<SocketAddr, [u8; 12]>>,
+    dialled: Mutex<HashMap<SocketAddr, Dialled>>,
     shaper: Mutex<Shaper>,
     contacts: Mutex<Contacts>,
     outgoing: mpsc::Sender<Datagram>,
     pub(crate) counters: Counters,
 }
 
-/// What the port gives its node.
-pub(crate) struct Opened {
-    pub(crate) socket: Arc<ObfsSocket>,
-    pub(crate) dialling: Arc<Lane>,
-    pub(crate) accepting: Arc<Lane>,
-    pub(crate) probes: mpsc::UnboundedReceiver<Probe>,
-    /// The tasks that read and write the port; it closes when they are dropped.
-    pub(crate) tasks: JoinSet<()>,
+/// Opens the port, and moves it.
+pub(crate) struct Port {
+    socket: Arc<ObfsSocket>,
+    arriving: Arriving,
+    // The readers of our own sockets, which close with them.
+    readers: Mutex<JoinSet<()>>,
 }
 
-impl ObfsSocket {
-    /// Opens the port at each address of `binds`, one per family at most.
-    pub(crate) fn open(binds: &[SocketAddr], net: NetworkId, own: NodeId, blocked: &Blocked) -> io::Result<Opened> {
-        let mut v4 = None;
-        let mut v6 = None;
+impl Port {
+    fn to(&self, way: Way, readers: JoinSet<()>) -> JoinSet<()> {
+        let mut reading = lock(&self.readers);
+        if let Way::Guest(port) = std::mem::replace(&mut *lock(&self.socket.way), way) {
+            port.leave();
+        }
+        std::mem::replace(&mut *reading, readers)
+    }
+
+    /// Listens at each address of `binds`, one per family at most.
+    pub(crate) fn open(&self, binds: &[SocketAddr]) -> io::Result<()> {
+        let (mut v4, mut v6) = (None, None);
         for bind in binds {
             let socket = Arc::new(bound(*bind)?);
             if bind.is_ipv4() { v4 = Some(socket) } else { v6 = Some(socket) }
@@ -115,6 +171,41 @@ impl ObfsSocket {
         if v4.is_none() && v6.is_none() {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "no address to listen on"));
         }
+        let mut readers = JoinSet::new();
+        for port in [&v4, &v6].into_iter().flatten() {
+            readers.spawn(self.arriving.clone().read(port.clone()));
+        }
+        self.to(Way::Own { v4, v6 }, readers);
+        Ok(())
+    }
+
+    /// Uses the port of eD2K and Kad from now on.
+    pub(crate) fn share(&self, port: GuestPort) {
+        self.to(Way::Guest(port.clone()), JoinSet::new());
+        port.let_in(Arc::new(self.arriving.clone()));
+    }
+
+    /// Listens nowhere; a port of our own is free once this returns.
+    pub(crate) async fn let_go(&self) {
+        let mut readers = self.to(Way::None, JoinSet::new());
+        readers.shutdown().await;
+    }
+}
+
+/// What the port gives its node.
+pub(crate) struct Opened {
+    pub(crate) port: Port,
+    pub(crate) socket: Arc<ObfsSocket>,
+    pub(crate) dialling: Arc<Lane>,
+    pub(crate) accepting: Arc<Lane>,
+    pub(crate) probes: mpsc::UnboundedReceiver<Probe>,
+    /// The task that writes to the port.
+    pub(crate) tasks: JoinSet<()>,
+}
+
+impl ObfsSocket {
+    /// Opens the port at each address of `binds`, one per family at most.
+    pub(crate) fn open(binds: &[SocketAddr], net: NetworkId, own: NodeId, blocked: &Blocked) -> io::Result<Opened> {
         let (outgoing, leaving) = mpsc::channel(WAITING);
         let (to_dialling, for_dialling) = mpsc::channel(WAITING);
         let (to_accepting, for_accepting) = mpsc::channel(WAITING);
@@ -122,8 +213,7 @@ impl ObfsSocket {
         let socket = Arc::new(Self {
             net,
             own_obf_id: own.obf_id(),
-            v4,
-            v6,
+            way: Mutex::default(),
             router: Mutex::new(ObfsUdpRouter::new(net, own)),
             dialled: Mutex::default(),
             shaper: Mutex::default(),
@@ -131,24 +221,22 @@ impl ObfsSocket {
             outgoing,
             counters: Counters::default(),
         });
-        let mut tasks = JoinSet::new();
-        for port in [&socket.v4, &socket.v6].into_iter().flatten() {
-            let arriving = Arriving {
-                socket: socket.clone(),
-                blocked: blocked.clone(),
-                dialling: to_dialling.clone(),
-                accepting: to_accepting.clone(),
-                probes: probed.clone(),
-            };
-            tasks.spawn(arriving.read(port.clone()));
-        }
-        tasks.spawn(write(socket.v4.clone(), socket.v6.clone(), leaving));
-        let lane = |role, arrived| {
-            Arc::new(Lane { role, mapped: socket.v6.is_some(), socket: socket.clone(), arrived: Mutex::new(arrived) })
+        let arriving = Arriving {
+            socket: Arc::downgrade(&socket),
+            blocked: blocked.clone(),
+            dialling: to_dialling,
+            accepting: to_accepting,
+            probes: probed,
         };
+        let port = Port { socket: socket.clone(), arriving, readers: Mutex::default() };
+        port.open(binds)?;
+        let mut tasks = JoinSet::new();
+        tasks.spawn(write(Arc::downgrade(&socket), leaving));
+        let lane = |role, arrived| Arc::new(Lane { role, socket: socket.clone(), arrived: Mutex::new(arrived) });
         Ok(Opened {
             dialling: lane(Role::Dialling, for_dialling),
             accepting: lane(Role::Accepting, for_accepting),
+            port,
             socket,
             probes,
             tasks,
@@ -156,29 +244,46 @@ impl ObfsSocket {
     }
 
     pub(crate) fn local_addr(&self, ipv6: bool) -> Option<SocketAddr> {
-        if ipv6 { self.v6.as_ref() } else { self.v4.as_ref() }?.local_addr().ok()
+        lock(&self.way).local_addr(ipv6)
+    }
+
+    pub(crate) fn is_guest(&self) -> bool {
+        matches!(&*lock(&self.way), Way::Guest(_))
     }
 
     pub(crate) fn speaks(&self, ipv6: bool) -> bool {
-        if ipv6 { self.v6.is_some() } else { self.v4.is_some() }
+        self.local_addr(ipv6).is_some()
     }
 
     /// Takes the answers of the node we dial at `address`; false while another node is dialled or connected there.
     pub(crate) fn expect(&self, address: SocketAddr, obf_id: [u8; 12]) -> bool {
         let mut dialled = lock(&self.dialled);
-        if dialled.get(&address).is_some_and(|known| *known != obf_id) {
+        let known = dialled.entry(address).or_insert(Dialled { obf_id, users: 0, heard: false });
+        if known.obf_id != obf_id {
             return false;
         }
-        dialled.insert(address, obf_id);
+        known.users = known.users.saturating_add(1);
         lock(&self.router).register_outbound(address, obf_id);
         true
     }
 
     /// The connection or dial of [`Self::expect`] is over.
     pub(crate) fn forget(&self, address: SocketAddr) {
-        if let Some(obf_id) = lock(&self.dialled).remove(&address) {
+        let mut dialled = lock(&self.dialled);
+        let Some(known) = dialled.get_mut(&address) else {
+            return;
+        };
+        known.users = known.users.saturating_sub(1);
+        if known.users == 0 {
+            let obf_id = known.obf_id;
+            dialled.remove(&address);
             lock(&self.router).unregister_outbound(address, &obf_id);
         }
+    }
+
+    /// Whether the node dialled at `address` has answered.
+    pub(crate) fn has_heard_from(&self, address: SocketAddr) -> bool {
+        lock(&self.dialled).get(&address).is_some_and(|known| known.heard)
     }
 
     /// The host at `address` proved to be there: what we send it is no longer bounded by what it sent.
@@ -221,7 +326,7 @@ impl ObfsSocket {
         let (obf_id, direction) = match role {
             Role::Accepting => (self.own_obf_id, Direction::FromAcceptor),
             Role::Dialling => {
-                let Some(obf_id) = lock(&self.dialled).get(&to).copied() else {
+                let Some(obf_id) = lock(&self.dialled).get(&to).map(|known| known.obf_id) else {
                     return;
                 };
                 (obf_id, Direction::ToAcceptor)
@@ -403,19 +508,21 @@ fn bound(address: SocketAddr) -> io::Result<UdpSocket> {
     UdpSocket::from_std(socket.into())
 }
 
-async fn write(v4: Option<Arc<UdpSocket>>, v6: Option<Arc<UdpSocket>>, mut leaving: mpsc::Receiver<Datagram>) {
+async fn write(socket: Weak<ObfsSocket>, mut leaving: mpsc::Receiver<Datagram>) {
     while let Some((to, datagram)) = leaving.recv().await {
-        let Some(port) = (if to.is_ipv4() { &v4 } else { &v6 }) else {
-            continue;
+        let Some(way) = socket.upgrade().map(|socket| lock(&socket.way).clone()) else {
+            return;
         };
-        if let Err(e) = port.send_to(&datagram, to).await {
+        if let Err(e) = way.send(to, &datagram).await {
             tracing::trace!("Cannot send an ed3k datagram to {to}: {e}");
         }
     }
 }
 
+// What becomes of the datagrams that arrive; whoever reads the port has it, without a hold of the node.
+#[derive(Clone)]
 struct Arriving {
-    socket: Arc<ObfsSocket>,
+    socket: Weak<ObfsSocket>,
     blocked: Blocked,
     dialling: mpsc::Sender<Datagram>,
     accepting: mpsc::Sender<Datagram>,
@@ -428,7 +535,9 @@ impl Arriving {
         loop {
             match port.recv_from(&mut buffer).await {
                 Ok((length, from)) => {
-                    if let Some(datagram) = buffer.get(..length) {
+                    if let Some(datagram) = buffer.get(..length)
+                        && !(self.blocked)(from.ip())
+                    {
                         self.datagram(from, datagram);
                     }
                 }
@@ -441,28 +550,51 @@ impl Arriving {
         }
     }
 
-    fn datagram(&self, from: SocketAddr, datagram: &[u8]) {
-        self.socket.counters.received.fetch_add(datagram.len() as u64, Ordering::Relaxed);
-        if (self.blocked)(from.ip()) {
-            return;
-        }
+    // Whether it is one of ours.
+    fn datagram(&self, from: SocketAddr, datagram: &[u8]) -> bool {
+        let Some(socket) = self.socket.upgrade() else {
+            return false;
+        };
         let now = Instant::now();
-        let demultiplexed = lock(&self.socket.router).receive(from, datagram, now);
+        let demultiplexed = lock(&socket.router).receive(from, datagram, now);
+        if demultiplexed == DemuxResult::NotEd3k {
+            return false;
+        }
+        socket.counters.received.fetch_add(datagram.len() as u64, Ordering::Relaxed);
         match demultiplexed {
-            DemuxResult::OutboundQuic { from, quic_datagram, .. } => pass(&self.dialling, from, quic_datagram),
+            DemuxResult::OutboundQuic { from, quic_datagram, .. } => {
+                if let Some(known) = lock(&socket.dialled).get_mut(&from) {
+                    known.heard = true;
+                }
+                pass(&self.dialling, from, quic_datagram);
+            }
             DemuxResult::InboundQuic { from, quic_datagram } => {
                 // Every byte of a fragmented packet came from the host too: the header and padding left out of the
                 // count only make it stricter.
                 if long_header(&quic_datagram).is_some_and(|(kind, _)| kind == 0) {
-                    lock(&self.socket.contacts).dialled_by(from, quic_datagram.len() as u64, now);
+                    lock(&socket.contacts).dialled_by(from, quic_datagram.len() as u64, now);
                 }
                 pass(&self.accepting, from, quic_datagram);
             }
             DemuxResult::Probe { from, nonce } => {
-                let unasked = !self.socket.has_sent_to(from.ip());
+                let unasked = !socket.has_sent_to(from.ip());
                 let _ = self.probes.send(Probe { from, nonce, unasked });
             }
             DemuxResult::FragmentBuffered | DemuxResult::NotEd3k => {}
+        }
+        true
+    }
+}
+
+// On the port of eD2K and Kad.
+impl Guest for Arriving {
+    fn take(&self, from: SocketAddr, datagram: &[u8]) -> bool {
+        !(self.blocked)(from.ip()) && self.datagram(from, datagram)
+    }
+
+    fn sending(&self, to: IpAddr) {
+        if let Some(socket) = self.socket.upgrade() {
+            lock(&socket.contacts).sending(to, Instant::now());
         }
     }
 }
@@ -473,11 +605,9 @@ fn pass(lane: &mpsc::Sender<Datagram>, from: SocketAddr, datagram: Vec<u8>) {
     }
 }
 
-/// The port as one QUIC endpoint sees it.
+/// The port as one QUIC endpoint sees it: an IPv6 one, which knows IPv4 hosts by their IPv4-mapped addresses.
 pub(crate) struct Lane {
     role: Role,
-    // With an IPv6 socket, QUIC knows IPv4 hosts by their IPv4-mapped addresses.
-    mapped: bool,
     socket: Arc<ObfsSocket>,
     arrived: Mutex<mpsc::Receiver<Datagram>>,
 }
@@ -523,8 +653,8 @@ impl AsyncUdpSocket for Lane {
                 into.copy_from_slice(data);
             }
             let addr = match from.ip() {
-                IpAddr::V4(ip) if self.mapped => SocketAddr::from((ip.to_ipv6_mapped(), from.port())),
-                _ => from,
+                IpAddr::V4(ip) => SocketAddr::from((ip.to_ipv6_mapped(), from.port())),
+                IpAddr::V6(_) => from,
             };
             *meta = RecvMeta { addr, len: length, stride: length, ecn: None, dst_ip: None };
             read = read.saturating_add(1);
@@ -533,8 +663,8 @@ impl AsyncUdpSocket for Lane {
     }
 
     fn local_addr(&self) -> io::Result<SocketAddr> {
-        let port = self.socket.local_addr(self.mapped).ok_or_else(|| io::Error::other("the port is closed"))?;
-        Ok(if self.mapped { SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.port())) } else { port })
+        let port = self.socket.local_addr(false).or_else(|| self.socket.local_addr(true));
+        Ok(SocketAddr::from((Ipv6Addr::UNSPECIFIED, port.map_or(0, |port| port.port()))))
     }
 
     fn may_fragment(&self) -> bool {

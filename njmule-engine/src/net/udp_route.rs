@@ -14,9 +14,10 @@ use tokio::net::UdpSocket;
 use crate::net::socks5_udp::{self, Socks5Udp};
 use crate::net::traffic;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum UdpRoute {
     /// Straight to the network, and from it.
+    #[default]
     Direct,
     /// Nothing goes or comes.
     Held,
@@ -62,15 +63,28 @@ impl fmt::Display for UdpRoute {
     }
 }
 
-/// Sends `datagram` to `to` on `socket` along `route`, unless the route holds it. A socket bound to IPv6 and IPv4 at
-/// once reaches an IPv4 address as its mapped IPv6 one.
-pub fn transmit(socket: &Arc<UdpSocket>, route: &UdpRoute, to: SocketAddr, datagram: &[u8]) -> io::Result<()> {
+/// What leaves `socket` for a `datagram` to `to` along `route`, and where to, unless the route holds it. A socket bound
+/// to IPv6 and IPv4 at once reaches an IPv4 address as its mapped IPv6 one.
+pub fn leaving(
+    socket: &UdpSocket,
+    route: &UdpRoute,
+    to: SocketAddr,
+    datagram: &[u8],
+) -> io::Result<Option<(SocketAddr, Vec<u8>)>> {
     let Some((target, data)) = route.outgoing(to, datagram) else {
-        return Ok(());
+        return Ok(None);
     };
     let target = match (target, socket.local_addr()?) {
         (SocketAddr::V4(v4), SocketAddr::V6(_)) => SocketAddr::new(IpAddr::V6(v4.ip().to_ipv6_mapped()), v4.port()),
         _ => target,
+    };
+    Ok(Some((target, data)))
+}
+
+/// Sends `datagram` to `to` on `socket` along `route`, unless the route holds it.
+pub fn transmit(socket: &Arc<UdpSocket>, route: &UdpRoute, to: SocketAddr, datagram: &[u8]) -> io::Result<()> {
+    let Some((target, data)) = leaving(socket, route, to, datagram)? else {
+        return Ok(());
     };
     match socket.try_send_to(&data, target) {
         Ok(_) => {}

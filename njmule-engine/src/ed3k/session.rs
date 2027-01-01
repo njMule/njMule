@@ -24,6 +24,7 @@ use crate::ed3k::download::{self, Joint};
 use crate::ed3k::exchange::Exchange;
 use crate::ed3k::host::{Host, News};
 use crate::ed3k::identity::{NODE_KEY_FILE, NodeId, NodeKey, parse_ed2k_user_hash_hint};
+use crate::ed3k::index::IndexNodes;
 use crate::ed3k::kad::{Ed3kRoutingTable, KAD_DAT_FILE};
 use crate::ed3k::limit::Limit;
 use crate::ed3k::links::{Ed3kFileLink, Ed3kNodeLink, Ed3kNodesLink};
@@ -33,14 +34,19 @@ use crate::ed3k::node::{Node, NodeSettings, Peer, Service};
 use crate::ed3k::obfs::NetworkId;
 use crate::ed3k::pairs::Pairs;
 use crate::ed3k::publish::{ENOUGH_CONTACTS, Publisher};
+use crate::ed3k::punch::Punching;
 use crate::ed3k::reach::Reach;
+use crate::ed3k::relay::Relays;
 use crate::ed3k::search;
 use crate::ed3k::shares::Shares;
 use crate::ed3k::socket::{Blocked, Probe};
 use crate::ed3k::tls::Expected;
 use crate::ed3k::transfer::download_cap_for_upload_limit;
 use crate::ed3k::upload::{self, Uploads, slots_for};
-use crate::ed3k::wire::{ErrorCode, FileRequest, Frame, KadKind, KadRequest, ReachTest, SlotOffer, caps, frame_type};
+use crate::ed3k::wire::{
+    ErrorCode, FileRequest, Frame, KadKind, KadRequest, Punch, ReachTest, Relay, SlotOffer, caps, frame_type,
+};
+use crate::net::shared_port::GuestPort;
 use crate::search::search_expr::SearchExpr;
 use crate::util::instants;
 
@@ -55,6 +61,11 @@ const JOIN_MOST: Duration = Duration::from_secs(6 * 60 * 60);
 const LISTS_EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 const MAX_SAVED_CONTACTS: usize = 200;
 const SEARCH_RESULTS_WAIT: Duration = Duration::from_secs(45);
+// Time for the first reach tests, before relays are taken without their word.
+const RELAY_PATIENCE: Duration = Duration::from_secs(60);
+// eD2K takes a moment to leave a port.
+const OWN_PORT_TRIES: u32 = 20;
+const OWN_PORT_PAUSE: Duration = Duration::from_millis(100);
 
 /// Gets the file at an HTTPS address: a node list.
 pub type Fetch = Arc<dyn Fn(String) -> BoxFuture<'static, io::Result<Vec<u8>>> + Send + Sync>;
@@ -73,6 +84,8 @@ pub struct Start {
     pub declared_open: bool,
     /// Contacts needed before files are published.
     pub enough_contacts: usize,
+    /// How long it may take to learn whether others reach us before we take relays anyway.
+    pub relay_patience: Duration,
     pub host: Host,
     /// Hosts that are left alone, as the IP filter says.
     pub blocked: Blocked,
@@ -90,6 +103,7 @@ impl Start {
             router: false,
             declared_open: false,
             enough_contacts: ENOUGH_CONTACTS,
+            relay_patience: RELAY_PATIENCE,
             host,
             blocked,
             fetch,
@@ -128,10 +142,17 @@ pub struct Ed3kStatus {
     pub running: bool,
     pub node_id: String,
     pub udp_port: u16,
+    /// Whether that port is the one of eD2K and Kad.
+    pub shares_udp_port: bool,
     pub contacts: usize,
     pub connections: usize,
     pub v4_nat: String,
     pub v6_nat: String,
+    /// Relays others reach us through, and nodes that are reached through us.
+    pub relays: usize,
+    pub relayed_nodes: usize,
+    /// The index node in use, as `<node ID>@<address>:<port>`.
+    pub index_node: Option<String>,
     pub joint_downloads: bool,
     /// Whether our eD2K user hash tells other clients that we speak `ed3k`.
     pub derived_user_hash: bool,
@@ -180,6 +201,9 @@ struct Core {
     node: Arc<Node>,
     dht: Arc<Dht>,
     reach: Reach,
+    relays: Arc<Relays>,
+    index: Arc<IndexNodes>,
+    punching: Arc<Punching>,
     shares: Arc<Shares>,
     uploads: Arc<Uploads>,
     joint: Arc<Joint>,
@@ -196,7 +220,9 @@ struct Core {
 impl Service for Core {
     fn capabilities(&self, _ipv6: bool) -> u64 {
         let open = [false, true].into_iter().any(|ipv6| self.node.nat_class(ipv6).is_open());
-        caps::ED2K | if self.dht.is_router() && open { caps::ROUTER } else { 0 }
+        let router = if self.dht.is_router() && open { caps::ROUTER } else { 0 };
+        let relay = if self.relays.is_offered() { caps::RELAY } else { 0 };
+        caps::ED2K | router | relay
     }
 
     fn greeted(&self, peer: &Arc<Peer>) {
@@ -236,12 +262,34 @@ impl Service for Core {
                         Err(code) => exchange.refuse(code, if code == ErrorCode::Busy { 60 } else { 0 }).await,
                     }
                 }
+                frame_type::RELAY => {
+                    let answer = Relay::decode(body)
+                        .map_err(|_| (ErrorCode::Malformed, 0))
+                        .and_then(|request| self.relays.answer(&peer, &request));
+                    match answer {
+                        Ok(answer) => exchange.answer(frame_type::RELAY, &answer).await,
+                        Err((code, wait)) => exchange.refuse(code, wait).await,
+                    }
+                }
+                frame_type::PUNCH => {
+                    let answer = match Punch::decode(body) {
+                        // Only a relay tells which endpoint it saw.
+                        Ok(punch) if punch.seen == 0 => self.relays.forward(&peer, &punch).await,
+                        Ok(punch) => self.punching.answer(&peer, &punch),
+                        Err(_) => Err((ErrorCode::Malformed, 0)),
+                    };
+                    match answer {
+                        Ok(answer) => exchange.answer(frame_type::PUNCH, &answer).await,
+                        Err((code, wait)) => exchange.refuse(code, wait).await,
+                    }
+                }
                 _ => exchange.refuse(ErrorCode::Unsupported, 0).await,
             }
         })
     }
 
     fn probed(&self, probe: Probe) {
+        self.punching.probed(&probe);
         self.reach.probed(probe);
     }
 }
@@ -285,7 +333,10 @@ impl Ed3kSession {
             declared_open: start.declared_open,
         };
         let node = Node::open(key, settings, &start.blocked)?;
-        let dht = Arc::new(Dht::new(node.clone(), start.router));
+        let index = Arc::new(IndexNodes::new(node.clone()));
+        let dht = Arc::new(Dht::new(node.clone(), index.clone(), start.router));
+        let relays = Arc::new(Relays::new(node.clone(), dht.clone(), start.relay_patience));
+        let punching = Arc::new(Punching::new(node.clone(), relays.clone()));
         let shares = Arc::new(Shares::open(&directory));
         let pairs = Arc::new(Pairs::open(&directory));
         let (upload_limit, download_limit) = (Arc::new(Limit::default()), Arc::new(Limit::default()));
@@ -295,6 +346,7 @@ impl Ed3kSession {
             joint: Arc::new(Joint::new(
                 node.clone(),
                 dht.clone(),
+                punching.clone(),
                 start.host.clone(),
                 download_limit.clone(),
                 pairs.clone(),
@@ -303,6 +355,7 @@ impl Ed3kSession {
             publisher: Arc::new(Publisher::new(
                 node.clone(),
                 dht.clone(),
+                (relays.clone(), index.clone()),
                 shares.clone(),
                 start.enough_contacts,
                 &directory,
@@ -310,6 +363,9 @@ impl Ed3kSession {
             directory,
             node: node.clone(),
             dht,
+            relays,
+            index,
+            punching,
             shares,
             pairs,
             host: start.host,
@@ -325,7 +381,10 @@ impl Ed3kSession {
         let load = core.disk_load.clone();
         let percent: Arc<dyn Fn() -> u32 + Send + Sync> = Arc::new(move || load.load(Ordering::Relaxed));
         tasks.spawn(core.shares.clone().hash_waiting(percent));
+        tasks.spawn(core.relays.clone().run());
+        tasks.spawn(core.index.clone().run());
         tasks.spawn(core.publisher.clone().run());
+        tasks.spawn(core.publisher.clone().run_at_index());
         tasks.spawn(core.joint.clone().run());
         tasks.spawn(core.clone().follow(told));
         tasks.spawn(core.clone().stay_joined());
@@ -357,6 +416,51 @@ impl Handle {
     /// The address listened on, of the first family there is.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.core.node.local_addr(false).or_else(|| self.core.node.local_addr(true))
+    }
+
+    /// Whether the node listens at `port` by itself.
+    pub fn owns_port(&self, port: u16) -> bool {
+        !self.core.node.is_guest() && self.core.node.port() == Some(port)
+    }
+
+    pub fn is_guest(&self) -> bool {
+        self.core.node.is_guest()
+    }
+
+    /// Publishes and searches at the first index node of these `ed3k:node` links that answers, besides Kad.
+    pub fn set_index_nodes(&self, links: Vec<String>) {
+        self.core.index.set(links);
+    }
+
+    pub fn has_port(&self) -> bool {
+        self.core.node.port().is_some()
+    }
+
+    /// Uses the port of eD2K and Kad, whose number is the one others look for us at (§14.1).
+    pub fn share_port(&self, port: GuestPort) {
+        self.core.node.share(port);
+    }
+
+    /// Gives its port up, until it gets one again.
+    pub async fn let_port_go(&self) {
+        self.core.node.let_go().await;
+    }
+
+    /// Gives up the port of eD2K and Kad for its own one of the same number once that is free, else for any.
+    pub async fn leave_shared_port(&self, port: u16) {
+        let node = &self.core.node;
+        node.let_go().await;
+        for _ in 0..OWN_PORT_TRIES {
+            if node.port().is_some() || node.listen_at(port).is_ok() {
+                return;
+            }
+            tokio::time::sleep(OWN_PORT_PAUSE).await;
+        }
+        if node.port().is_none()
+            && let Err(e) = node.listen_at(0)
+        {
+            tracing::warn!("No UDP port for ed3k: {e}");
+        }
     }
 
     /// Tells the node what happens in the engine.
@@ -457,11 +561,15 @@ impl Handle {
         Ed3kStatus {
             running: true,
             node_id: core.node.id().to_hex(),
-            udp_port: self.local_addr().map_or(0, |address| address.port()),
+            udp_port: core.node.port().unwrap_or(0),
+            shares_udp_port: core.node.is_guest(),
             contacts: core.dht.contacts(),
             connections: core.node.peers().len(),
             v4_nat: nat_name(core.node.nat_class(false)).to_owned(),
             v6_nat: nat_name(core.node.nat_class(true)).to_owned(),
+            relays: core.relays.ours().len(),
+            relayed_nodes: core.relays.leaves(),
+            index_node: core.index.current().map(|peer| format!("{}@{}", peer.id.to_hex(), peer.address)),
             shared_files,
             files_to_hash,
             published_items: published,

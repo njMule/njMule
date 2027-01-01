@@ -575,9 +575,9 @@ impl Engine {
             let lists = WebLists::create(routes.clone());
             Box::pin(async move { lists.fetch(&address).await })
         });
-        // Clients that know us from eD2K look for us at the number of the TCP port; any other port works too, for
-        // those that find us on ed3k.
-        let preferred = if preferences.ed3k_udp_port == 0 { preferences.tcp_port } else { preferences.ed3k_udp_port };
+        // Any port works for those that find us on ed3k. Where eD2K holds the preferred one, the node becomes a guest
+        // on it as soon as the network side hears of it.
+        let preferred = preferences.ed3k_port();
         let limits = Limits { joint_downloads: preferences.ed3k_joint_downloads, ..Limits::default() };
         let start = |binds| {
             let fetch = switches.default_lists.then(|| fetch.clone());

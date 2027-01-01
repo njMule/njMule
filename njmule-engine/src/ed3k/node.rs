@@ -22,10 +22,11 @@ use crate::ed3k::kad::{is_private_ip, is_routable_ip};
 use crate::ed3k::lock;
 use crate::ed3k::nat::{FamilyNatTracker, NatClass};
 use crate::ed3k::obfs::NetworkId;
-use crate::ed3k::socket::{Blocked, Counters, ObfsSocket, Opened, Probe, canonical};
-use crate::ed3k::tls::{self, Expected, Tls};
+use crate::ed3k::socket::{Blocked, Counters, ObfsSocket, Opened, Port, Probe, canonical};
+use crate::ed3k::tls::{self, Expected, Keeping, Tls};
 use crate::ed3k::transport::{BudgetDecision, CloseCode, ConnectionBudget, HostGroup, IDLE_TIMEOUT, SiteGroup};
 use crate::ed3k::wire::{ErrorCode, Frame, Hello, caps, decode_endpoint, encode_endpoint, frame_type};
+use crate::net::shared_port::GuestPort;
 use crate::util::instants;
 
 /// How long a dial may take, its `Hello` included.
@@ -143,6 +144,11 @@ impl Peer {
         self.connection.close_reason().is_none()
     }
 
+    /// Ends with the connection.
+    pub(crate) async fn closed(&self) {
+        self.connection.closed().await;
+    }
+
     pub(crate) fn close(&self, code: CloseCode) {
         self.connection.close(VarInt::from_u32(code as u32), b"");
     }
@@ -243,6 +249,7 @@ pub struct Node {
     id: NodeId,
     settings: NodeSettings,
     tls: Tls,
+    port: Port,
     socket: Arc<ObfsSocket>,
     dialling: Endpoint,
     accepting: Endpoint,
@@ -254,6 +261,8 @@ pub struct Node {
     budget: Mutex<ConnectionBudget>,
     banned_hosts: Mutex<HashMap<HostGroup, Instant>>,
     nat: Mutex<[FamilyNatTracker; 2]>,
+    // The number of the port the others know us by.
+    known_port: Mutex<Option<u16>>,
     handshakes: AtomicUsize,
     probes: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<Probe>>>,
     tasks: Mutex<JoinSet<()>>,
@@ -264,31 +273,20 @@ impl Node {
     pub fn open(key: NodeKey, settings: NodeSettings, blocked: &Blocked) -> io::Result<Arc<Self>> {
         let id = key.node_id();
         let tls = Tls::new(&key)?;
-        let Opened { socket, dialling, accepting, probes, tasks } =
+        let Opened { port, socket, dialling, accepting, probes, tasks } =
             ObfsSocket::open(&settings.binds, settings.net, id, blocked)?;
         let runtime = Arc::new(TokioRuntime);
         let dialling = Endpoint::new_with_abstract_socket(EndpointConfig::default(), None, dialling, runtime.clone())?;
         let accepting =
             Endpoint::new_with_abstract_socket(EndpointConfig::default(), Some(tls.server()?), accepting, runtime)?;
-        let mut nat = [FamilyNatTracker::new(), FamilyNatTracker::new()];
-        for (ipv6, tracker) in [false, true].into_iter().zip(&mut nat) {
-            let Some(own) = socket.local_addr(ipv6) else {
-                continue;
-            };
-            // Where no router can be in front, our address is the socket's (§9.2).
-            let plain = !own.ip().is_unspecified()
-                && (is_routable_ip(own.ip()) || (settings.net.0.is_some() && is_private_ip(own.ip())));
-            if settings.declared_open {
-                tracker.declare_open(plain.then_some(own));
-            } else if plain && is_private_ip(own.ip()) {
-                tracker.adopt(own);
-            }
-        }
+        let nat = Mutex::new(unseen(&settings, &socket));
+        let known_port = Mutex::new(port_of(&socket));
         Ok(Arc::new(Self {
             key,
             id,
             settings,
             tls,
+            port,
             socket,
             dialling,
             accepting,
@@ -298,7 +296,8 @@ impl Node {
             busy: Mutex::default(),
             budget: Mutex::default(),
             banned_hosts: Mutex::default(),
-            nat: Mutex::new(nat),
+            nat,
+            known_port,
             handshakes: AtomicUsize::new(0),
             probes: Mutex::new(Some(probes)),
             tasks: Mutex::new(tasks),
@@ -340,6 +339,45 @@ impl Node {
 
     pub fn local_addr(&self, ipv6: bool) -> Option<SocketAddr> {
         self.socket.local_addr(ipv6)
+    }
+
+    /// Whether we are a guest on the port of eD2K and Kad.
+    pub fn is_guest(&self) -> bool {
+        self.socket.is_guest()
+    }
+
+    /// Uses the port of eD2K and Kad from now on; the connections stay up.
+    pub fn share(&self, port: GuestPort) {
+        self.port.share(port);
+        self.moved();
+    }
+
+    /// Listens at the addresses it was opened with, at another `port`.
+    pub fn listen_at(&self, port: u16) -> io::Result<()> {
+        let binds: Vec<SocketAddr> = self.settings.binds.iter().map(|at| SocketAddr::new(at.ip(), port)).collect();
+        self.port.open(&binds)?;
+        self.moved();
+        Ok(())
+    }
+
+    /// Stops listening until the node gets a port again; a port of its own is free once this returns.
+    pub async fn let_go(&self) {
+        self.port.let_go().await;
+    }
+
+    /// The number of the port, while there is one.
+    pub fn port(&self) -> Option<u16> {
+        port_of(&self.socket)
+    }
+
+    fn moved(&self) {
+        let now = self.port();
+        let mut known = lock(&self.known_port);
+        if *known != now {
+            *known = now;
+            // What others saw was the port before.
+            *lock(&self.nat) = unseen(&self.settings, &self.socket);
+        }
     }
 
     /// Whether we have a port in the family.
@@ -399,6 +437,25 @@ impl Node {
 
     /// The connection with the node at `address`: the one that is up in this family, else a new one.
     pub async fn connect(self: &Arc<Self>, expected: Expected, address: SocketAddr) -> Result<Arc<Peer>, DialError> {
+        self.connect_keeping(expected, address, Keeping::Usual).await
+    }
+
+    /// As [`Self::connect`], with an index node, whose connections may be silent for longer.
+    pub(crate) async fn connect_to_index(
+        self: &Arc<Self>,
+        expected: Expected,
+        address: SocketAddr,
+    ) -> Result<Arc<Peer>, DialError> {
+        let pinged = !self.nat_class(address.is_ipv6()).is_open();
+        self.connect_keeping(expected, address, Keeping::Index { pinged }).await
+    }
+
+    async fn connect_keeping(
+        self: &Arc<Self>,
+        expected: Expected,
+        address: SocketAddr,
+        keeping: Keeping,
+    ) -> Result<Arc<Peer>, DialError> {
         let ipv6 = address.is_ipv6();
         if let Some(peer) = self.connected_in(&expected, ipv6) {
             return Ok(peer);
@@ -426,7 +483,7 @@ impl Node {
             let _first = dial.lock().await;
             match self.connected_in(&expected, ipv6) {
                 Some(peer) => Ok(peer),
-                None => tokio::time::timeout(DIAL_TIMEOUT, self.dial(expected, address))
+                None => tokio::time::timeout(DIAL_TIMEOUT, self.dial(expected, address, keeping))
                     .await
                     .unwrap_or_else(|_| Err(DialError::Failed("no answer".to_owned()))),
             }
@@ -438,13 +495,18 @@ impl Node {
         result
     }
 
-    async fn dial(self: &Arc<Self>, expected: Expected, address: SocketAddr) -> Result<Arc<Peer>, DialError> {
+    async fn dial(
+        self: &Arc<Self>,
+        expected: Expected,
+        address: SocketAddr,
+        keeping: Keeping,
+    ) -> Result<Arc<Peer>, DialError> {
         let failed = |e: &dyn std::fmt::Display| DialError::Failed(e.to_string());
         if !self.socket.expect(address, expected.obf_id()) {
             return Err(DialError::Refused("another node is connected at this address"));
         }
         let forget = Forget { socket: self.socket.clone(), address, done: false };
-        let config = self.tls.client(expected).map_err(|e| failed(&e))?;
+        let config = self.tls.client(expected, keeping).map_err(|e| failed(&e))?;
         let connecting = self.dialling.connect_with(config, address, tls::SERVER_NAME).map_err(|e| failed(&e))?;
         let connection = connecting.await.map_err(|e| failed(&e))?;
         let Some(key) = tls::peer_key(&connection) else {
@@ -585,6 +647,10 @@ impl Node {
         self.socket.probe(to, obf_id, nonce);
     }
 
+    pub(crate) fn has_heard_from(&self, address: SocketAddr) -> bool {
+        self.socket.has_heard_from(address)
+    }
+
     pub(crate) fn has_sent_to(&self, ip: IpAddr) -> bool {
         self.socket.has_sent_to(ip)
     }
@@ -601,6 +667,7 @@ impl Node {
         .await;
         let mut tasks = std::mem::take(&mut *lock(&self.tasks));
         tasks.shutdown().await;
+        self.port.let_go().await;
     }
 
     // Whether the limits on open connections leave room for another from `ip` (§4.6).
@@ -706,6 +773,29 @@ impl Node {
             _ => {}
         }
     }
+}
+
+fn port_of(socket: &ObfsSocket) -> Option<u16> {
+    socket.local_addr(false).or_else(|| socket.local_addr(true)).map(|at| at.port())
+}
+
+// How others see us before any of them told.
+fn unseen(settings: &NodeSettings, socket: &ObfsSocket) -> [FamilyNatTracker; 2] {
+    let mut nat = [FamilyNatTracker::new(), FamilyNatTracker::new()];
+    for (ipv6, tracker) in [false, true].into_iter().zip(&mut nat) {
+        let Some(own) = socket.local_addr(ipv6) else {
+            continue;
+        };
+        // Where no router can be in front, our address is the socket's (§9.2).
+        let plain = !own.ip().is_unspecified()
+            && (is_routable_ip(own.ip()) || (settings.net.0.is_some() && is_private_ip(own.ip())));
+        if settings.declared_open {
+            tracker.declare_open(plain.then_some(own));
+        } else if plain && is_private_ip(own.ip()) {
+            tracker.adopt(own);
+        }
+    }
+    nat
 }
 
 impl Drop for Node {
