@@ -3,10 +3,11 @@ title: Linux service
 description: Run njMule headless under systemd with the user unit of the deb and rpm packages, keep it running while you are logged out, read its log and update it.
 ---
 
-The deb and rpm packages install a **systemd user unit**, `njmule.service`, that runs njMule
-headless as your own user (never as root) with your own profile, and starts it again if it fails.
-Use it on a desktop you leave on, or on a server where you have an account: njMule then runs
-without a window, and you drive it through its [web interface](../web/overview.mdx).
+The deb and rpm packages, and the AUR package for Arch Linux, install a **systemd user unit**,
+`njmule.service`, that runs njMule headless as your own user (never as root) with your own profile,
+and starts it again if it fails. Use it on a desktop you leave on, or on a server where you have an
+account: njMule then runs without a window, and you drive it through its
+[web interface](../web/overview.mdx).
 
 ## Before you start
 
@@ -79,6 +80,9 @@ download the package, but installing it is up to you:
 sudo apt install ./njmule_<version>_amd64.deb   # or: sudo dnf install ./njmule-<version>.x86_64.rpm
 systemctl --user restart njmule                  # run the new version
 ```
+
+The AUR package is updated by your AUR helper, for example with `yay -Syu`; then restart the unit the
+same way.
 
 The running njMule keeps the old program until it restarts.
 

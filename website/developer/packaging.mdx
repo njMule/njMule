@@ -134,6 +134,11 @@ and waits up to a minute for them to save and stop; the engine of a window stops
 installing and removing, their scripts refresh the desktop database and the icon cache; a removal
 also says where each user's profile stays, as a package touches no home folder.
 
+On Arch Linux the community maintains [`njmule-bin`](https://aur.archlinux.org/packages/njmule-bin)
+in the AUR (`x86_64` and `aarch64`). Its `PKGBUILD` unpacks the official `.deb`, `install.properties`
+with `kind=deb` included, and runs none of its scripts: the update check gives the `apt` command
+there, and a removal closes no njMule.
+
 The **`.tar.xz` archive** of the release holds the same two programs, `LICENSE`, `NOTICE`,
 `THIRD-PARTY.txt`, `README.md`, `CHANGELOG.md`, an `install.properties` with `kind=tar`, and a
 `share/` folder with the desktop entry, the metadata and the icon for manual desktop integration.

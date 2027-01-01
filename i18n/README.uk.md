@@ -111,7 +111,7 @@ njMule підтримує eD2K і Kad 2, тож працює з наявною �
 |---|---|---|
 | 🪟 Windows (x64; arm64 через емуляцію) | інсталятор `.msi`, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), архів `.zip` | [Встановлення на Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | образ диска `.dmg`, [Homebrew](https://github.com/njMule/homebrew-tap) | [Встановлення на macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, статичний headless `.tar.xz` | [Встановлення на Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, статичний headless `.tar.xz` | [Встановлення на Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Встановлення з Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | пакунок `.spk` | [Встановлення на Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

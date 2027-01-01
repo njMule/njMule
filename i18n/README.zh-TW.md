@@ -99,7 +99,7 @@ njMule 支援 eD2K 與 Kad 2，可與現有的 eMule 網路（包括伺服器、
 |---|---|---|
 | 🪟 Windows（x64；arm64 透過模擬執行） | `.msi` 安裝程式、[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule)、[Scoop](https://github.com/njMule/scoop-bucket)、`.zip` 壓縮檔 | [在 Windows 上安裝](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+（Apple 晶片） | `.dmg` 磁碟映像、[Homebrew](https://github.com/njMule/homebrew-tap) | [在 macOS 上安裝](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux（x64、arm64） | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)（Flatpak）、`.deb`、`.rpm`、`.flatpak`、`.tar.xz`、靜態無介面 `.tar.xz` | [在 Linux 上安裝](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux（x64、arm64） | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)（Flatpak）、[AUR](https://aur.archlinux.org/packages/njmule-bin)（Arch Linux）、`.deb`、`.rpm`、`.flatpak`、`.tar.xz`、靜態無介面 `.tar.xz` | [在 Linux 上安裝](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker（amd64、arm64） | `ghcr.io/njmule/njmule`、[Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [使用 Docker 安裝](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7（x86_64、aarch64） | `.spk` 套件 | [在 Synology 上安裝](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

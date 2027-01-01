@@ -110,7 +110,7 @@ Mọi gói cài đặt đều nằm ở **[bản phát hành mới nhất](https
 |---|---|---|
 | 🪟 Windows (x64; arm64 qua mô phỏng) | trình cài đặt `.msi`, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), tệp nén `.zip` | [Cài đặt trên Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | ảnh đĩa `.dmg`, [Homebrew](https://github.com/njMule/homebrew-tap) | [Cài đặt trên macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, bản headless tĩnh `.tar.xz` | [Cài đặt trên Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, bản headless tĩnh `.tar.xz` | [Cài đặt trên Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Cài đặt với Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | gói `.spk` | [Cài đặt trên Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

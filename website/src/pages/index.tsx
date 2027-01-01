@@ -440,7 +440,7 @@ type System = 'windows' | 'macos' | 'linux' | 'docker' | 'synology' | 'sources';
 type WindowsMethod = 'msi' | 'winget' | 'scoop';
 type MacosMethod = 'dmg' | 'homebrew';
 type DockerMethod = 'docker' | 'unraid';
-type Package = 'deb' | 'rpm' | 'flatpak' | 'tar';
+type Package = 'deb' | 'rpm' | 'flatpak' | 'aur' | 'tar';
 type Processor = 'x64' | 'arm64';
 
 interface Offer {
@@ -597,11 +597,36 @@ const SYSTEMS: {
     {
         key: 'linux',
         name: 'Linux',
-        formats: 'deb · rpm · Flatpak · tar.xz',
+        formats: 'deb · rpm · Flatpak · AUR · tar.xz',
         icon: 'TERMINAL',
         page: '/docs/getting-started/install-linux',
         link: 'Installing on Linux',
         offer: (version, [kind, processor]) => {
+            if (kind === 'aur') {
+                return {
+                    title: 'Installed from the AUR',
+                    command: 'yay -S njmule-bin',
+                    others: [
+                        {
+                            what: 'Static headless archive, for old systems and Alpine',
+                            file: releaseFile(version, 'linux', `static-${processor}`),
+                        },
+                    ],
+                    facts: ['Arch Linux, x64 and arm64', 'Maintained by the community', 'Updated with yay -Syu'],
+                    shell: 'bash',
+                    steps: [
+                        {
+                            text: 'Install njmule-bin with an AUR helper, such as yay or paru:',
+                            command: 'yay -S njmule-bin',
+                        },
+                        {
+                            text: 'Start it from your applications menu, or keep it running headless as a service of your user:',
+                            command: 'systemctl --user enable --now njmule',
+                        },
+                        { text: 'Update it with the rest of your system:', command: 'yay -Syu' },
+                    ],
+                };
+            }
             const file = releaseFile(version, 'linux', `${kind}-${processor}`);
             const folder = file.name.replace(/\.tar\.xz$/, '');
             if (kind === 'flatpak') {
@@ -932,6 +957,7 @@ function Install(): ReactNode {
                                     ['deb', 'deb'],
                                     ['rpm', 'rpm'],
                                     ['flatpak', 'Flatpak'],
+                                    ['aur', 'AUR'],
                                     ['tar', 'tar.xz'],
                                 ]}
                                 value={linux[0]}

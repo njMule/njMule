@@ -113,7 +113,7 @@ VPN και φίλτρα IP. Η [περιήγηση δυνατοτήτων](https
 |---|---|---|
 | 🪟 Windows (x64· arm64 μέσω εξομοίωσης) | πρόγραμμα εγκατάστασης `.msi`, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), αρχείο `.zip` | [Εγκατάσταση στα Windows](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple silicon) | εικόνα δίσκου `.dmg`, [Homebrew](https://github.com/njMule/homebrew-tap) | [Εγκατάσταση στο macOS](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, στατικό headless `.tar.xz` | [Εγκατάσταση στο Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, στατικό headless `.tar.xz` | [Εγκατάσταση στο Linux](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Εγκατάσταση με Docker](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | πακέτο `.spk` | [Εγκατάσταση στο Synology](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

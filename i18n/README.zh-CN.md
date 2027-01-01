@@ -99,7 +99,7 @@ njMule 以原生 Rust 可执行文件形式发布：**无需安装任何运行�
 |---|---|---|
 | 🪟 Windows（x64；arm64 通过模拟运行） | `.msi` 安装程序、[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule)、[Scoop](https://github.com/njMule/scoop-bucket)、`.zip` 压缩包 | [在 Windows 上安装](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+（Apple 芯片） | `.dmg` 磁盘映像、[Homebrew](https://github.com/njMule/homebrew-tap) | [在 macOS 上安装](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux（x64、arm64） | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)（Flatpak）、`.deb`、`.rpm`、`.flatpak`、`.tar.xz`、静态无界面 `.tar.xz` | [在 Linux 上安装](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux（x64、arm64） | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)（Flatpak）、[AUR](https://aur.archlinux.org/packages/njmule-bin)（Arch Linux）、`.deb`、`.rpm`、`.flatpak`、`.tar.xz`、静态无界面 `.tar.xz` | [在 Linux 上安装](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker（amd64、arm64） | `ghcr.io/njmule/njmule`、[Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [使用 Docker 安装](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7（x86_64、aarch64） | `.spk` 套件 | [在群晖 Synology 上安装](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

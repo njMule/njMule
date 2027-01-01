@@ -99,7 +99,7 @@ njMule は eD2K と Kad 2 に対応しており、既存の eMule ネットワ�
 |---|---|---|
 | 🪟 Windows（x64；arm64 はエミュレーション対応） | `.msi` インストーラー、[WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule)、[Scoop](https://github.com/njMule/scoop-bucket)、`.zip` アーカイブ | [Windows へのインストール](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+（Apple シリコン） | `.dmg` ディスクイメージ、[Homebrew](https://github.com/njMule/homebrew-tap) | [macOS へのインストール](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux（x64、arm64） | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)（Flatpak）、`.deb`、`.rpm`、`.flatpak`、`.tar.xz`、静的ヘッドレス `.tar.xz` | [Linux へのインストール](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux（x64、arm64） | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/)（Flatpak）、[AUR](https://aur.archlinux.org/packages/njmule-bin)（Arch Linux）、`.deb`、`.rpm`、`.flatpak`、`.tar.xz`、静的ヘッドレス `.tar.xz` | [Linux へのインストール](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker（amd64、arm64） | `ghcr.io/njmule/njmule`、[Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Docker でのインストール](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7（x86_64、aarch64） | `.spk` パッケージ | [Synology へのインストール](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 

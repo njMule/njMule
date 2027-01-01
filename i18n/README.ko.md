@@ -99,7 +99,7 @@ njMule은 eD2K와 Kad 2를 지원하므로 기존 eMule 네트워크의 서버, 
 |---|---|---|
 | 🪟 Windows (x64; arm64는 에뮬레이션 지원) | `.msi` 설치 프로그램, [WinGet](https://github.com/microsoft/winget-pkgs/tree/master/manifests/n/njMule/njMule), [Scoop](https://github.com/njMule/scoop-bucket), `.zip` 아카이브 | [Windows에 설치](https://njmule.github.io/njMule/docs/getting-started/install-windows) |
 | 🍎 macOS 13+ (Apple 실리콘) | `.dmg` 디스크 이미지, [Homebrew](https://github.com/njMule/homebrew-tap) | [macOS에 설치](https://njmule.github.io/njMule/docs/getting-started/install-macos) |
-| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, 정적 헤드리스 `.tar.xz` | [Linux에 설치](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
+| 🐧 Linux (x64, arm64) | [FlatPark](https://flatpark.org/apps/io.github.njmule.njMule/) (Flatpak), [AUR](https://aur.archlinux.org/packages/njmule-bin) (Arch Linux), `.deb`, `.rpm`, `.flatpak`, `.tar.xz`, 정적 헤드리스 `.tar.xz` | [Linux에 설치](https://njmule.github.io/njMule/docs/getting-started/install-linux) |
 | 🐳 Docker (amd64, arm64) | `ghcr.io/njmule/njmule`, [Unraid](https://ca.unraid.net/apps/njmule-013xzzv0t2py4n) | [Docker로 설치](https://njmule.github.io/njMule/docs/getting-started/install-docker) |
 | 🗄️ Synology DSM 7 (x86_64, aarch64) | `.spk` 패키지 | [Synology에 설치](https://njmule.github.io/njMule/docs/getting-started/install-synology) |
 
