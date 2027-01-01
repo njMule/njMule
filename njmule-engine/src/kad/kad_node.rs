@@ -5,6 +5,7 @@
 //! what others publish to us and checks whether we can be reached. What searches find comes out as [`KadEvent`]s.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt;
 use std::fs;
 use std::io;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -412,6 +413,7 @@ const MAX_UDP_HELPED: usize = 256;
 const SMALL_TIMER: Duration = MINUTE;
 const BIG_TIMER: Duration = Duration::from_secs(10);
 const CONSOLIDATE_EVERY: Duration = Duration::from_secs(45 * 60);
+const KEY_LOG_EVERY: Duration = Duration::from_secs(10 * 60);
 const CLEAN_EVERY: Duration = Duration::from_secs(12 * 60);
 const FIREWALL_CHECK_LIFE: Duration = Duration::from_secs(3 * 60);
 
@@ -453,16 +455,57 @@ impl Peer {
         }
     }
 
-    fn receiver_key_state(&self) -> &'static str {
+    fn receiver_key_state(&self) -> KeyState {
         if self.valid_key {
-            "valid"
+            KeyState::Valid
         } else if self.receiver_key != 0 {
-            "wrong"
+            KeyState::Wrong
         } else if self.sender_key != 0 {
-            "missing"
+            KeyState::Missing
         } else {
-            "unencrypted"
+            KeyState::Unencrypted
         }
+    }
+}
+
+// What a packet shows of the key we gave its sender.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KeyState {
+    Valid,
+    Wrong,
+    Missing,
+    Unencrypted,
+}
+
+impl fmt::Display for KeyState {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Valid => "valid",
+            Self::Wrong => "wrong",
+            Self::Missing => "missing",
+            Self::Unencrypted => "unencrypted",
+        })
+    }
+}
+
+/// How many packets came with each state of the key we gave their senders.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct KeyCounts {
+    pub valid: u64,
+    pub wrong: u64,
+    pub missing: u64,
+    pub unencrypted: u64,
+}
+
+impl KeyCounts {
+    fn count(&mut self, state: KeyState) {
+        let counter = match state {
+            KeyState::Valid => &mut self.valid,
+            KeyState::Wrong => &mut self.wrong,
+            KeyState::Missing => &mut self.missing,
+            KeyState::Unencrypted => &mut self.unencrypted,
+        };
+        *counter = counter.saturating_add(1);
     }
 }
 
@@ -517,6 +560,10 @@ pub struct KadNode {
     buddy_search_attempts: u32,
     buddy_store: BuddyStore,
     asked_remembered_on_connect: bool,
+    key_counts: KeyCounts,
+    // The counts last logged.
+    logged_key_counts: KeyCounts,
+    next_key_log: Instant,
     next_external_port_ask: Instant,
     next_udp_helper_lookup: Instant,
     udp_helper_lookups: u32,
@@ -591,6 +638,9 @@ impl KadNode {
             buddy_search_attempts: 0,
             buddy_store: BuddyStore::new(),
             asked_remembered_on_connect: false,
+            key_counts: KeyCounts::default(),
+            logged_key_counts: KeyCounts::default(),
+            next_key_log: later(now, KEY_LOG_EVERY),
             next_external_port_ask: now,
             next_udp_helper_lookup: now,
             udp_helper_lookups: 0,
@@ -755,6 +805,22 @@ impl KadNode {
     /// outcome stands. Unknown counts as open.
     pub fn is_firewalled_udp(&self) -> bool {
         self.udp_test.is_firewalled(true)
+    }
+
+    /// The keys of the packets received so far.
+    pub fn key_counts(&self) -> KeyCounts {
+        self.key_counts
+    }
+
+    fn log_key_counts(&mut self) {
+        let KeyCounts { valid, wrong, missing, unencrypted } = self.key_counts;
+        if self.key_counts != self.logged_key_counts {
+            tracing::debug!(
+                "Kad: packets by receiver key since the start: {valid} valid, {missing} missing, {wrong} wrong, \
+                 {unencrypted} unencrypted"
+            );
+            self.logged_key_counts = self.key_counts;
+        }
     }
 
     /// Whether a UDP firewall test came to an outcome.
@@ -1430,6 +1496,10 @@ impl KadNode {
             }
             self.refresh_one_zone(now);
         }
+        if now >= self.next_key_log {
+            self.next_key_log = later(now, KEY_LOG_EVERY);
+            self.log_key_counts();
+        }
         if now >= self.next_consolidate {
             self.next_consolidate = later(now, CONSOLIDATE_EVERY);
             self.table.consolidate();
@@ -1704,6 +1774,7 @@ impl KadNode {
             receiver_key,
             sender_key,
         };
+        self.key_counts.count(peer.receiver_key_state());
         let handled = match opcode {
             kad::BOOTSTRAP_REQ => {
                 self.bootstrap_requested(peer);
