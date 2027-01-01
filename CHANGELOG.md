@@ -116,6 +116,13 @@ All notable changes to this project are documented here. The format follows
     selection with already-known indicators, and optional category creation named after the
     collection.
 
+### Changed
+
+- The part map in the details of a download uses stronger, clearly distinct colours: black (white in
+  the dark themes) for what is downloaded, yellow for what is being requested, blue for what sources
+  have and red, at half height, for what none has. Its segments have sharp edges, the bar and its
+  legend an outline, and the legend keeps its colours under Windows high contrast (#501).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added
