@@ -80,8 +80,8 @@ const fn unit(c: u8) -> u16 {
 fn text(data: &[u8], hint: Kind) -> Vec<Range> {
     let mut kind = hint;
     let mut ranges = Vec::new();
-    for raw in text_files::lines(data) {
-        let mut line: Vec<u16> = strip(&raw).encode_utf16().collect();
+    for raw in text_files::split_lines(&text_files::decode(data)) {
+        let mut line: Vec<u16> = strip(raw).encode_utf16().collect();
         if line.len() < MIN_LINE || line.first().is_some_and(|c| *c == unit(b'#') || *c == unit(b'/')) {
             continue;
         }

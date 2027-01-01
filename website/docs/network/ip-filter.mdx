@@ -56,7 +56,7 @@ and waits six hours before trying again after a failure.
 
 The lists are fetched through the [proxy](./proxy.mdx) and the
 [network interface](./bind-interface.mdx) of the options, from public addresses only, with at most
-three redirects (never from https to http), 50 MiB and 90 seconds per list. A list that a server
+three redirects (never from https to http), 100 MiB and 90 seconds per list. A list that a server
 cut short is refused rather than read in part.
 
 The same update runs from the [remote-control API](../server/remote-control.mdx)
@@ -71,7 +71,7 @@ The same update runs from the [remote-control API](../server/remote-control.mdx)
 | PeerGuardian binary (P2B, versions 1 and 2) | binary | by its header |
 
 A list may be **gzip** or **zip** compressed (`ipfilter.zip`, `level1.p2p.gz`): it is unpacked
-first, within the same 50 MiB. From a zip, njMule takes the file named `ipfilter.dat`,
+first, within the same 100 MiB. From a zip, njMule takes the file named `ipfilter.dat`,
 `guarding.p2p` or `guardian.p2p`, or else the file it holds.
 
 ## The ipfilter.dat file
