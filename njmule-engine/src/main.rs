@@ -717,6 +717,32 @@ async fn run(
             }
         }
     });
+    // Before anything tells that njMule runs: a later start, or --exit, may come right then.
+    let (handed_tx, mut handed_rx) = mpsc::unbounded_channel::<Vec<String>>();
+    let handoff = match LinkHandoff::listen_headless(&config, true, move |links| {
+        let _ = handed_tx.send(links);
+    }) {
+        Ok(handoff) => Some(handoff),
+        Err(e) => {
+            tracing::warn!("Later starts cannot hand their links over: {e}");
+            None
+        }
+    };
+    let handoff_engine = engine.clone();
+    let handoff_exit = Arc::clone(&exit);
+    let handoff_task = tokio::spawn(async move {
+        while let Some(links) = handed_rx.recv().await {
+            if links.iter().any(|link| link == link_handoff::EXIT) {
+                handoff_exit.notify_one();
+                return;
+            }
+            for text in links {
+                if let Ok(parsed) = Ed2kLink::parse(&text) {
+                    spawn_follow(handoff_engine.clone(), parsed);
+                }
+            }
+        }
+    });
     let web = Arc::new(LiveWebUi::new(engine.clone(), Some(Arc::clone(&stop))));
     web.apply(WebUiSettings::load(&config)).await;
     let endpoint = if control {
@@ -748,31 +774,6 @@ async fn run(
     for link in initial_links {
         spawn_follow(engine.clone(), link);
     }
-    let (handed_tx, mut handed_rx) = mpsc::unbounded_channel::<Vec<String>>();
-    let handoff = match LinkHandoff::listen_headless(&config, true, move |links| {
-        let _ = handed_tx.send(links);
-    }) {
-        Ok(handoff) => Some(handoff),
-        Err(e) => {
-            tracing::warn!("Later starts cannot hand their links over: {e}");
-            None
-        }
-    };
-    let handoff_engine = engine.clone();
-    let handoff_exit = Arc::clone(&exit);
-    let handoff_task = tokio::spawn(async move {
-        while let Some(links) = handed_rx.recv().await {
-            if links.iter().any(|link| link == link_handoff::EXIT) {
-                handoff_exit.notify_one();
-                return;
-            }
-            for text in links {
-                if let Ok(parsed) = Ed2kLink::parse(&text) {
-                    spawn_follow(handoff_engine.clone(), parsed);
-                }
-            }
-        }
-    });
     let stdin_eof = control.then(watch_stdin_eof);
     let terminated = tokio::select! {
         () = await_eof(stdin_eof), if control => false,
