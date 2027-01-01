@@ -73,7 +73,8 @@ pub struct Fake {
     pub pausing: Option<[u8; 16]>,
     pub data: Option<PathBuf>,
     pub preview_target: Option<PreviewTarget>,
-    pub seek_ready: Option<Arc<std::sync::atomic::AtomicBool>>,
+    /// How many bytes of the download are on the disk, from its start on.
+    pub on_disk: Option<Arc<std::sync::atomic::AtomicU64>>,
     pub swapping: usize,
     pub known_server: Option<String>,
     // A client and the name of the one file it shares.
@@ -648,14 +649,11 @@ impl NjMuleEngine for FakeEngine {
         self.with(|fake| fake.preview_target.clone())
     }
 
-    async fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> Option<bool> {
+    async fn seek_download(&self, _hash: [u8; 16], start: u64, end: u64) -> Option<u64> {
         self.with(|fake| {
-            fake.calls.push(format!("seek:{_start}-{_end}"));
-            if let Some(flag) = &fake.seek_ready {
-                Some(flag.load(std::sync::atomic::Ordering::SeqCst))
-            } else {
-                fake.preview_target.as_ref().map(|t| t.complete)
-            }
+            fake.calls.push(format!("seek:{start}-{end}"));
+            let here = fake.on_disk.as_ref()?.load(std::sync::atomic::Ordering::SeqCst);
+            Some(here.min(end + 1).saturating_sub(start))
         })
     }
 

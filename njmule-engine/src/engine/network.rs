@@ -242,7 +242,7 @@ pub enum Command {
     SwapSources([u8; 16], bool, oneshot::Sender<usize>),
     DownloadData([u8; 16], oneshot::Sender<Option<PathBuf>>),
     PreviewTarget([u8; 16], bool, oneshot::Sender<Option<PreviewTarget>>),
-    SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<bool>>),
+    SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<u64>>),
     ImportPartsTargets(oneshot::Sender<Vec<crate::download::import_parts::ImportPartsTarget>>),
     SupplyHashSet([u8; 16], Vec<[u8; 16]>, oneshot::Sender<bool>),
     ImportPart([u8; 16], usize, Vec<u8>, oneshot::Sender<bool>),
@@ -1322,10 +1322,9 @@ impl Network {
             }
             Command::SeekDownload(hash, start, end, answer) => {
                 let boost = self.preferences().download_seeking;
-                let ready = self
-                    .downloads
-                    .request_seek(&hash, start, end, boost, Instant::now())
-                    .or_else(|| self.shared_files.get(&hash).map(|_| true));
+                let ready = self.downloads.request_seek(&hash, start, end, boost, Instant::now()).or_else(|| {
+                    self.shared_files.get(&hash).map(|file| file.size.min(end.saturating_add(1)).saturating_sub(start))
+                });
                 let _ = answer.send(ready);
             }
             Command::ImportPartsTargets(answer) => {

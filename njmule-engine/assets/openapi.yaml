@@ -1110,6 +1110,10 @@ paths:
       operationId: streamDownloadPreview
       tags: [downloads]
       summary: Streams the download's media bytes over HTTP with byte-range support for preview players.
+      description: >-
+        The bytes of an unfinished download go out as they arrive, those that follow being downloaded first when
+        `download.seeking` is on; the stream breaks off when the next ones take more than 60 seconds. With it off, a
+        range ends at the first missing byte. 503 means that the first byte asked for has not arrived.
       parameters:
         - name: token
           in: query

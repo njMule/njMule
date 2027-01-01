@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use axum::body::{Body as HttpBody, Bytes};
+use axum::body::Body as HttpBody;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -19,10 +19,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use futures_util::stream;
 use reqwest::Url;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::sync::{Semaphore, broadcast, watch};
 use tower::ServiceExt;
 
@@ -58,6 +56,7 @@ use crate::files::{archive_listing, archive_recovery};
 use crate::remote::api_specification::{self, ApiSpecification};
 use crate::remote::conversations::Conversations;
 use crate::remote::desktop_integration::{Change as DesktopChange, DesktopError, DesktopIntegration};
+use crate::remote::preview_stream::{self, Awaited, Unfinished};
 use crate::remote::rate_history::{self, RateHistory};
 use crate::remote::recent_log::RecentLog;
 use crate::remote::search_collector::{Asked, SearchCollector};
@@ -2291,7 +2290,7 @@ async fn stream_preview<E: NjMuleEngine>(
     query: &HashMap<String, String>,
     headers: &HeaderMap,
     tokens: &StreamTokenStore,
-    mut closing: watch::Receiver<bool>,
+    closing: watch::Receiver<bool>,
     require_token: bool,
 ) -> Result<Response, ApiError> {
     if require_token {
@@ -2323,62 +2322,30 @@ async fn stream_preview<E: NjMuleEngine>(
         None => (0, target.size.saturating_sub(1), false),
     };
 
+    let mut unfinished = None;
+    let mut end = end;
     if !shared && !target.complete && target.size > 0 {
         let seeking = engine.preferences().download_seeking;
-        let deadline = tokio::time::Instant::now()
-            .checked_add(stream_tokens::SEEK_WAIT_TIMEOUT)
-            .unwrap_or_else(tokio::time::Instant::now);
-        loop {
-            match engine.seek_download(parsed, start, end).await {
-                Some(true) => break,
-                None => return Err(ApiError::new(StatusCode::NOT_FOUND, "Download no longer exists.")),
-                Some(false) if !seeking => {
-                    return Ok(service_unavailable("Requested byte range is not downloaded yet."));
-                }
-                Some(false) => {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Ok(service_unavailable("Timed out waiting for requested byte range to download."));
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-                        _ = closing.changed() => {
-                            if *closing.borrow() {
-                                return Ok(service_unavailable("Engine is shutting down."));
-                            }
-                        }
-                    }
-                }
-            }
+        let mut download = Unfinished { engine: engine.clone(), hash: parsed, closing };
+        let patience = if seeking { stream_tokens::SEEK_WAIT_TIMEOUT } else { Duration::ZERO };
+        let here = match download.wait_for(start, end, patience).await {
+            Awaited::Here(bytes) => bytes,
+            Awaited::Late => return Ok(service_unavailable("The requested bytes are not downloaded yet.")),
+            Awaited::Closing => return Ok(service_unavailable("njMule is closing.")),
+            Awaited::Gone => return Err(ApiError::new(StatusCode::NOT_FOUND, "Download no longer exists.")),
+        };
+        // Without priority the missing bytes may come much later: a range ends at the first of them, as it may.
+        if is_partial && !seeking {
+            end = end.min(start.saturating_add(here).saturating_sub(1));
         }
+        unfinished = Some(download);
     }
 
     let length = if target.size == 0 { 0 } else { end.saturating_sub(start).saturating_add(1) };
     let mime = stream_tokens::detect_mime(&target.path, &target.name);
-    let mut file = tokio::fs::File::open(&target.path)
+    let bytes = preview_stream::open(&target.path, start, length, unfinished)
         .await
         .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "File data is not readable."))?;
-    if length > 0 {
-        file.seek(SeekFrom::Start(start))
-            .await
-            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not seek file."))?;
-    }
-
-    let chunk_stream = stream::unfold((file, length), |(mut file, remaining)| async move {
-        if remaining == 0 {
-            return None;
-        }
-        let want = usize::try_from(remaining.min(64 * 1024)).unwrap_or(64 * 1024);
-        let mut buf = vec![0u8; want];
-        match file.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                let next_remaining = remaining.saturating_sub(u64::try_from(n).unwrap_or(u64::MAX));
-                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (file, next_remaining)))
-            }
-            Err(err) => Some((Err(err), (file, 0))),
-        }
-    });
 
     let status = if is_partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
     let mut builder = Response::builder()
@@ -2392,7 +2359,7 @@ async fn stream_preview<E: NjMuleEngine>(
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{}", target.size));
     }
     builder
-        .body(HttpBody::from_stream(chunk_stream))
+        .body(HttpBody::from_stream(bytes))
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not build stream response."))
 }
 

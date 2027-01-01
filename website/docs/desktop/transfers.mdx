@@ -301,10 +301,11 @@ in Directories applies it to every download that can be previewed.
 
 For remote playback (for example from a NAS or Docker container), **Copy stream link** mints a
 time-limited stream token (6 hours idle TTL, max 16 per session, revoked on logout) and copies an
-HTTP byte-range URL (`200`/`206 Partial Content`) you can paste directly into VLC or mpv. Turn on
-**Prioritize missing bytes when seeking HTTP preview** (`download.seeking` in
-[Directories](../settings/directories.mdx#preview)) to prioritise blocks requested by a seek and
-wait up to 60 seconds for them to arrive.
+HTTP byte-range URL (`200`/`206 Partial Content`) you can paste directly into VLC or mpv. The player
+gets the part that has arrived. Turn on **Prioritize missing bytes when seeking HTTP preview**
+(`download.seeking` in [Directories](../settings/directories.mdx#preview)) to go on past it: what
+follows the point being played is downloaded first and reaches the player as it arrives, each time
+within 60 seconds or the stream ends.
 
 ### Comments and ratings
 

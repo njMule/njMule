@@ -1004,20 +1004,18 @@ impl DownloadManager {
         self.settle(ours);
     }
 
-    /// Checks whether the inclusive byte range `[start, end]` of an active download is already written to disk;
-    /// when missing and `boost` is enabled, elevates priority for blocks overlapping that range.
-    pub fn request_seek(&mut self, hash: &[u8; 16], start: u64, end: u64, boost: bool, now: Instant) -> Option<bool> {
+    /// How many bytes of the inclusive range `[start, end]` of an active download are on the disk before its first
+    /// gap; with `boost`, the blocks missing in it come first for a while.
+    pub fn request_seek(&mut self, hash: &[u8; 16], start: u64, end: u64, boost: bool, now: Instant) -> Option<u64> {
         if !self.entries.contains_key(hash) {
             return None;
         }
         let file = &mut self.queue.get_mut(hash)?.file;
-        if file.is_range_available(start, end) {
-            return Some(true);
+        let here = file.bytes_from(start, end);
+        if boost && here <= end.saturating_sub(start) {
+            file.set_seek_range(start.saturating_add(here), end, now);
         }
-        if boost {
-            file.set_seek_range(start, end, now);
-        }
-        Some(false)
+        Some(here)
     }
 
     /// The download of `hash`, whose checked parts other clients may download.

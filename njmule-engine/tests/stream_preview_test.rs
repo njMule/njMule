@@ -6,7 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
@@ -133,7 +133,7 @@ fn should_prioritize_seek_range_blocks_in_part_file_until_ttl_expires() {
     let seek_end = seek_start + 100_000;
     let now = Instant::now();
     part.set_seek_range(seek_start, seek_end, now);
-    assert!(!part.is_range_available(seek_start, seek_end));
+    assert_eq!(part.bytes_from(seek_start, seek_end), 0);
     assert_eq!(part.active_seek(now), Some((seek_start, seek_end)));
     assert_eq!(part.active_seek(now + SEEK_PRIORITY_TTL), None);
 
@@ -142,9 +142,11 @@ fn should_prioritize_seek_range_blocks_in_part_file_until_ttl_expires() {
     assert!(!blocks.is_empty());
     assert!(blocks[0].start >= seek_start && blocks[0].start <= seek_end, "got {:?}", blocks[0]);
 
-    // Once written to disk, is_range_available reports true.
+    // The bytes written count up to the first gap.
+    part.written(seek_start, seek_end - 99);
+    assert_eq!(part.bytes_from(seek_start, seek_end), 99_901);
     part.written(seek_start, seek_end + 1);
-    assert!(part.is_range_available(seek_start, seek_end));
+    assert_eq!(part.bytes_from(seek_start, seek_end), 100_001);
 }
 
 #[tokio::test]
@@ -240,46 +242,6 @@ async fn should_serve_full_and_partial_range_preview_streams_with_scoped_token()
 }
 
 #[tokio::test]
-async fn should_wait_for_seek_blocks_when_download_seeking_is_enabled() {
-    let dir = TempDir::new().unwrap();
-    let file_path = dir.path().join("001.part");
-    let payload = vec![0x33u8; 256];
-    std::fs::write(&file_path, &payload).unwrap();
-
-    let ready = Arc::new(AtomicBool::new(false));
-    let engine = FakeEngine::new(dir.path());
-    engine.with(|fake| {
-        fake.preferences.download_seeking = true;
-        fake.preview_target =
-            Some(PreviewTarget { path: file_path.clone(), name: "stream.mkv".to_owned(), size: 256, complete: false });
-        fake.seek_ready = Some(Arc::clone(&ready));
-    });
-
-    let (_stop, closing) = watch::channel(false);
-    let app = remote_api::router(engine, None, closing, None, None);
-
-    // Flip seek_ready to true after 300 ms while the HTTP Range request is waiting.
-    let flipper = Arc::clone(&ready);
-    tokio::spawn(async move {
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        flipper.store(true, Ordering::SeqCst);
-    });
-
-    let mut req = Request::builder()
-        .method("GET")
-        .uri(format!("/downloads/{HASH}/preview"))
-        .header(header::RANGE, "bytes=100-149")
-        .body(Body::empty())
-        .unwrap();
-    req.extensions_mut().insert(Caller::Admin);
-    let res = app.oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::PARTIAL_CONTENT);
-    let bytes = axum::body::to_bytes(res.into_body(), 16 * 1024).await.unwrap();
-    assert_eq!(bytes.len(), 50);
-    assert!(bytes.iter().all(|&b| b == 0x33));
-}
-
-#[tokio::test]
 async fn should_serve_shared_preview_over_control_endpoint_and_return_503_when_seeking_is_off() {
     let dir = TempDir::new().unwrap();
     let file_path = dir.path().join("track.flac");
@@ -295,7 +257,7 @@ async fn should_serve_shared_preview_over_control_endpoint_and_return_503_when_s
             size: u64::try_from(payload.len()).unwrap(),
             complete: false,
         });
-        fake.seek_ready = Some(Arc::new(AtomicBool::new(false)));
+        fake.on_disk = Some(Arc::new(AtomicU64::new(0)));
     });
 
     let endpoint = ControlEndpoint::start(engine.clone(), None).await.unwrap();

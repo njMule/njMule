@@ -349,7 +349,8 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
         std::future::ready(None)
     }
 
-    fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> impl Future<Output = Option<bool>> + Send {
+    /// How many bytes of `[start, end]` of a download are on the disk before its first gap.
+    fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> impl Future<Output = Option<u64>> + Send {
         std::future::ready(None)
     }
 

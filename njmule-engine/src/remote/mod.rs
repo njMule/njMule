@@ -18,6 +18,7 @@ pub mod html;
 pub mod live_web_ui;
 pub mod mcp_server;
 pub mod passwords;
+pub mod preview_stream;
 pub mod rate_history;
 pub mod recent_log;
 pub mod remote_api;

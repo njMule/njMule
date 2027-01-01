@@ -1343,8 +1343,9 @@ impl Engine {
         self.ask(|reply| Command::PreviewTarget(hash, shared, reply)).await.flatten()
     }
 
-    /// Checks whether `[start, end]` of a download is on disk and, when `download.seeking` is on, boosts it.
-    pub async fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> Option<bool> {
+    /// How many bytes of `[start, end]` of a download are on the disk before its first gap; with `download.seeking` on,
+    /// those missing come first.
+    pub async fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> Option<u64> {
         self.ask(|reply| Command::SeekDownload(hash, start, end, reply)).await.flatten()
     }
 
@@ -1923,7 +1924,7 @@ impl NjMuleEngine for Engine {
         Engine::preview_target(self, hash, shared)
     }
 
-    fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> impl Future<Output = Option<bool>> + Send {
+    fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> impl Future<Output = Option<u64>> + Send {
         Engine::seek_download(self, hash, start, end)
     }
 
