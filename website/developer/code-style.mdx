@@ -108,7 +108,9 @@ Dark, following the system's colour scheme; Primer, Cupertino and Dracula stay s
   take the place of the tokens while they are on.
 - **Pastel for surfaces, theme colours for text.** Pastel tones fill surfaces, bars, charts and
   chips (`*-subtle`, `*-muted`); text uses the theme's `--color-fg-*` and `--color-*-fg` tokens,
-  never a pastel tone. Saturated colours are kept for real errors and warnings.
+  never a pastel tone. Saturated colours are kept for real errors and warnings. The one exception is
+  the map of a download's parts, whose states meet in segments a pixel or two wide: it uses the full
+  tones of the `--nj-part-*` tokens, which nothing else takes.
 - **Accessibility (WCAG 2.2 AA).** Text keeps a contrast of 4.5:1 at least (3:1 for large text),
   essential icons and graphics 3:1; colour is never the only cue, so add an icon, a tooltip, a
   legend or a pattern.
