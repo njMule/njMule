@@ -98,6 +98,7 @@ mod ed2k_link_test;
 mod ed2k_messages_test;
 mod ed2k_strings_test;
 mod ed2k_test;
+mod ed3k_core_test;
 mod emule_autostart_import_test;
 mod emule_bind_address_import_test;
 mod emule_config_directory_test;
