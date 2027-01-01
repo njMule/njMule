@@ -26,13 +26,25 @@ MSI, the macOS bundle, the Synology package) get the version without its pre-rel
 ## The changelog
 
 [`CHANGELOG.md`](https://github.com/njMule/njMule/blob/main/CHANGELOG.md) follows
-[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/). Every user-visible change adds a
-short line to the `[Unreleased]` section, under `Added`, `Changed`, `Fixed` or `Security`. At a
-release the section becomes `## [X.Y.Z] - <date>`, which the release workflow copies as the
-release notes and builds into the update information.
+[Keep a Changelog 1.1.0](https://keepachangelog.com/en/1.1.0/), but pull requests do not edit it:
+adding lines at the same place, each one merged would leave a conflict in the others. Every
+user-visible change adds its entry as a file of its own in
+[`changelog.d/`](https://github.com/njMule/njMule/tree/main/changelog.d) instead, named after its
+issue and its type:
 
-A `### Security` heading in a release's section marks the release as critical: njMule then offers
-it as an update that cannot be skipped.
+| File | Entry |
+|---|---|
+| `changelog.d/501.changed.md` | under `Changed`, followed by `(#501)` |
+| `changelog.d/+media-info.added.md` | under `Added`, for a change without an issue |
+
+The types are `added`, `changed`, `deprecated`, `removed`, `fixed` and `security`; the `README.md` of
+the folder tells how to write the text. At a release,
+[towncrier](https://towncrier.readthedocs.io/) gathers the files in a new section
+`## [X.Y.Z] - <date>` and deletes them; a file whose name has no known type stops it. The release
+workflow copies the section as the release notes and builds it into the update information.
+
+An entry of type `security`, and so a `### Security` heading in the release's section, marks the
+release as critical: njMule then offers it as an update that cannot be skipped.
 
 ## Commits and branches
 
@@ -160,10 +172,10 @@ that the old files were kept as `.old`.
 A release goes through a pull request like every other change, since `main` is protected (see
 [Contributing](contributing.mdx#how-main-is-protected)):
 
-1. On a branch from the latest `main`, turn `[Unreleased]` in `CHANGELOG.md` into
-   `## [X.Y.Z] - <date>` under a new, empty `## [Unreleased]`; put security fixes under
-   `### Security`.
-2. Set `VERSION` to the new version, commit both with the scope `release`
+1. On a branch from the latest `main`, gather the changelog entries with
+   [uv](https://docs.astral.sh/uv/): `uvx towncrier==26.9.0 build --yes --version X.Y.Z` writes their
+   section in `CHANGELOG.md` and deletes their files.
+2. Set `VERSION` to the new version, commit all of it with the scope `release`
    (`chore(release): X.Y.Z`), and open the pull request.
 3. Optionally, run the release workflow by hand on that branch, to see the packages and the update
    tests pass before you tag.

@@ -17,6 +17,7 @@ path = [
     "packaging/synology/conf/*",
     "packaging/synology/WIZARD_UIFILES/*",
     "packaging/synology/app/*",
+    "changelog.d/*",
     "njmule-ui/*.json",
     "njmule-desktop/*.json",
     "njmule-desktop/src-tauri/*.json",

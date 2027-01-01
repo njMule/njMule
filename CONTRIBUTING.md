@@ -42,7 +42,9 @@ LGPL, GPL-2.0-or-later, …), keep their original notices, and record them in `R
      `cargo test --locked --release`.
    A new or updated dependency also updates its lock file (`Cargo.lock` or `package-lock.json`; see
    [Dependencies](https://njmule.github.io/njMule/developer/dependencies)).
-5. Open a pull request whose **title** is a Conventional Commits header; fill in the template.
+5. For a change users will notice, add its changelog entry as a file in
+   [`changelog.d/`](changelog.d/README.md), not in `CHANGELOG.md`.
+6. Open a pull request whose **title** is a Conventional Commits header; fill in the template.
    PRs are squash-merged.
 
 ## Code style
