@@ -33,6 +33,7 @@ use crate::upload::blocks;
 use crate::upload::client_analyzer::{AnalyzerSummary, ClientAnalyzer, SourceStandings};
 use crate::upload::credits::{self, Credits, CreditsSnapshot};
 use crate::upload::power_share;
+use crate::upload::queue_store::SavedSlot;
 use crate::upload::repeat_chunk_guard::{self, RepeatChunkGuard};
 use crate::upload::request_tracker::{Key, RequestTracker};
 use crate::upload::upload_session::{Block, RecoveryAsked, Request, UploadSession, Visible};
@@ -758,6 +759,59 @@ impl UploadManager {
     /// The clients to call for their slots, since asked last.
     pub fn take_calls(&mut self) -> Vec<Call> {
         std::mem::take(&mut self.calls)
+    }
+
+    /// The clients with a slot that can be called again after a restart.
+    pub fn saved_slots(&self) -> Vec<SavedSlot> {
+        let clients = self.slots.iter().map(|slot| &slot.client).filter(|client| !client.low_id && client.port != 0);
+        clients
+            .map(|client| SavedSlot {
+                address: SocketAddr::new(client.ip, client.port),
+                file: client.file,
+                hello: client.hello.clone(),
+            })
+            .collect()
+    }
+
+    /// Calls the clients that had a slot when njMule stopped, as many as slots are free, for a file we still share.
+    pub fn recall(&mut self, saved: Vec<SavedSlot>, find: Find<'_>, now: Instant) {
+        for SavedSlot { address, file, hello } in saved {
+            let user_hash = hello.user_hash;
+            let known = self.waiting.contains_key(&user_hash)
+                || self.slots.iter().any(|slot| slot.client.user_hash == user_hash);
+            if known
+                || self.is_banned(address.ip(), now)
+                || (self.over_ed3k)(&user_hash)
+                || !find(&file).is_some_and(|file| file.is_shareable())
+            {
+                continue;
+            }
+            if !self.can_open_slot(false, now) {
+                return;
+            }
+            let client = Client {
+                user_hash,
+                ip: address.ip(),
+                port: address.port(),
+                low_id: false,
+                crypt: hello.misc_options2() & hello::MISC2_SUPPORTS_CRYPT != 0,
+                udp_port: hello.udp_port(),
+                udp_version: hello.udp_version(),
+                connecting: false,
+                next_connect: false,
+                file,
+                link: None,
+                wait_start: now,
+                carried_wait: Duration::ZERO,
+                wait_restored: false,
+                last_ask: now,
+                trusted: false,
+                hello,
+                told: Told::default(),
+            };
+            self.waiting.insert(user_hash, client);
+            self.call(&user_hash);
+        }
     }
 
     /// The requests of AICH recovery data since asked last, each to answer on its link with

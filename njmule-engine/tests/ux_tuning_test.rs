@@ -1,13 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for `similar_names` (trigram Dice + containment), `GET /api/v1/files/similar`,
-//! `send_buffer_sizer` (`SO_SNDBUF` up to 8 MiB via `socket2`), and `HeartbeatWatchdog`.
+//! Tests for `similar_names` (trigram Dice + containment) and `GET /api/v1/files/similar`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::fs;
-use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -17,14 +15,10 @@ use njmule_engine::config::preferences::Preferences;
 use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
 use njmule_engine::files::similar_names::{self, Candidate, CandidateSource};
-use njmule_engine::net::send_buffer_sizer::{
-    self, DEFAULT_STALL_THRESHOLD, HeartbeatWatchdog, MAX_SEND_BUFFER, MIN_SEND_BUFFER, SendBufferSizer,
-};
 use njmule_engine::persist::preferences_codec;
 use njmule_engine::remote::remote_api::{self, Caller};
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tower::ServiceExt;
 
@@ -63,39 +57,6 @@ fn should_rank_similar_file_names_with_trigram_dice_and_containment() {
     let excluded = similar_names::find_similar("Alpine Linux 3.21 standard", &candidates, Some([1u8; 16]), 0.35, 10);
     assert_eq!(excluded.len(), 1);
     assert_eq!(excluded[0].hash, [2u8; 16]);
-}
-
-#[tokio::test]
-async fn should_tune_send_buffer_on_live_tcp_socket_and_detect_heartbeat_stalls() {
-    assert_eq!(send_buffer_sizer::target_send_buffer(0), MIN_SEND_BUFFER);
-    assert_eq!(send_buffer_sizer::target_send_buffer(2_000_000), 1024 * 1024);
-    assert_eq!(send_buffer_sizer::target_send_buffer(100_000_000), MAX_SEND_BUFFER);
-
-    let mut sizer = SendBufferSizer::new();
-    assert_eq!(sizer.current(), MIN_SEND_BUFFER);
-    assert_eq!(sizer.update(50_000), None);
-    let raised = sizer.update(4_000_000);
-    assert_eq!(raised, Some(2 * 1024 * 1024));
-    assert_eq!(sizer.update(1_000_000), None); // never shrinks unnecessarily
-
-    // Apply SO_SNDBUF on a real loopback TcpStream via socket2::SockRef.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let accept_task = tokio::spawn(async move { listener.accept().await });
-    let client = TcpStream::connect(addr).await.unwrap();
-    let _server = accept_task.await.unwrap().unwrap();
-    let applied = send_buffer_sizer::apply_send_buffer(&client, 512 * 1024).unwrap();
-    assert!(applied >= MIN_SEND_BUFFER);
-
-    // HeartbeatWatchdog detects gaps >= threshold without disrupting healthy ticks.
-    let t0 = Instant::now();
-    let mut wd = HeartbeatWatchdog::new(DEFAULT_STALL_THRESHOLD, t0);
-    assert_eq!(wd.beat(t0 + Duration::from_secs(1)), None);
-    assert_eq!(wd.stalls(), 0);
-    let stall = wd.beat(t0 + Duration::from_secs(7));
-    assert_eq!(stall, Some(Duration::from_secs(6)));
-    assert_eq!(wd.stalls(), 1);
-    assert_eq!(wd.max_gap(), Duration::from_secs(6));
 }
 
 #[tokio::test]

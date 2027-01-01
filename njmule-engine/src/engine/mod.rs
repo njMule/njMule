@@ -9,6 +9,7 @@ pub mod countries;
 pub mod default_lists;
 pub mod event_command_runner;
 pub mod event_replay;
+pub mod heartbeat;
 mod import_target;
 pub(crate) mod instance_lock;
 pub mod ip_filter_lists;

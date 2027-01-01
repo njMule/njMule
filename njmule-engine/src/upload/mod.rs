@@ -7,6 +7,7 @@ pub mod blocks;
 pub mod client_analyzer;
 pub mod credits;
 pub mod power_share;
+pub mod queue_store;
 pub mod repeat_chunk_guard;
 pub mod request_tracker;
 pub mod upload_manager;

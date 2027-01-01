@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::fs;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -17,11 +18,16 @@ use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
 use njmule_engine::files::media_info::{self, MediaCache};
 use njmule_engine::persist::preferences_codec;
+use njmule_engine::protocol::ed2k::file_entry::FileEntry;
 use njmule_engine::remote::remote_api::{self, Caller};
+use njmule_engine::server::server_list::Address;
 use serde_json::Value;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tower::ServiceExt;
+
+use crate::flow_lab::{self, FakeServer, Recorder, ServerConfig};
+use crate::free_port;
 
 fn mp4_box(kind: &[u8; 4], payload: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(8 + payload.len());
@@ -416,4 +422,36 @@ async fn should_serve_media_info_for_downloads_over_rest_api() {
     assert_eq!(app.oneshot(unknown).await.unwrap().status(), StatusCode::NOT_FOUND);
 
     engine.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_tell_the_server_the_media_details_of_a_shared_file_without_reading_it_again_later() {
+    let Some(lan) = flow_lab::lan_address() else {
+        return;
+    };
+    let profile = TempDir::new().unwrap();
+    let dirs = AppDirectories::under_root(profile.path()).unwrap();
+    dirs.create_all().unwrap();
+    fs::create_dir_all(&dirs.downloads).unwrap();
+    fs::write(dirs.downloads.join("night.flac"), build_sample_flac()).unwrap();
+    let port = free_port::free_port();
+    let preferences = format!("net.tcpPort={port}\nsecurity.filterLan=false\nnet.kad.enabled=false\n");
+    fs::write(dirs.config.join("njmule.properties"), preferences).unwrap();
+    for run in ["first", "second"] {
+        let config = ServerConfig { client_id: flow_lab::high_id(lan), welcome: String::new(), results: Vec::new() };
+        let server = FakeServer::start(lan, config, &mut Recorder::default()).await;
+        let engine = Engine::start_with(dirs.clone(), Switches::QUIET).await.unwrap();
+
+        engine.connect_server(Some(Address::new(u32::from(lan), server.port()))).await.unwrap();
+
+        let length = |offer: &FileEntry| offer.media().length;
+        let deadline = Instant::now() + Duration::from_secs(100);
+        while !server.offers().iter().any(|offer| length(offer) == 60) {
+            assert!(Instant::now() < deadline, "the {run} time: {:?}", server.offers());
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let lengths: Vec<u32> = server.offers().iter().map(length).collect();
+        assert!(run == "first" || lengths == [60], "known from the first offer on: {lengths:?}");
+        engine.stop().await;
+    }
 }

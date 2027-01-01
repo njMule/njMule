@@ -38,7 +38,7 @@ use crate::api::peer_info::{Identification as PeerIdentification, PeerInfo};
 use crate::api::port_test::PortTest;
 use crate::api::saved_search::SavedSearch;
 use crate::api::search_request;
-use crate::api::search_result::SearchResult;
+use crate::api::search_result::{Media, SearchResult};
 use crate::api::server_info::ServerInfo;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
@@ -59,6 +59,7 @@ use crate::ed3k::host::{HostRequest, News};
 use crate::ed3k::session::Handle;
 use crate::engine::address_watch::{AddressWatch, Reaction};
 use crate::engine::default_lists;
+use crate::engine::heartbeat::{Beat, Heartbeat};
 use crate::engine::ip_filter_lists;
 use crate::engine::keep_awake::KeepAwake;
 use crate::engine::port_check::PortCheck;
@@ -74,7 +75,7 @@ use crate::files::hash::file_hasher::FileHashes;
 use crate::files::part_file::PartFile;
 use crate::files::part_file_storage::DiskDone;
 use crate::files::share_exclude::ShareExcludeFilter;
-use crate::files::shared_files::{AfterHash, Finished, Found, Listing, SharedFiles};
+use crate::files::shared_files::{AfterHash, Contents, Finished, Found, Listing, SharedFiles};
 use crate::kad::kad_node::KadNode;
 use crate::kad::kad_socket::Incoming;
 use crate::net::relay_keeper::{Level, RelayKeeper};
@@ -121,6 +122,7 @@ use crate::social::friends::Friends;
 use crate::social::messaging::{self, Messaging};
 use crate::upload::client_analyzer::{ClientAnalyzer, SourceStandings};
 use crate::upload::credits::{self, Credits};
+use crate::upload::queue_store;
 use crate::upload::upload_manager::{self, BlockRead, UploadManager};
 use crate::upload::upload_session;
 use crate::upload::uploadable::Uploadable;
@@ -354,6 +356,8 @@ enum Tick {
     Search(Timer),
     Hashing(Found),
     Hashed(Found, Result<FileHashes, String>, AfterHash),
+    // What a shared file holds was read.
+    ContentsRead([u8; 16], Option<Contents>),
     // Background write of `known.met` / `known2_64.met` finished.
     SharesSaved,
     // Background write of `clients.met` finished.
@@ -386,6 +390,8 @@ enum Tick {
     Greet(LinkId),
 }
 
+/// How often the clients with a slot are saved, to be called again after a restart.
+const SLOTS_SAVE_INTERVAL: Duration = Duration::from_secs(600);
 /// How often what the uploads count of the downloads is brought up to date.
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
 /// How long the client at the other end of a connection we opened through the routers may take to greet us first.
@@ -524,6 +530,10 @@ pub struct Network {
     server_nat: ServerNat,
     introducers: server_nat::Introducers,
     next_upkeep: Instant,
+    heartbeat: Heartbeat,
+    // Whether the clients that had a slot when njMule stopped were called, and when those with one are saved next.
+    slots_recalled: bool,
+    next_slots_save: Instant,
     ticks: mpsc::UnboundedSender<Tick>,
     random: StdRng,
     callbacks: HashMap<SocketAddr, Instant>,
@@ -768,6 +778,9 @@ pub async fn start(
         server_nat,
         introducers: Arc::default(),
         next_upkeep: Instant::now(),
+        heartbeat: Heartbeat::default(),
+        slots_recalled: false,
+        next_slots_save: Instant::now(),
         ticks: ticks_in,
         random,
         callbacks: HashMap::new(),
@@ -1658,6 +1671,15 @@ impl Network {
         self.second();
         self.kad_second();
         self.upkeep();
+        self.follow_upload_slots(Instant::now());
+        match self.heartbeat.beat(Instant::now(), SystemTime::now()) {
+            Beat::Steady => {}
+            Beat::Stalled(gap) => tracing::warn!("The engine was held up for {} s", gap.as_secs()),
+            Beat::Slept(gap) => {
+                tracing::info!("The computer stood still for {} s", gap.as_secs());
+                self.kad.network_changed();
+            }
+        }
         self.ed3k_second();
         self.since_bind_check = self.since_bind_check.saturating_add(1);
         if self.since_bind_check >= BIND_CHECK_SECONDS {
@@ -1730,6 +1752,7 @@ impl Network {
                 }
             }
             Tick::KadSaved => self.kad_saved(),
+            Tick::ContentsRead(hash, contents) => self.contents_read(hash, contents),
             Tick::Listed(listing) => self.shares_listed(listing),
             Tick::SharesChanged => self.shares_watched(),
             Tick::Met(target, opened) => self.with_server_nat(|nat, _| nat.met(target, opened)),
@@ -2085,6 +2108,7 @@ impl Network {
                         Ipv4Addr::from(server_ip)
                     ),
                 );
+                self.kad.network_changed();
                 self.kad_recheck_firewall();
                 self.reachability.reset();
             }
@@ -2121,6 +2145,7 @@ impl Network {
     async fn rebind(&mut self, now: Binding) {
         self.binding = now.clone();
         self.reachability.reset();
+        self.kad.network_changed();
         self.with_session(|session, ctx| session.disconnect(ctx));
         let (accepting, udp) = self.close_sockets();
         let kad_socket = self.take_kad_socket().await;
@@ -2287,11 +2312,23 @@ impl Network {
         let mut offers: Vec<Offer> = self
             .shared_files
             .files()
-            .map(|file| Offer { hash: file.hash, name: file.name.clone(), size: file.size, complete: true })
+            .map(|file| Offer {
+                hash: file.hash,
+                name: file.name.clone(),
+                size: file.size,
+                complete: true,
+                media: self.shared_files.contents(&file.hash).unwrap_or_default().media,
+            })
             .collect();
         for download in self.downloads.downloads() {
             if self.downloads.find(&download.hash).is_some_and(|d| d.verified_parts().iter().any(|&v| v)) {
-                offers.push(Offer { hash: download.hash, name: download.name, size: download.size, complete: false });
+                offers.push(Offer {
+                    hash: download.hash,
+                    name: download.name,
+                    size: download.size,
+                    complete: false,
+                    media: Media::default(),
+                });
             }
         }
         let due = self.publisher.tick(now, id, self.session.server(), self.shared.listen_port(), &offers);
@@ -2313,6 +2350,46 @@ impl Network {
             if self.uploads.analyzer().is_enabled() { self.downloads.standings() } else { SourceStandings::new() };
         self.uploads.set_source_standings(standings);
         self.follow_availability();
+    }
+
+    // Who had a slot when njMule stopped is called once a network is there, and only then may be overwritten.
+    fn follow_upload_slots(&mut self, now: Instant) {
+        if !self.preferences().save_upload_queue_wait_time {
+            return;
+        }
+        if !self.slots_recalled {
+            if self.session.id().is_none() && !self.kad.is_connected() {
+                return;
+            }
+            self.slots_recalled = true;
+            self.next_slots_save = instants::later(now, SLOTS_SAVE_INTERVAL);
+            let blocked = self.ip_blocks();
+            let saved = queue_store::take(&self.shared.dirs.config, unix_now());
+            let allowed = saved.into_iter().filter(|slot| match slot.address.ip() {
+                IpAddr::V4(ip) => !blocked(u32::from(ip)),
+                IpAddr::V6(_) => true,
+            });
+            let (files, downloads) = (&self.shared_files, &self.downloads);
+            self.uploads.recall(allowed.collect(), &|hash| uploadable(files, downloads, hash), now);
+            self.after_uploads();
+        } else if now >= self.next_slots_save {
+            self.next_slots_save = instants::later(now, SLOTS_SAVE_INTERVAL);
+            self.save_upload_slots();
+        }
+    }
+
+    fn save_upload_slots(&self) {
+        let slots = if self.preferences().save_upload_queue_wait_time {
+            if !self.slots_recalled {
+                return;
+            }
+            self.uploads.saved_slots()
+        } else {
+            Vec::new()
+        };
+        if let Err(e) = queue_store::save(&self.shared.dirs.config, &slots, unix_now()) {
+            tracing::warn!("Cannot save {}: {e}", queue_store::FILE_NAME);
+        }
     }
 
     // Once a second: the downloads, the other servers asked for sources, the upload slots.
@@ -3344,6 +3421,7 @@ impl Network {
 
     async fn stop(&mut self) {
         self.keep_awake.close();
+        self.save_upload_slots();
         self.stop_port_check();
         self.totals.save(self.downloads.downloaded(), self.uploads.uploaded(), self.session_seconds());
         let ours = self.shared.our_hello();

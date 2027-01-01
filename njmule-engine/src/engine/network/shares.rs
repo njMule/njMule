@@ -4,7 +4,7 @@
 //! The shared files of the network: the folders read off the engine's task at the start, every ten minutes and when
 //! they change, and the files new to them hashed one after the other on a thread of their own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -18,14 +18,17 @@ use tokio::task::JoinHandle;
 use super::{Network, Tick};
 use crate::api::engine_status::HashingStatus;
 use crate::api::log_line::Level as LogLevel;
+use crate::api::search_result::Media;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
 use crate::api::upload_priority::UploadPriority;
 use crate::ed3k::host::News;
+use crate::files::container_sniffer;
 use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
+use crate::files::media_info;
 use crate::files::share_exclude::ShareExcludeFilter;
-use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, SavedTrees, Sharing};
+use crate::files::shared_files::{self, AfterHash, Changes, Contents, Found, Listing, SavedTrees, Sharing};
 use crate::files::source_availability::{Lookup, SourceAvailability};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
@@ -59,6 +62,9 @@ pub(super) struct SharesSide {
     next_hashing_save: Option<Instant>,
     // Whether shared files changed during an active hashing batch and Kad's cache still needs invalidation.
     kad_shares_dirty: bool,
+    // The files shared whose contents are to be read, and whether one is being read.
+    to_read: VecDeque<[u8; 16]>,
+    reading: bool,
     // The folders read, watched for changes; none where the system watches nothing.
     watch: Option<Arc<Mutex<Watch>>>,
     // The incoming and private folders of the last scan, whose change asks for another.
@@ -198,6 +204,8 @@ impl SharesSide {
             saving: None,
             next_hashing_save: None,
             kad_shares_dirty: false,
+            to_read: VecDeque::new(),
+            reading: false,
             watch,
             folders: (Vec::new(), Vec::new()),
             priorities: Arc::default(),
@@ -718,7 +726,13 @@ impl Network {
             match sharing {
                 Sharing::Shared(file) | Sharing::Unshared(file) => self.follow_priority(&file.hash),
             }
+            if let Sharing::Shared(file) = sharing
+                && self.shared_files.contents(&file.hash).is_none()
+            {
+                self.shares.to_read.push_back(file.hash);
+            }
         }
+        self.read_next_contents();
         if !changes.sharing.is_empty() {
             self.refresh_power_share();
         }
@@ -729,6 +743,45 @@ impl Network {
         }
         if changes.rescan {
             self.shares.next_scan = self.shares.next_scan.min(later(RESCAN_DELAY));
+        }
+    }
+
+    // What the files just shared hold is read one after the other, once they are hashed: whether that fits their names,
+    // and the media details the networks are told.
+    fn read_next_contents(&mut self) {
+        if self.shares.reading || self.shared_files.hashing_count() > 0 {
+            return;
+        }
+        let Some((hash, path, name)) = std::iter::from_fn(|| self.shares.to_read.pop_front())
+            .find_map(|hash| self.shared_files.get(&hash).map(|file| (hash, file.path.clone(), file.name.clone())))
+        else {
+            return;
+        };
+        self.shares.reading = true;
+        let ticks = self.ticks.clone();
+        tokio::task::spawn_blocking(move || {
+            let read = container_sniffer::sniff_file_as(&name, &path).and_then(|sniffed| {
+                let media = media_info::extract(&path)?.unwrap_or_default().published();
+                Ok(Contents { verdict: sniffed.verdict, media })
+            });
+            let contents = read.inspect_err(|e| tracing::debug!("Cannot read what {} holds: {e}", path.display()));
+            let _ = ticks.send(Tick::ContentsRead(hash, contents.ok()));
+        });
+    }
+
+    pub(super) fn contents_read(&mut self, hash: [u8; 16], contents: Option<Contents>) {
+        self.shares.reading = false;
+        if let Some(contents) = contents
+            && self.shared_files.set_contents(&hash, &contents)
+            && contents.media != Media::default()
+        {
+            // Offered without them so far.
+            self.publisher.changed(Some(hash));
+            self.shares.kad_shares_dirty = true;
+        }
+        self.read_next_contents();
+        if !self.shares.reading && std::mem::take(&mut self.shares.kad_shares_dirty) {
+            self.kad_shares_changed();
         }
     }
 

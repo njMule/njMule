@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
+use njmule_engine::api::search_result::Media;
 use njmule_engine::kad::kad_publisher::{self, KadPublisher, Node, Shared};
 use njmule_engine::protocol::kad::kad_messages::Entry;
 use njmule_engine::protocol::tag::{file_tag, tags};
@@ -187,7 +188,7 @@ impl Publisher {
 }
 
 fn shared(hash: [u8; 16], name: &str, size: u64, complete: bool) -> Shared {
-    Shared { hash, name: name.to_owned(), size, complete }
+    Shared { hash, name: name.to_owned(), size, complete, media: Media::default() }
 }
 
 #[test]

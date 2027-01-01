@@ -9,6 +9,7 @@
 use std::time::{Duration, Instant};
 
 use njmule_engine::api::file_comment::FileComment;
+use njmule_engine::api::search_result::Media;
 use njmule_engine::kad::kad_publisher::{self, KadPublisher, Node, Shared};
 use njmule_engine::kad::uint128::UInt128;
 use njmule_engine::protocol::kad::kad_messages::Entry;
@@ -133,7 +134,7 @@ impl Turns {
 }
 
 fn shared(hash: [u8; 16], name: &str, size: u64, complete: bool) -> Shared {
-    Shared { hash, name: name.to_owned(), size, complete }
+    Shared { hash, name: name.to_owned(), size, complete, media: Media::default() }
 }
 
 // Two letters are no keyword: "common" is the only one.

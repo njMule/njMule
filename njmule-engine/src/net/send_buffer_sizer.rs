@@ -1,110 +1,108 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Dynamic TCP send-buffer sizer (`SO_SNDBUF` up to 8 MiB via `socket2::SockRef`) and a lightweight
-//! runtime heartbeat watchdog that logs stalls without blocking or terminating the engine.
+//! Grows the send buffer of a connection step by step while the buffer holds a fast upload back. Systems that size it by
+//! themselves are left to it: a size set by hand ends that for the connection, and may be smaller than what it grew to.
 
 use std::io;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
 
 use socket2::SockRef;
-use tokio::net::TcpStream;
+use tokio::io::AsyncWrite;
+use tokio::net::tcp::OwnedWriteHalf;
 
-/// Minimum target `SO_SNDBUF` (64 KiB).
-pub const MIN_SEND_BUFFER: usize = 64 * 1024;
-/// Maximum target `SO_SNDBUF` (8 MiB) for high-throughput LAN / fibre links.
+/// The buffer grows to this much at most.
 pub const MAX_SEND_BUFFER: usize = 8 * 1024 * 1024;
-/// Target buffered send window duration (500 ms at the observed rate).
-const TARGET_WINDOW_MS: u64 = 500;
-/// Default stall threshold for [`HeartbeatWatchdog`].
-pub const DEFAULT_STALL_THRESHOLD: Duration = Duration::from_secs(5);
+/// How long the rate of a connection is measured before each step.
+pub const WINDOW: Duration = Duration::from_secs(1);
 
-/// Computes a power-of-two `SO_SNDBUF` target in `[MIN_SEND_BUFFER, MAX_SEND_BUFFER]` suitable for
-/// a peer link sustaining `bytes_per_second`.
-pub fn target_send_buffer(bytes_per_second: u64) -> usize {
-    let desired = bytes_per_second.saturating_mul(TARGET_WINDOW_MS) / 1000;
-    let clamped = usize::try_from(desired).unwrap_or(MAX_SEND_BUFFER).clamp(MIN_SEND_BUFFER, MAX_SEND_BUFFER);
-    clamped.checked_next_power_of_two().unwrap_or(MAX_SEND_BUFFER).min(MAX_SEND_BUFFER)
-}
+// The buffer should hold what goes out in half a second, as long as the farthest clients take to answer.
+const HELD_MILLIS: u128 = 500;
 
-/// Applies `SO_SNDBUF` (clamped to `[MIN_SEND_BUFFER, MAX_SEND_BUFFER]`) on a live Tokio
-/// [`TcpStream`] via `socket2::SockRef` (zero `unsafe`).
-pub fn apply_send_buffer(stream: &TcpStream, size_bytes: usize) -> io::Result<usize> {
-    let target = size_bytes.clamp(MIN_SEND_BUFFER, MAX_SEND_BUFFER);
-    let sock = SockRef::from(stream);
-    sock.set_send_buffer_size(target)?;
-    sock.send_buffer_size()
-}
-
-/// Adaptive per-link send-buffer controller that only grows `SO_SNDBUF` when observed throughput
-/// crosses the next power-of-two tier, avoiding unnecessary `setsockopt` calls.
-#[derive(Debug, Clone, Copy)]
+/// Decides the steps of one connection.
+#[derive(Debug, Default)]
 pub struct SendBufferSizer {
-    current: usize,
-}
-
-impl Default for SendBufferSizer {
-    fn default() -> Self {
-        Self::new()
-    }
+    first_seen: Option<usize>,
+    set: Option<usize>,
+    settled: bool,
 }
 
 impl SendBufferSizer {
-    pub fn new() -> Self {
-        Self { current: MIN_SEND_BUFFER }
-    }
-
-    pub fn current(&self) -> usize {
-        self.current
-    }
-
-    /// Evaluates `bytes_per_second` and returns `Some(new_size)` when `SO_SNDBUF` should be raised.
-    pub fn update(&mut self, bytes_per_second: u64) -> Option<usize> {
-        let wanted = target_send_buffer(bytes_per_second);
-        if wanted > self.current {
-            self.current = wanted;
-            Some(wanted)
-        } else {
-            None
+    /// The size to set after a window in which the buffer, now of `size` bytes, held back a connection that sent `bytes`
+    /// in `elapsed`; none when it is to stay as it is.
+    pub fn next(&mut self, size: usize, bytes: u64, elapsed: Duration) -> Option<usize> {
+        let first = *self.first_seen.get_or_insert(size);
+        // The system grows it by itself, or does not grant what was asked for.
+        self.settled |= match self.set {
+            None => size > first,
+            Some(set) => size < set,
+        };
+        let held = u128::from(bytes).saturating_mul(HELD_MILLIS).checked_div(elapsed.as_millis()).unwrap_or(0);
+        let wanted = usize::try_from(held).unwrap_or(MAX_SEND_BUFFER);
+        if self.settled || wanted <= size || size >= MAX_SEND_BUFFER {
+            return None;
         }
+        let step = size.saturating_mul(2).min(MAX_SEND_BUFFER);
+        self.set = Some(step);
+        Some(step)
     }
 }
 
-/// Lightweight heartbeat watchdog for the engine event loop: detects main-loop stalls exceeding
-/// `threshold` and returns the stall duration so callers can log a warning without disrupting I/O.
-#[derive(Debug, Clone)]
-pub struct HeartbeatWatchdog {
-    threshold: Duration,
-    last_beat: Instant,
-    stalls: u64,
-    max_gap: Duration,
+/// The sending half of a TCP connection, whose buffer grows with its rate.
+pub struct SizedWriter {
+    half: OwnedWriteHalf,
+    sizer: SendBufferSizer,
+    since: Instant,
+    sent: u64,
+    held_back: bool,
 }
 
-impl HeartbeatWatchdog {
-    pub fn new(threshold: Duration, now: Instant) -> Self {
-        Self { threshold, last_beat: now, stalls: 0, max_gap: Duration::ZERO }
+impl SizedWriter {
+    pub fn new(half: OwnedWriteHalf) -> Self {
+        Self { half, sizer: SendBufferSizer::default(), since: Instant::now(), sent: 0, held_back: false }
     }
 
-    /// Records a heartbeat at `now`; returns `Some(gap)` when `gap >= threshold`.
-    pub fn beat(&mut self, now: Instant) -> Option<Duration> {
-        let gap = now.saturating_duration_since(self.last_beat);
-        self.last_beat = now;
-        if gap > self.max_gap {
-            self.max_gap = gap;
+    pub fn send_buffer_size(&self) -> io::Result<usize> {
+        SockRef::from(self.half.as_ref()).send_buffer_size()
+    }
+
+    fn wrote(&mut self, written: &Poll<io::Result<usize>>) {
+        match written {
+            Poll::Ready(Ok(bytes)) => self.sent = self.sent.saturating_add(u64::try_from(*bytes).unwrap_or(0)),
+            Poll::Ready(Err(_)) => return,
+            Poll::Pending => self.held_back = true,
         }
-        if gap >= self.threshold {
-            self.stalls = self.stalls.saturating_add(1);
-            Some(gap)
-        } else {
-            None
+        let elapsed = self.since.elapsed();
+        if elapsed < WINDOW {
+            return;
         }
+        if self.held_back
+            && let Ok(size) = self.send_buffer_size()
+            && let Some(wanted) = self.sizer.next(size, self.sent, elapsed)
+            && let Err(e) = SockRef::from(self.half.as_ref()).set_send_buffer_size(wanted)
+        {
+            tracing::debug!("Cannot grow a send buffer to {wanted}: {e}");
+        }
+        self.since = Instant::now();
+        self.sent = 0;
+        self.held_back = false;
+    }
+}
+
+impl AsyncWrite for SizedWriter {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        let written = Pin::new(&mut self.half).poll_write(cx, data);
+        self.wrote(&written);
+        written
     }
 
-    pub fn stalls(&self) -> u64 {
-        self.stalls
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.half).poll_flush(cx)
     }
 
-    pub fn max_gap(&self) -> Duration {
-        self.max_gap
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.half).poll_shutdown(cx)
     }
 }

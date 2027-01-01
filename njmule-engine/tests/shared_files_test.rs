@@ -21,14 +21,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
+use njmule_engine::api::search_result::Media;
 use njmule_engine::api::shared_file_info::Statistics;
 use njmule_engine::api::upload_priority::UploadPriority;
+use njmule_engine::files::container_sniffer::ContainerVerdict;
 use njmule_engine::files::hash::aich_recovery;
 use njmule_engine::files::hash::aich_tree::AichTree;
 use njmule_engine::files::hash::ed2k::PARTSIZE;
 use njmule_engine::files::hash::file_hasher;
 use njmule_engine::files::shared_files::{
-    self, Changes, Finished, Found, Listing, RenameError, SharedFile, SharedFiles, Sharing,
+    self, Changes, Contents, Finished, Found, Listing, RenameError, SharedFile, SharedFiles, Sharing,
 };
 use njmule_engine::persist::format::known_met::{self, KnownFile};
 use njmule_engine::persist::format::{known2_met, text_files};
@@ -361,6 +363,30 @@ fn should_rename_nothing_for_an_unknown_hash() {
     shares.when_an_unknown_file_is_renamed([0; 16], "d.bin");
 
     shares.then_nothing_is_renamed();
+}
+
+#[test]
+fn should_keep_what_a_file_holds_until_it_is_renamed() {
+    let contents = Contents {
+        verdict: ContainerVerdict::Mislabelled,
+        media: Media::new("Miles", "Live", "Night Jazz", 3725, 192, "flac"),
+    };
+    let mut shares = Shares::new();
+    shares.given_an_incoming_and_a_config_directory();
+    shares.given_a_file("incoming/a.bin", 20_000, 3);
+    shares.given_the_shares_are_open();
+    shares.given_the_shares_report(&["shared a.bin"]);
+    shares.then_it_is_known_to_hold("a.bin", None);
+    shares.given_it_was_found_to_hold("a.bin", &contents);
+    shares.given_the_shares_are_closed();
+
+    shares.when_the_shares_are_opened();
+
+    shares.then_the_shares_report(&["shared a.bin"]);
+    shares.then_it_is_known_to_hold("a.bin", Some(contents));
+    shares.given_it_is_renamed("a.bin", "b.flac");
+    // The test knows it by its first name.
+    shares.then_it_is_known_to_hold("a.bin", None);
 }
 
 #[test]
@@ -1240,6 +1266,19 @@ impl Shares {
     fn when_the_upload_priority_is_set(&mut self, name: &str, priority: UploadPriority) {
         let hash = self.hash_of(name);
         self.shares_mut().set_priority(&hash, priority);
+    }
+
+    fn given_it_was_found_to_hold(&mut self, name: &str, contents: &Contents) {
+        let hash = self.hash_of(name);
+        assert!(self.shares_mut().set_contents(&hash, contents));
+    }
+
+    fn given_it_is_renamed(&mut self, name: &str, new_name: &str) {
+        self.when_the_file_is_renamed(name, new_name);
+    }
+
+    fn then_it_is_known_to_hold(&self, name: &str, contents: Option<Contents>) {
+        assert_eq!(self.shares().contents(&self.hash_of(name)), contents);
     }
 
     fn when_the_upload_priority_is_asked_for(&mut self, hash: [u8; 16]) {
