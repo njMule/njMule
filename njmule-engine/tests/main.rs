@@ -43,6 +43,7 @@ mod archives_test;
 mod arr_bridge_test;
 mod atomic_files_test;
 mod autostart_test;
+mod behaviour_signals_test;
 mod bind_interface_engine_test;
 mod bind_interface_test;
 mod block_inflater_test;

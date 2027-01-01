@@ -271,6 +271,18 @@ impl AnalyzerRecord {
     }
 }
 
+/// What a client we download from has for us.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SourceStanding {
+    /// Whether it has a part that a running download needs.
+    pub needed: bool,
+    /// The downloads it told it has whole.
+    pub complete: Vec<[u8; 16]>,
+}
+
+/// The clients we download from, by their user hash.
+pub type SourceStandings = HashMap<[u8; 16], SourceStanding>;
+
 /// Behavioural client analyzer with SUI-gated persistent storage and atomic persistence.
 pub struct ClientAnalyzer {
     file: Option<PathBuf>,
@@ -437,6 +449,13 @@ impl ClientAnalyzer {
     pub fn record_file_faker(&mut self, user_hash: [u8; 16], trusted: bool, now_unix: u64) {
         let rec = self.record_mut(user_hash, trusted, now_unix);
         rec.set_flag(FLAG_FILE_FAKER, now_unix);
+    }
+
+    /// The client asked for a file it does not pretend to have: an old claim of its is forgiven after a while.
+    pub fn record_honest_request(&mut self, user_hash: &[u8; 16], now_unix: u64) {
+        if let Some(rec) = self.records.get_mut(user_hash) {
+            self.dirty |= rec.clear_flag(FLAG_FILE_FAKER, now_unix);
+        }
     }
 
     pub fn record_udp_fnf_faker(&mut self, user_hash: [u8; 16], trusted: bool, now_unix: u64) {

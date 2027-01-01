@@ -30,7 +30,7 @@ use crate::protocol::ed2k::source_exchange::{self as exchange, BuddyOffer, Exten
 use crate::protocol::packet::Packet;
 use crate::protocol::packet::packing;
 use crate::upload::blocks;
-use crate::upload::client_analyzer::ClientAnalyzer;
+use crate::upload::client_analyzer::{AnalyzerSummary, ClientAnalyzer, SourceStandings};
 use crate::upload::credits::{self, Credits, CreditsSnapshot};
 use crate::upload::power_share;
 use crate::upload::repeat_chunk_guard::{self, RepeatChunkGuard};
@@ -210,6 +210,33 @@ struct Client {
     trusted: bool,
     // What it told of itself when it first asked.
     hello: Hello,
+    told: Told,
+}
+
+// What a client last told of the file it asks for: how many have it whole, and whether it has a part itself.
+#[derive(Debug, Clone, Copy, Default)]
+struct Told {
+    complete_sources: Option<u32>,
+    has_part: bool,
+}
+
+/// What the clients that wait for a file or get it told of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Requesters {
+    pub count: usize,
+    /// Those with a part of the file.
+    pub partial: u32,
+    /// The clients with the whole file each of those that told knows.
+    pub known_complete: Vec<u32>,
+}
+
+impl Requesters {
+    /// The count in the middle, so that a few clients that tell wonders do not decide.
+    pub fn complete_sources(&self) -> Option<u32> {
+        let mut told = self.known_complete.clone();
+        told.sort_unstable();
+        told.get(told.len() / 2).copied()
+    }
 }
 
 impl Client {
@@ -248,6 +275,8 @@ struct Slot {
     budget: Option<i64>,
     reading: bool,
     reading_size: u64,
+    // The file it gets is a download of ours, still without some parts.
+    partial: bool,
     // Whether the client asked for a block we have, and since when it has nothing to send.
     requested: bool,
     idle_since: Instant,
@@ -277,6 +306,8 @@ pub struct UploadManager {
     reads: UnboundedSender<BlockRead>,
     credits: Credits,
     analyzer: ClientAnalyzer,
+    // The clients we download from, while their behaviour counts.
+    standings: SourceStandings,
     wait_times: WaitTimes,
     priorities: Priorities,
     power_shared: PowerShared,
@@ -327,6 +358,7 @@ impl UploadManager {
             reads,
             credits,
             analyzer: ClientAnalyzer::in_memory(),
+            standings: SourceStandings::new(),
             wait_times: WaitTimes::in_memory(credits::system_clock()),
             priorities: Box::new(|_| UploadPriority::Auto),
             power_shared: Box::new(|_| false),
@@ -424,6 +456,41 @@ impl UploadManager {
         &mut self.analyzer
     }
 
+    /// Tells what the clients we download from have for us, for their score.
+    pub fn set_source_standings(&mut self, standings: SourceStandings) {
+        self.standings = standings;
+    }
+
+    /// The behaviour of a client and its score in the queue, for the front ends.
+    pub fn behaviour(&self, user_hash: &[u8; 16], now_unix: u64) -> Option<AnalyzerSummary> {
+        self.analyzer.summary(user_hash, self.has_something_for_us(user_hash), now_unix)
+    }
+
+    fn has_something_for_us(&self, user_hash: &[u8; 16]) -> bool {
+        self.standings.get(user_hash).is_some_and(|standing| standing.needed)
+    }
+
+    /// The files asked for, with what those that ask for them told.
+    pub fn requesters(&self) -> HashMap<[u8; 16], Requesters> {
+        let mut files: HashMap<[u8; 16], Requesters> = HashMap::new();
+        for client in self.waiting.values().chain(self.slots.iter().map(|slot| &slot.client)) {
+            let requesters = files.entry(client.file).or_default();
+            requesters.count = requesters.count.saturating_add(1);
+            requesters.partial = requesters.partial.saturating_add(u32::from(client.told.has_part));
+            requesters.known_complete.extend(client.told.complete_sources);
+        }
+        files
+    }
+
+    /// The client with `user_hash` that waits for `file` or has a slot for it: whether its identity is trusted.
+    pub fn requester_trusted(&self, user_hash: &[u8; 16], file: &[u8; 16]) -> Option<bool> {
+        let slots = self.slots.iter().map(|slot| &slot.client);
+        slots
+            .chain(self.waiting.get(user_hash))
+            .find(|client| client.user_hash == *user_hash && client.file == *file)
+            .map(|client| client.trusted)
+    }
+
     /// Counts the requests by name, the slots and the bytes sent of each file in `counts`.
     pub fn count_in(&mut self, counts: Box<dyn FileCounts>) {
         self.counts = Some(counts);
@@ -470,8 +537,15 @@ impl UploadManager {
             self.ban(ip, now, "asked again too often");
             return None;
         }
+        let told = client_reasks::Ping::decode(ping, version).ok();
         if let Some(client) = self.waiting.get_mut(&user_hash) {
             client.last_ask = now;
+            if let Some(told) = told {
+                client.told = Told {
+                    complete_sources: (version > 2).then_some(told.complete_sources),
+                    has_part: told.parts.parts.contains(&true),
+                };
+            }
         }
         // Our shared files are complete.
         let parts = (version > 3).then_some(PartStatus::COMPLETE);
@@ -1048,6 +1122,18 @@ impl UploadManager {
         if trusted && let Some(credit) = self.credits.get(&user_hash) {
             self.analyzer.seed_from_credits(user_hash, credit.uploaded, credit.downloaded, now_unix);
         }
+        let request = session.told(&file);
+        let parts = request.and_then(|request| request.parts.as_ref());
+        let told = Told {
+            complete_sources: request.and_then(|request| request.complete_sources),
+            has_part: parts.is_some_and(|parts| parts.parts.contains(&true)),
+        };
+        let claims_all = parts.is_some_and(PartStatus::claims_all);
+        if claims_all || self.standings.get(&user_hash).is_some_and(|standing| standing.complete.contains(&file)) {
+            self.analyzer.record_file_faker(user_hash, trusted, now_unix);
+        } else {
+            self.analyzer.record_honest_request(&user_hash, now_unix);
+        }
         let holds_slot = self.slots.iter().any(|slot| slot.client.user_hash == user_hash);
         if self.waiting.get(&user_hash).is_some_and(|client| client.ip != ip)
             || self.slots.iter().any(|slot| slot.client.user_hash == user_hash && slot.client.ip != ip)
@@ -1068,6 +1154,7 @@ impl UploadManager {
             // Already uploading to it, maybe over a new connection or for another file.
             slot.link = link;
             slot.client.file = file;
+            slot.client.told = told;
             if let Some(session) = self.sessions.get_mut(&link) {
                 session.link().set_timeout(SLOT_TIMEOUT);
                 session.accept();
@@ -1083,6 +1170,7 @@ impl UploadManager {
                 client.last_ask = now;
                 client.link = Some(link);
                 client.file = file;
+                client.told = told;
                 client.trusted = trusted;
                 if needs_restore {
                     client.wait_restored = true;
@@ -1139,6 +1227,7 @@ impl UploadManager {
             last_ask: now,
             trusted,
             hello: peer_hello,
+            told,
         };
         if immediate_slot {
             self.open(client, link, now);
@@ -1290,7 +1379,7 @@ impl UploadManager {
         let trusted = self.sessions.get(&slot.link).map_or(slot.client.trusted, UploadSession::is_trusted);
         if slot.sent > 0 {
             self.requests.productive(Key { ip: slot.client.ip, port: slot.client.port });
-            self.analyzer.record_upload_bytes(slot.client.user_hash, trusted, slot.sent, false, unix_now());
+            self.analyzer.record_upload_bytes(slot.client.user_hash, trusted, slot.sent, slot.partial, unix_now());
         } else {
             self.analyzer.record_failed_upload(slot.client.user_hash, trusted, unix_now());
         }
@@ -1345,6 +1434,7 @@ impl UploadManager {
         slot.client.file = file.hash;
         slot.reading = true;
         slot.reading_size = file.size;
+        slot.partial = file.parts.is_some();
         let length = block.end.saturating_sub(block.start);
         // A client tells in its hello which version of compression it takes.
         let compress =
@@ -1579,6 +1669,7 @@ impl UploadManager {
             budget: (self.settings.slot_speed_kibps > 0).then_some(0),
             reading: false,
             reading_size: 0,
+            partial: false,
             requested: false,
             idle_since: now,
         });
@@ -1803,7 +1894,8 @@ impl<'a> Scoring<'a> {
         }
         let waited = client.waited(self.now).as_secs_f64();
         let ratio = self.manager.credits.ratio(&client.user_hash, trusted);
-        let behavior = self.manager.analyzer.score_factor(&client.user_hash, trusted, false);
+        let needed = self.manager.has_something_for_us(&client.user_hash);
+        let behavior = self.manager.analyzer.score_factor(&client.user_hash, trusted, needed);
         waited * ratio * behavior * f64::from(self.factor(&client.file)) / 10.0
     }
 

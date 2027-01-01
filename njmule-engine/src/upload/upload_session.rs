@@ -12,7 +12,7 @@ use crate::files::file_types;
 use crate::files::hash::ed2k;
 use crate::files::shared_files::{SharedFile, SharedFiles};
 use crate::peer::peer_link::LinkHandle;
-use crate::protocol::ed2k::client_messages::{self, FileName, RequestParts};
+use crate::protocol::ed2k::client_messages::{self, FileName, NameRequest, RequestParts};
 use crate::protocol::ed2k::file_description;
 use crate::protocol::ed2k::file_entry::FileEntry;
 use crate::protocol::ed2k::hello::{self, Hello};
@@ -163,6 +163,8 @@ pub struct UploadSession {
     flooded: bool,
     // The files whose comment the client heard, or would have: once a connection.
     commented: HashSet<[u8; 16]>,
+    // What the client told of the file it asked for last.
+    told: Option<NameRequest>,
 }
 
 impl UploadSession {
@@ -180,6 +182,7 @@ impl UploadSession {
             trusted: false,
             flooded: false,
             commented: HashSet::new(),
+            told: None,
         }
     }
 
@@ -191,6 +194,11 @@ impl UploadSession {
 
     pub fn user_hash(&self) -> [u8; 16] {
         self.peer.user_hash
+    }
+
+    /// What the client told of `file` as it asked for it.
+    pub fn told(&self, file: &[u8; 16]) -> Option<&NameRequest> {
+        self.told.as_ref().filter(|told| told.file == *file)
     }
 
     pub fn link(&self) -> &LinkHandle {
@@ -284,7 +292,9 @@ impl UploadSession {
                 }
             }
             (protocol::EDONKEY, client::REQUESTFILENAME) => {
-                let hash = client_messages::file_of(packet)?;
+                let request = NameRequest::decode(packet)?;
+                let hash = request.file;
+                self.told = Some(request);
                 if let Some(file) = self.lookup(&hash, find) {
                     self.name(hash);
                     self.send_or_log((FileName { file: hash, name: file.name }).encode());

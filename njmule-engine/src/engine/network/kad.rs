@@ -159,6 +159,17 @@ impl KadSide {
         self.running.as_ref().map_or(0, |running| running.node.public_ip())
     }
 
+    pub(super) fn is_connected(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| running.node.is_connected())
+    }
+
+    /// Looks for the clients that have `file`, which come as [`KadEvent::Sources`].
+    pub(super) fn find_sources(&mut self, file: [u8; 16], size: u64) {
+        if let Some(running) = &mut self.running {
+            running.node.find_sources(file, size);
+        }
+    }
+
     /// The client UDP port; 0 while Kad does not run.
     pub(super) fn udp_port(&self) -> u16 {
         self.running.as_ref().map_or(0, |running| running.socket.port())
@@ -1156,7 +1167,10 @@ impl Network {
                     );
                     self.search_effects(effects);
                 }
-                KadEvent::Sources { file, sources } => self.kad_sources_found(&file, &sources),
+                KadEvent::Sources { file, sources } => {
+                    self.kad_counted(&file, sources.iter().map(|source| source.user_hash));
+                    self.kad_sources_found(&file, &sources);
+                }
                 KadEvent::Notes { file, notes } => self.kad.notes.found(&file, notes),
                 KadEvent::NotesEnded { file } => {
                     let filter = self.comment_filter();

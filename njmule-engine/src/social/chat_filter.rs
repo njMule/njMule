@@ -21,6 +21,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the client wrote spam, and we never wrote to it.
+    pub fn is_spammer(&self) -> bool {
+        self.spammer
+    }
+
     /// We wrote to the client.
     pub fn wrote(&mut self) {
         self.wrote = true;

@@ -11,7 +11,7 @@ use std::time::Duration;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 
-use super::{Network, PeerEvent};
+use super::{Network, PeerEvent, unix_now};
 use crate::api::engine_event::EngineEvent;
 use crate::net::tcp_connector;
 use crate::peer::peer_link::{self, LinkEvent, LinkId};
@@ -141,6 +141,10 @@ impl Network {
         }
         for event in self.messaging.take_events() {
             self.publish(match event {
+                ChatEvent::Spam { user_hash, proven } => {
+                    self.uploads.analyzer_mut().record_chat_spam(user_hash, proven, unix_now());
+                    continue;
+                }
                 ChatEvent::Received(from, text) => EngineEvent::MessageReceived {
                     address: from.address.to_string(),
                     user_hash: from.user_hash,

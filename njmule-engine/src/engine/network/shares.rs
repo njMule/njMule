@@ -26,7 +26,7 @@ use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::share_exclude::ShareExcludeFilter;
 use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, SavedTrees, Sharing};
-use crate::files::source_availability::SourceAvailability;
+use crate::files::source_availability::{Lookup, SourceAvailability};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
 use crate::upload::power_share::{self, PowerShareFileMode, PowerSharePolicy, PowerShareState};
@@ -608,13 +608,7 @@ impl Network {
     /// Recomputes which shared files are actively PowerShared under the current preferences and
     /// source availability observations.
     pub(super) fn refresh_power_share(&mut self) {
-        let prefs = self.preferences();
-        let policy = PowerSharePolicy::from_raw(
-            prefs.power_share,
-            prefs.power_share_slot_percent,
-            prefs.power_share_stop_copies,
-            &prefs.power_share_keywords,
-        );
+        let policy = self.power_share_policy();
         self.uploads.set_power_share_slot_percent(policy.slot_percent);
         let now = Instant::now();
         let mut active = HashSet::new();
@@ -640,10 +634,71 @@ impl Network {
         *self.shares.power_share_active.lock().unwrap_or_else(PoisonError::into_inner) = active;
     }
 
-    /// Records a server-reported complete source count if `hash` is among our shared files.
-    pub(super) fn note_server_complete_sources(&mut self, hash: [u8; 16], complete: u32) {
+    fn power_share_policy(&self) -> PowerSharePolicy {
+        let prefs = self.preferences();
+        PowerSharePolicy::from_raw(
+            prefs.power_share,
+            prefs.power_share_slot_percent,
+            prefs.power_share_stop_copies,
+            &prefs.power_share_keywords,
+        )
+    }
+
+    /// Follows, while any file may be PowerShared, how many clients have the files asked for: as those that ask tell,
+    /// and as the networks count for the files it decides about, the one most wait for first.
+    pub(super) fn follow_availability(&mut self) {
+        let policy = self.power_share_policy();
+        if !self.shares.power_share.is_in_use(&policy) {
+            return;
+        }
+        let now = Instant::now();
+        let mut wanted = Vec::new();
+        for (hash, requesters) in self.uploads.requesters() {
+            let Some(file) = self.shared_files.get(&hash) else {
+                continue;
+            };
+            self.shares.availability.record_local(hash, requesters.complete_sources(), requesters.partial, now);
+            let sent = self.shared_files.statistics(&hash).total_transferred;
+            if self.shares.power_share.is_automatic(&hash, &file.name, file.size, sent, &policy) {
+                wanted.push((requesters.count, hash));
+            }
+        }
+        wanted.sort_unstable_by(|one, other| other.cmp(one));
+        let files: Vec<[u8; 16]> = wanted.into_iter().map(|(_, hash)| hash).collect();
+        let server = self.session.id().is_some() && self.searches.may_look_up();
+        let kad = self.kad.is_connected();
+        if let Some(lookup) = self.shares.availability.next_lookup(&files, server, kad, now) {
+            self.look_up_sources(lookup);
+        }
+        self.refresh_power_share();
+    }
+
+    fn look_up_sources(&mut self, lookup: Lookup) {
+        let Some(size) = self.shared_files.get(&lookup.file).map(|file| file.size) else {
+            return;
+        };
+        if lookup.server {
+            let mut effects = Vec::new();
+            let session = &mut self.session;
+            self.searches.look_up(lookup.file, |packet| session.send(packet), &mut effects);
+            self.search_effects(effects);
+        }
+        if lookup.kad {
+            self.kad.find_sources(lookup.file, size);
+        }
+    }
+
+    /// The server counts `total` sources of a file, `complete` of them with all of it: kept for a file we share.
+    pub(super) fn server_counted(&mut self, hash: [u8; 16], complete: u32, total: u32) {
         if self.shared_files.get(&hash).is_some() {
-            self.shares.availability.record_server(hash, complete, Instant::now());
+            self.shares.availability.record_server(hash, complete, total, Instant::now());
+        }
+    }
+
+    /// Kad found clients that have a file we share.
+    pub(super) fn kad_counted(&mut self, hash: &[u8; 16], publishers: impl Iterator<Item = [u8; 16]>) {
+        for user_hash in publishers {
+            self.shares.availability.record_kad(hash, user_hash);
         }
     }
 

@@ -187,6 +187,8 @@ pub fn max_power_share_slots(target_slots: usize, slot_percent: u32, normal_wait
 struct AutoDecision {
     active: bool,
     changed_at: Instant,
+    // Made before anyone told how many clients have the file: the first count decides anew.
+    guessed: bool,
 }
 
 /// Tracks per-file overrides and automatic hysteresis transitions.
@@ -253,6 +255,36 @@ impl PowerShareState {
         self.auto.retain(|hash, _| shared.contains(hash));
     }
 
+    fn effective_mode(&self, hash: &[u8; 16], policy: &PowerSharePolicy) -> PowerShareFileMode {
+        match self.mode(hash) {
+            PowerShareFileMode::Default => match policy.global {
+                PowerShareGlobal::Off => PowerShareFileMode::Off,
+                PowerShareGlobal::Auto => PowerShareFileMode::Auto,
+                PowerShareGlobal::On => PowerShareFileMode::On,
+            },
+            explicit => explicit,
+        }
+    }
+
+    /// Whether any file may be PowerShared.
+    pub fn is_in_use(&self, policy: &PowerSharePolicy) -> bool {
+        policy.global != PowerShareGlobal::Off || !self.overrides.is_empty()
+    }
+
+    /// Whether how many clients have the file decides if it is PowerShared.
+    pub fn is_automatic(
+        &self,
+        hash: &[u8; 16],
+        file_name: &str,
+        file_size: u64,
+        total_transferred: u64,
+        policy: &PowerSharePolicy,
+    ) -> bool {
+        self.effective_mode(hash, policy) == PowerShareFileMode::Auto
+            && !stop_copies_reached(file_size, total_transferred, policy.stop_copies)
+            && policy.matches_keywords(file_name)
+    }
+
     /// Evaluates whether `hash` is currently actively PowerShared under `policy`.
     #[allow(clippy::too_many_arguments)]
     pub fn evaluate(
@@ -265,14 +297,7 @@ impl PowerShareState {
         policy: &PowerSharePolicy,
         now: Instant,
     ) -> bool {
-        let effective = match self.mode(&hash) {
-            PowerShareFileMode::Default => match policy.global {
-                PowerShareGlobal::Off => PowerShareFileMode::Off,
-                PowerShareGlobal::Auto => PowerShareFileMode::Auto,
-                PowerShareGlobal::On => PowerShareFileMode::On,
-            },
-            explicit => explicit,
-        };
+        let effective = self.effective_mode(&hash, policy);
         match effective {
             PowerShareFileMode::Off | PowerShareFileMode::Default => {
                 self.auto.remove(&hash);
@@ -283,16 +308,15 @@ impl PowerShareState {
                 true
             }
             PowerShareFileMode::Auto => {
-                if stop_copies_reached(file_size, total_transferred, policy.stop_copies)
-                    || !policy.matches_keywords(file_name)
-                {
-                    self.auto.insert(hash, AutoDecision { active: false, changed_at: now });
+                if !self.is_automatic(&hash, file_name, file_size, total_transferred, policy) {
+                    self.auto.insert(hash, AutoDecision { active: false, changed_at: now, guessed: false });
                     return false;
                 }
-                match self.auto.get(&hash).copied() {
+                let guessed = complete_sources.is_none();
+                match self.auto.get(&hash).copied().filter(|prev| !prev.guessed || guessed) {
                     None => {
                         let active = complete_sources.is_some_and(|c| c <= AUTO_ON_MAX_COMPLETE);
-                        self.auto.insert(hash, AutoDecision { active, changed_at: now });
+                        self.auto.insert(hash, AutoDecision { active, changed_at: now, guessed });
                         active
                     }
                     Some(prev) => {
@@ -305,7 +329,7 @@ impl PowerShareState {
                             complete_sources.is_some_and(|c| c <= AUTO_ON_MAX_COMPLETE)
                         };
                         if next != prev.active {
-                            self.auto.insert(hash, AutoDecision { active: next, changed_at: now });
+                            self.auto.insert(hash, AutoDecision { active: next, changed_at: now, guessed });
                         }
                         next
                     }

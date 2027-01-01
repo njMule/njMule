@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
+use data_encoding::HEXUPPER;
 use indexmap::IndexMap;
 
 use crate::api::search_result::{self, Origin, SearchResult};
@@ -32,6 +33,8 @@ use crate::util::ipv4;
 
 /// How long to wait for the connected server before giving up on it.
 pub const SERVER_WAIT: Duration = Duration::from_secs(50);
+/// How long to wait for the count of sources: servers answer at once, or do not take such a search.
+pub const LOOKUP_WAIT: Duration = Duration::from_secs(10);
 /// Pace of the UDP queries of a global search.
 pub const GLOBAL_INTERVAL: Duration = Duration::from_millis(750);
 /// Time left for UDP answers after the last query.
@@ -155,10 +158,20 @@ pub struct SearchManager {
     // Searches the connected server has yet to answer, in the order we asked: its answers carry no search id, so a
     // late answer must not land in the search asked after it. Ended ones stay to keep the order.
     server_queue: VecDeque<u64>,
+    // The files whose sources the server is asked to count, aside from the searches, by their place in the queue.
+    lookups: HashMap<u64, [u8; 16]>,
     // The last search sent to the server, the only one whose results it can continue.
     server_search: Option<u64>,
     // No UDP socket: global searches ask no other server.
     no_udp: bool,
+}
+
+/// What the server answered when asked to count the sources of a file: nothing when it does not know it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LookedUp {
+    pub file: [u8; 16],
+    pub sources: u32,
+    pub complete: u32,
 }
 
 impl SearchManager {
@@ -304,7 +317,28 @@ impl SearchManager {
         self.end(search, effects);
     }
 
-    /// Results from the connected server, for the oldest search it has yet to answer.
+    /// Whether the server can be asked to count sources without getting in the way of a search: none waits for its
+    /// answer, nor may ask it for more results.
+    pub fn may_look_up(&self) -> bool {
+        self.server_queue.is_empty() && !self.searches.values().any(|search| search.more_available)
+    }
+
+    /// Asks the connected server to count the sources of `file`; its answer comes with [`Self::server_results`].
+    pub fn look_up(&mut self, file: [u8; 16], send: impl FnOnce(Packet) -> bool, effects: &mut Vec<Effect>) -> bool {
+        let expression = SearchExpr::keyword(&format!("ed2k::{}", HEXUPPER.encode(&file)));
+        let sent = self.may_look_up() && server_messages::search_request(&expression, true).is_ok_and(send);
+        if sent {
+            let number = self.next_number();
+            let token = self.token();
+            self.lookups.insert(number, file);
+            self.server_queue.push_back(number);
+            effects.push(Effect::After(LOOKUP_WAIT, Timer { search: number, kind: TimerKind::ServerSilent, token }));
+        }
+        sent
+    }
+
+    /// Results from the connected server, for the oldest search it has yet to answer, or for the count of sources
+    /// returned.
     pub fn server_results(
         &mut self,
         files: &[FileEntry],
@@ -313,19 +347,22 @@ impl SearchManager {
         connected: Option<Address>,
         spam: &mut dyn SpamRater,
         effects: &mut Vec<Effect>,
-    ) {
-        let Some(number) = self.server_queue.pop_front() else {
-            return;
-        };
+    ) -> Option<LookedUp> {
+        let number = self.server_queue.pop_front()?;
+        if let Some(file) = self.lookups.remove(&number) {
+            let found = files.iter().find(|entry| entry.hash == file)?;
+            return Some(LookedUp { file, sources: found.sources(), complete: found.complete_sources() });
+        }
         let Some(search) = self.searches.get_mut(&number) else {
             tracing::debug!("Dropping the server's answer to an ended search");
-            return;
+            return None;
         };
         // Its wait is over.
         search.server_token = search.server_token.wrapping_add(1);
         search.more_available = more;
         self.merge(number, files, None, spam, effects);
         self.after_server(number, servers, connected, effects);
+        None
     }
 
     /// A UDP answer from the server at `ip`; ignored unless an open global search asked it. The server is counted with
@@ -350,6 +387,7 @@ impl SearchManager {
     /// Ends the server and global searches when the server connection is lost; Kad searches go on.
     pub fn server_lost(&mut self, effects: &mut Vec<Effect>) {
         self.server_queue.clear();
+        self.lookups.clear();
         let open: Vec<u64> =
             self.searches.iter().filter(|(_, search)| search.scope != Scope::Kad).map(|(number, _)| *number).collect();
         for search in open {
@@ -359,6 +397,10 @@ impl SearchManager {
 
     /// A timer of a search went off.
     pub fn timer(&mut self, timer: Timer, servers: &ServerList, connected: Option<Address>, effects: &mut Vec<Effect>) {
+        if self.lookups.remove(&timer.search).is_some() {
+            self.server_queue.retain(|queued| *queued != timer.search);
+            return;
+        }
         let Some(search) = self.searches.get(&timer.search) else {
             return;
         };

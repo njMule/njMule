@@ -23,6 +23,9 @@ pub const MISC1_AICH_SHIFT: u32 = 29;
 pub const MISC1_UNICODE: u32 = 1 << 28;
 pub const MISC1_UDP_VERSION_SHIFT: u32 = 24;
 pub const MISC1_DATA_COMPRESSION: u32 = 1 << 20;
+/// The version of the requests for files it takes: from 1 with the parts the asker has, from 2 with the complete sources
+/// it knows too.
+pub const MISC1_EXTENDED_REQUESTS_SHIFT: u32 = 8;
 pub const MISC1_NO_VIEW_SHARED_FILES: u32 = 1 << 2;
 
 // Feature bits of the second options tag.

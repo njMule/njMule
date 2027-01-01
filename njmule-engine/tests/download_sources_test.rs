@@ -25,7 +25,7 @@ use njmule_engine::api::download_info::{DownloadInfo, DownloadPriority, Download
 use njmule_engine::api::ed2k_link::{FileLink, Source};
 use njmule_engine::api::file_comment::FileComment;
 use njmule_engine::config::obfuscation_mode::ObfuscationMode;
-use njmule_engine::download::download_manager::{self, CALLBACK_WAIT, DownloadEvent, KadSource, MIN_REASK};
+use njmule_engine::download::download_manager::{self, Behaviour, CALLBACK_WAIT, DownloadEvent, KadSource, MIN_REASK};
 use njmule_engine::download::download_manager::{REASK_INTERVAL, UDP_REASK_LEAD};
 use njmule_engine::download::download_queue::SPACE_CHECK;
 use njmule_engine::files::hash::aich_recovery;
@@ -42,6 +42,7 @@ use njmule_engine::protocol::ed2k::source_exchange as exchange;
 use njmule_engine::protocol::io::PacketWriter;
 use njmule_engine::protocol::packet::opcodes::{client, client_udp, extended};
 use njmule_engine::protocol::packet::{Packet, protocol};
+use njmule_engine::upload::client_analyzer::SourceStanding;
 use rand::rngs::StdRng;
 use rand::{RngExt, SeedableRng};
 use scripted_source::{Link, ScriptedSource, WAIT};
@@ -1031,6 +1032,15 @@ impl Sources {
         assert_eq!(seen.reported_name.as_deref(), Some(name));
     }
 
+    async fn then_it_behaved_as(&self, expected: &[Behaviour]) {
+        let told = self.run(|lab| lab.manager.take_behaviours()).await;
+        assert_eq!(told, expected.iter().map(|behaviour| (PEER, *behaviour)).collect::<Vec<_>>());
+    }
+
+    async fn then_its_standing_is(&self, standing: SourceStanding) {
+        assert_eq!(self.run(|lab| lab.manager.standings()).await, [(PEER, standing)].into());
+    }
+
     async fn then_each_part_is_known_at_sources(&self, sources: u32) {
         let hash = self.hash;
         let known = self.run(move |lab| lab.manager.download(&hash).unwrap().parts.sources).await;
@@ -1559,6 +1569,23 @@ async fn should_let_downloads_wait_while_the_disk_is_short_of_space() {
 }
 
 #[tokio::test]
+async fn should_tell_that_a_source_ended_a_slot_without_sending_anything() {
+    let mut sources = Sources::new();
+    sources.given_the_data(random(5000, 3));
+    sources.given_a_source(0, 0).await;
+    sources.given_the_manager();
+    sources.given_a_download_of_the_data_from_the_source("data.bin").await;
+    sources.given_the_source_gave_us_a_slot().await;
+    sources.given_the_whole_file_asked_for().await;
+
+    sources.given_the_source_ended_our_slot().await;
+
+    sources.then_it_behaved_as(&[Behaviour::FailedDownload]).await;
+    let standing = SourceStanding { needed: true, complete: vec![sources.hash] };
+    sources.then_its_standing_is(standing).await;
+}
+
+#[tokio::test]
 async fn should_ask_a_source_that_ends_our_slot_for_the_same_blocks_and_fail_a_file_that_cannot_be_moved_until_resumed()
 {
     let mut sources = Sources::new();
@@ -1872,6 +1899,7 @@ async fn should_drop_a_source_that_says_over_udp_it_no_longer_has_the_file() {
 
     sources.then_the_download_has_sources(0).await;
     sources.then_each_part_is_known_at_sources(0).await;
+    sources.then_it_behaved_as(&[Behaviour::LostFile(sources.hash)]).await;
 }
 
 fn ack(rank: u32) -> Packet {

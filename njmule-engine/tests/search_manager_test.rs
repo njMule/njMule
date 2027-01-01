@@ -19,8 +19,8 @@ use njmule_engine::protocol::packet::opcodes::{server, server_udp};
 use njmule_engine::protocol::tag::{Tag, TagName, file_tag, server_tag};
 use njmule_engine::search::search_expr::SearchExpr;
 use njmule_engine::search::search_manager::{
-    self, Effect, GLOBAL_RESULTS, KadSearches, MAX_MORE_REQUESTS, MAX_RESULTS, Scope, SearchManager, SpamRater,
-    StartError, TimerKind,
+    self, Effect, GLOBAL_RESULTS, KadSearches, LookedUp, MAX_MORE_REQUESTS, MAX_RESULTS, Scope, SearchManager,
+    SpamRater, StartError, TimerKind,
 };
 use njmule_engine::search::search_parser;
 use njmule_engine::server::server_list::{Address, Priority, ServerList};
@@ -160,7 +160,16 @@ impl Searching {
         )
     }
 
-    fn answer(&mut self, files: &[FileEntry], more: bool) {
+    fn look_up(&mut self, file: [u8; 16]) -> bool {
+        let sent = &mut self.sent;
+        let send = |packet| {
+            sent.push(packet);
+            true
+        };
+        self.manager.look_up(file, send, &mut self.effects)
+    }
+
+    fn answer(&mut self, files: &[FileEntry], more: bool) -> Option<LookedUp> {
         self.manager.server_results(
             files,
             more,
@@ -168,7 +177,7 @@ impl Searching {
             self.connected.clone(),
             &mut self.rater,
             &mut self.effects,
-        );
+        )
     }
 
     fn udp_answer(&mut self, from: u32, files: &[FileEntry]) {
@@ -886,6 +895,47 @@ fn should_ignore_the_timers_of_an_ended_search() {
     searching.fire(TimerKind::Query);
 
     assert_eq!(searching.effects.len(), told);
+}
+
+#[test]
+fn should_count_the_sources_of_a_file_aside_from_a_search_started_meanwhile() {
+    let mut searching = Searching::new(&[]);
+    let counted = file(1, "rare.iso", 1000, 4);
+    assert!(searching.look_up(counted.hash));
+    searching.start(Scope::Server);
+
+    let looked_up = searching.answer(std::slice::from_ref(&counted), false);
+    let searched = searching.answer(&[file(2, "ubuntu.iso", 1000, 1)], false);
+
+    assert_eq!(looked_up, Some(LookedUp { file: counted.hash, sources: 4, complete: counted.complete_sources() }));
+    assert_eq!(searched, None);
+    assert_eq!(searching.results().iter().map(|result| result.name.as_str()).collect::<Vec<_>>(), ["ubuntu.iso"]);
+}
+
+#[test]
+fn should_not_count_sources_while_a_search_needs_the_server() {
+    for answered in [false, true] {
+        let mut searching = Searching::new(&[]);
+        searching.start(Scope::Server);
+        if answered {
+            // It may be asked for more.
+            searching.answer(&[file(2, "ubuntu.iso", 1000, 1)], true);
+        }
+
+        assert!(!searching.look_up([1; 16]), "answered: {answered}");
+    }
+}
+
+#[test]
+fn should_give_the_next_answer_to_the_search_when_the_server_never_counts() {
+    let mut searching = Searching::new(&[]);
+    searching.look_up([1; 16]);
+    searching.fire(TimerKind::ServerSilent);
+    searching.start(Scope::Server);
+
+    searching.answer(&[file(2, "ubuntu.iso", 1000, 1)], false);
+
+    assert_eq!(searching.results().len(), 1);
 }
 
 #[test]

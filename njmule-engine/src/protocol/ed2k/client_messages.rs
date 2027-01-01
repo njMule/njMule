@@ -38,6 +38,25 @@ pub fn file_of(packet: &Packet) -> Result<[u8; 16], DecodeError> {
     packet.reader().hash16()
 }
 
+/// OP_REQUESTFILENAME: a file asked for, with what the asker tells of it when we take extended requests: the parts it
+/// has of it, a count of zero when it has none, and the complete sources it knows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NameRequest {
+    pub file: [u8; 16],
+    pub parts: Option<PartStatus>,
+    pub complete_sources: Option<u32>,
+}
+
+impl NameRequest {
+    pub fn decode(packet: &Packet) -> Result<Self, DecodeError> {
+        let mut input = packet.reader();
+        let file = input.hash16()?;
+        let parts = if input.remaining() >= 2 { Some(PartStatus::read(&mut input)?) } else { None };
+        let complete_sources = if input.remaining() >= 2 { Some(u32::from(input.u16()?)) } else { None };
+        Ok(Self { file, parts, complete_sources })
+    }
+}
+
 /// OP_REQFILENAMEANSWER: the name the uploader gives the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileName {
@@ -83,6 +102,11 @@ impl PartStatus {
 
     pub fn has(&self, part: usize) -> bool {
         self.parts.get(part).copied().unwrap_or(false)
+    }
+
+    /// Whether the client that asks for the file tells that it has every part of it.
+    pub fn claims_all(&self) -> bool {
+        !self.parts.is_empty() && self.parts.iter().all(|has| *has)
     }
 
     /// The protocol's layout: a u16 count, then the flags eight parts a byte, lowest bit first.
