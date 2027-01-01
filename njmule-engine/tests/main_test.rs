@@ -616,6 +616,17 @@ fn should_exit_cleanly_while_control_stdin_stays_open_and_log_stopping() {
     assert!(logs.contains("Stopping njMule"), "expected 'Stopping njMule' in logs:\n{logs}");
 }
 
+#[test]
+fn should_listen_to_later_starts_once_it_says_that_it_runs() {
+    let mut lab = Lab::new();
+    lab.given_a_profile_without_networks();
+    lab.given_an_instance_started_with_control(&["--config-dir", &lab.dir_str()]);
+
+    lab.when_a_later_start_comes_as_soon_as_the_instance_prints("njmule-control ");
+
+    lab.then_the_instance_took_the_later_start();
+}
+
 #[cfg(unix)]
 #[test]
 fn should_exit_with_143_and_log_stopping_on_sigterm() {
@@ -724,11 +735,14 @@ struct Lab {
     out: String,
     err: String,
     running: Option<Running>,
+    later_start_taken: bool,
 }
 
 impl Lab {
     fn new() -> Self {
-        Self { dir: tempfile::tempdir().unwrap(), exit_code: -1, out: String::new(), err: String::new(), running: None }
+        let dir = tempfile::tempdir().unwrap();
+        let (out, err) = (String::new(), String::new());
+        Self { dir, exit_code: -1, out, err, running: None, later_start_taken: false }
     }
 
     fn dir_str(&self) -> String {
@@ -833,6 +847,17 @@ impl Lab {
         self.err = String::from_utf8_lossy(&output.stderr).into_owned();
     }
 
+    // Waits without pausing, to come before whatever the instance does next.
+    fn when_a_later_start_comes_as_soon_as_the_instance_prints(&mut self, text: &str) {
+        let buf = Arc::clone(&self.running.as_ref().unwrap().out_buf);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !buf.lock().unwrap().contains(text) {
+            assert!(Instant::now() < deadline, "timed out waiting for {text:?}");
+            thread::yield_now();
+        }
+        self.later_start_taken = LinkHandoff::deliver::<&str>(&self.dir.path().join("config"), &[]);
+    }
+
     fn when_the_file_is_hashed(&mut self, name: &str) {
         let path = self.dir.path().join(name).to_string_lossy().into_owned();
         self.when_run_with(&["--hash", &path]);
@@ -844,6 +869,10 @@ impl Lab {
         self.exit_code = code;
         self.out = out;
         self.err = err;
+    }
+
+    fn then_the_instance_took_the_later_start(&self) {
+        assert!(self.later_start_taken);
     }
 
     fn then_the_exit_code_is(&self, expected: i32) {
