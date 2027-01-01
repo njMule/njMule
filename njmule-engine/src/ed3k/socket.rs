@@ -36,6 +36,7 @@ use crate::ed3k::obfs::{
 };
 use crate::ed3k::transport::{DemuxResult, HostGroup, ObfsUdpRouter};
 use crate::net::shared_port::{Guest, GuestPort};
+use crate::net::udp_route::{self, UdpRoute};
 
 // The IPv6 minimum MTU without the IP and UDP headers: no datagram of ours is larger while the path is unknown.
 const MAX_DATAGRAM: usize = 1_232;
@@ -110,12 +111,15 @@ impl Way {
         }
     }
 
-    async fn send(&self, to: SocketAddr, datagram: &[u8]) -> io::Result<()> {
+    // A port of our own sends along `route`.
+    async fn send(&self, to: SocketAddr, datagram: &[u8], route: &UdpRoute) -> io::Result<()> {
         match self {
             Self::None => Ok(()),
             Self::Own { v4, v6 } => {
-                if let Some(port) = if to.is_ipv4() { v4 } else { v6 } {
-                    port.send_to(datagram, to).await?;
+                if let Some(port) = if to.is_ipv4() { v4 } else { v6 }
+                    && let Some((target, data)) = udp_route::leaving(port, route, to, datagram)?
+                {
+                    port.send_to(&data, target).await?;
                 }
                 Ok(())
             }
@@ -136,6 +140,8 @@ pub(crate) struct ObfsSocket {
     net: NetworkId,
     own_obf_id: [u8; 12],
     way: Mutex<Way>,
+    // How the datagrams of a port of our own travel: through the relay of a proxy, if the user has one.
+    route: Mutex<UdpRoute>,
     router: Mutex<ObfsUdpRouter>,
     dialled: Mutex<HashMap<SocketAddr, Dialled>>,
     shaper: Mutex<Shaper>,
@@ -214,6 +220,7 @@ impl ObfsSocket {
             net,
             own_obf_id: own.obf_id(),
             way: Mutex::default(),
+            route: Mutex::default(),
             router: Mutex::new(ObfsUdpRouter::new(net, own)),
             dialled: Mutex::default(),
             shaper: Mutex::default(),
@@ -252,7 +259,23 @@ impl ObfsSocket {
     }
 
     pub(crate) fn speaks(&self, ipv6: bool) -> bool {
-        self.local_addr(ipv6).is_some()
+        // The relay of a proxy carries IPv4 alone.
+        self.local_addr(ipv6).is_some() && (!ipv6 || self.is_direct())
+    }
+
+    fn is_direct(&self) -> bool {
+        match &*lock(&self.way) {
+            Way::Guest(port) => port.is_direct(),
+            Way::None | Way::Own { .. } => matches!(*lock(&self.route), UdpRoute::Direct),
+        }
+    }
+
+    pub(crate) fn set_route(&self, route: UdpRoute) {
+        *lock(&self.route) = route;
+    }
+
+    fn route(&self) -> UdpRoute {
+        lock(&self.route).clone()
     }
 
     /// Takes the answers of the node we dial at `address`; false while another node is dialled or connected there.
@@ -510,10 +533,10 @@ fn bound(address: SocketAddr) -> io::Result<UdpSocket> {
 
 async fn write(socket: Weak<ObfsSocket>, mut leaving: mpsc::Receiver<Datagram>) {
     while let Some((to, datagram)) = leaving.recv().await {
-        let Some(way) = socket.upgrade().map(|socket| lock(&socket.way).clone()) else {
+        let Some((way, route)) = socket.upgrade().map(|socket| (lock(&socket.way).clone(), socket.route())) else {
             return;
         };
-        if let Err(e) = way.send(to, &datagram).await {
+        if let Err(e) = way.send(to, &datagram, &route).await {
             tracing::trace!("Cannot send an ed3k datagram to {to}: {e}");
         }
     }
@@ -535,7 +558,9 @@ impl Arriving {
         loop {
             match port.recv_from(&mut buffer).await {
                 Ok((length, from)) => {
+                    let route = self.socket.upgrade().map(|socket| socket.route()).unwrap_or_default();
                     if let Some(datagram) = buffer.get(..length)
+                        && let Some((from, datagram)) = route.incoming(from, datagram)
                         && !(self.blocked)(from.ip())
                     {
                         self.datagram(from, datagram);

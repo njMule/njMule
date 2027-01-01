@@ -47,6 +47,7 @@ use crate::ed3k::wire::{
     ErrorCode, FileRequest, Frame, KadKind, KadRequest, Punch, ReachTest, Relay, SlotOffer, caps, frame_type,
 };
 use crate::net::shared_port::GuestPort;
+use crate::net::udp_route::UdpRoute;
 use crate::search::search_expr::SearchExpr;
 use crate::util::instants;
 
@@ -91,6 +92,8 @@ pub struct Start {
     pub blocked: Blocked,
     /// How node lists are fetched, if they may be.
     pub fetch: Option<Fetch>,
+    /// How the datagrams of a port of its own travel at first: held while a proxy is asked to relay them.
+    pub route: UdpRoute,
 }
 
 impl Start {
@@ -107,6 +110,7 @@ impl Start {
             host,
             blocked,
             fetch,
+            route: UdpRoute::Direct,
         }
     }
 }
@@ -333,6 +337,7 @@ impl Ed3kSession {
             declared_open: start.declared_open,
         };
         let node = Node::open(key, settings, &start.blocked)?;
+        node.set_route(start.route);
         let index = Arc::new(IndexNodes::new(node.clone()));
         let dht = Arc::new(Dht::new(node.clone(), index.clone(), start.router));
         let relays = Arc::new(Relays::new(node.clone(), dht.clone(), start.relay_patience));
@@ -416,6 +421,16 @@ impl Handle {
     /// The address listened on, of the first family there is.
     pub fn local_addr(&self) -> Option<SocketAddr> {
         self.core.node.local_addr(false).or_else(|| self.core.node.local_addr(true))
+    }
+
+    /// What puts a port of its own on a route, for a keeper of the route.
+    pub fn router(&self) -> impl Fn(UdpRoute) + Send + Sync + 'static {
+        let node = Arc::downgrade(&self.core.node);
+        move |route| {
+            if let Some(node) = node.upgrade() {
+                node.set_route(route);
+            }
+        }
     }
 
     /// Whether the node listens at `port` by itself.

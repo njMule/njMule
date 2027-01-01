@@ -27,6 +27,7 @@ use crate::ed3k::tls::{self, Expected, Keeping, Tls};
 use crate::ed3k::transport::{BudgetDecision, CloseCode, ConnectionBudget, HostGroup, IDLE_TIMEOUT, SiteGroup};
 use crate::ed3k::wire::{ErrorCode, Frame, Hello, caps, decode_endpoint, encode_endpoint, frame_type};
 use crate::net::shared_port::GuestPort;
+use crate::net::udp_route::UdpRoute;
 use crate::util::instants;
 
 /// How long a dial may take, its `Hello` included.
@@ -350,6 +351,11 @@ impl Node {
     pub fn share(&self, port: GuestPort) {
         self.port.share(port);
         self.moved();
+    }
+
+    /// Has the datagrams of a port of its own travel along `route` from now on.
+    pub fn set_route(&self, route: UdpRoute) {
+        self.socket.set_route(route);
     }
 
     /// Listens at the addresses it was opened with, at another `port`.

@@ -12,3 +12,4 @@ Experimental support for the **ed3k network** (wire version 1, off by default), 
   as downloads.
 - Options under **Connection**, a card on the **Network** screen, UPnP forwarding of the port, and
   `GET /api/v1/ed3k`, `POST /api/v1/ed3k/nodes` and `POST /api/v1/ed3k/migrate-hash`.
+- With a SOCKS 5 proxy, its datagrams go through the UDP relay of the proxy, as those of eD2K and Kad do.

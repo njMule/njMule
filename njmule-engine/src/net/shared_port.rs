@@ -89,8 +89,9 @@ impl GuestPort {
         self.address
     }
 
-    pub fn is_open(&self) -> bool {
-        self.socket.strong_count() > 0
+    /// Whether the datagrams go straight to the network, over IPv6 too.
+    pub fn is_direct(&self) -> bool {
+        matches!(self.sharing.route(), UdpRoute::Direct)
     }
 
     /// Hands the datagrams of `guest` to it from now on, in place of another one.

@@ -67,6 +67,10 @@ impl Running {
 }
 
 fn start(host: Host, open: bool) -> Running {
+    start_on(host, open, UdpRoute::Direct)
+}
+
+fn start_on(host: Host, open: bool, route: UdpRoute) -> Running {
     let directory = TempDir::new().unwrap();
     let start = Start {
         binds: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
@@ -75,6 +79,7 @@ fn start(host: Host, open: bool) -> Running {
         declared_open: open,
         enough_contacts: 1,
         relay_patience: Duration::ZERO,
+        route,
         ..Start::public(directory.path(), vec![], host, Arc::new(|_| false), None)
     };
     let session = Ed3kSession::start(start, Limits::default(), 100).unwrap();
@@ -230,6 +235,49 @@ async fn should_download_from_a_node_behind_a_router_while_behind_another() {
 
     test.then_it_has_the_file().await;
     test.stop().await;
+}
+
+/// A node on a port of its own, whose datagrams a proxy relays.
+struct ProxiedTest {
+    open: Running,
+    proxied: Running,
+    proxy: FakeSocks5Proxy,
+}
+
+impl ProxiedTest {
+    async fn given_a_node_held_until_its_proxy_answers() -> Self {
+        let open = start(idle(), true);
+        let proxied = start_on(idle(), false, UdpRoute::Held);
+        proxied.session.import_nodes(&open.link()).unwrap();
+        Self { open, proxied, proxy: FakeSocks5Proxy::start() }
+    }
+
+    async fn given_it_reaches_nobody(&self) {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(self.open.status().wire_received, 0);
+    }
+
+    async fn when_the_proxy_relays(&self) {
+        let way = Socks5Udp::associate(&self.proxy.settings(), None, Duration::from_secs(5)).await.unwrap();
+        self.proxied.session.router()(UdpRoute::Through(Arc::new(way)));
+        self.proxied.session.import_nodes(&self.open.link()).unwrap();
+    }
+
+    async fn then_it_is_connected_through_the_proxy(&self) {
+        until("it is connected", || async { self.proxied.status().contacts == 1 }).await;
+        let relayed = format!("relay to {}", self.open.session.local_addr().unwrap());
+        assert!(self.proxy.seen().contains(&relayed));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn should_send_nothing_but_through_the_relay_of_its_proxy() {
+    let test = ProxiedTest::given_a_node_held_until_its_proxy_answers().await;
+    test.given_it_reaches_nobody().await;
+
+    test.when_the_proxy_relays().await;
+
+    test.then_it_is_connected_through_the_proxy().await;
 }
 
 // ---- what a relay and a leaf answer
