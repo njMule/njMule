@@ -39,7 +39,7 @@ use crate::kad::uint128::UInt128;
 use crate::net::relay_keeper::{Level, RelayKeeper};
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
-use crate::peer::buddy_link::{self, BuddyAction, BuddyLink};
+use crate::peer::buddy_link::{self, BuddyAction, BuddyLink, Relay};
 use crate::peer::buddy_relay_budget::{BuddyRelayBudget, RelayRequest};
 use crate::peer::nat_traversal::{NatTraversal, Request};
 use crate::peer::peer_greetings;
@@ -50,6 +50,8 @@ use crate::protocol::ed2k::hello::Hello;
 use crate::protocol::ed2k::low_id_messages::{Callback, DirectCallbackRequest, UdpCheckRequest};
 use crate::protocol::ed2k::nat_traversal_messages::{OPTION_QUIC, OPTION_UTP};
 use crate::protocol::ed2k::server_messages::LOW_ID_LIMIT;
+use crate::protocol::ed2k::server_nat_messages::BuddyClaim;
+use crate::protocol::ed2k::source_exchange::BuddyOffer;
 use crate::protocol::packet::opcodes::{client, client_udp, extended};
 use crate::protocol::packet::{Packet, frame_limits, protocol};
 use crate::search::search_expr::SearchExpr;
@@ -157,6 +159,11 @@ impl KadSide {
         self.running.as_ref().map_or(0, |running| running.node.public_ip())
     }
 
+    /// The client UDP port; 0 while Kad does not run.
+    pub(super) fn udp_port(&self) -> u16 {
+        self.running.as_ref().map_or(0, |running| running.socket.port())
+    }
+
     pub(super) fn awaited_connections(&self) -> Vec<u32> {
         self.running.as_ref().map(|running| running.node.awaited_connections()).unwrap_or_default()
     }
@@ -201,6 +208,8 @@ pub(super) struct Calling<'a> {
     pub(super) banned: &'a dyn Fn(u32) -> bool,
     // The IP filter.
     pub(super) blocked: &'a dyn Fn(u32) -> bool,
+    // The server finds us reachable, whatever Kad does.
+    pub(super) high_id: bool,
     // Firewalled sources are met through the routers: we have a low ID and traverse them.
     pub(super) through_routers: bool,
     // Our public address as the server or Kad saw it, 0 when unknown.
@@ -238,6 +247,9 @@ impl KadLink for KadFinding<'_> {
             && self.meets_through_routers(source)
         {
             return self.rendezvous(traversal, source, &route, buddy_id, file);
+        }
+        if self.node.is_firewalled() && !self.calling.high_id {
+            return false;
         }
         if let Some(buddy_id) = route.buddy_id {
             let buddy = kad_node::Buddy {
@@ -287,7 +299,9 @@ impl KadLink for KadFinding<'_> {
 
 impl KadFinding<'_> {
     fn meets_through_routers(&self, source: &KadSource) -> bool {
-        self.calling.through_routers && source.crypt_options & OPTION_UTP != 0 && self.node.is_firewalled()
+        self.calling.through_routers
+            && source.crypt_options & (OPTION_UTP | OPTION_QUIC) != 0
+            && self.node.is_firewalled()
     }
 
     // The connection, when it opens, comes as a callback would, through the greetings.
@@ -310,7 +324,7 @@ impl KadFinding<'_> {
         let announced = self.node.announced_udp_port();
         let asking = traversal.rendezvous(Request {
             target: ipv4::socket_address(ip, route.udp_port),
-            target_hash: user_hash,
+            target_hash: Some(user_hash),
             buddy: ipv4::socket_address(route.buddy_ip, route.buddy_port),
             buddy_id,
             file: *file,
@@ -461,6 +475,10 @@ impl Network {
             self.kad.port_taken = 0;
         }
         let reachable = Arc::new(AtomicBool::new(false));
+        let introducers = Arc::clone(&self.introducers);
+        socket.take_servers(Arc::new(move |ip| {
+            introducers.lock().unwrap_or_else(PoisonError::into_inner).get(&ip).copied()
+        }));
         let traversal = self.start_traversal(&socket, &reachable);
         self.shared.announce_traversal(traversal.is_some());
         self.kad.running = Some(Running { socket, node, publisher: KadPublisher::new(), relay, traversal, reachable });
@@ -501,7 +519,7 @@ impl Network {
         }
     }
 
-    fn traversal(&self) -> Option<Arc<NatTraversal>> {
+    pub(super) fn traversal(&self) -> Option<Arc<NatTraversal>> {
         self.kad.running.as_ref().and_then(|running| running.traversal.clone())
     }
 
@@ -527,7 +545,13 @@ impl Network {
 
     /// The UDP port of Kad; 0 while it does not run.
     pub(super) fn kad_udp_port(&self) -> u16 {
-        self.kad.running.as_ref().map_or(0, |running| running.socket.port())
+        self.kad.udp_port()
+    }
+
+    pub(super) fn send_on_client_port(&self, send: impl FnOnce(&KadSocket)) {
+        if let Some(running) = &self.kad.running {
+            send(&running.socket);
+        }
     }
 
     /// Marks the cached shared-file snapshot dirty after shared files were added, renamed or removed.
@@ -728,6 +752,7 @@ impl Network {
                 self.client_datagram(SocketAddr::from((Ipv4Addr::from(ip), port)), &packet);
             }
             Incoming::ClientOverIpv6 { from, packet } => self.client_datagram(from, &packet),
+            Incoming::Server { from, packet } => self.introducer_datagram(from, &packet),
         }
     }
 
@@ -743,7 +768,10 @@ impl Network {
             }
             client_udp::REASKCALLBACKUDP => {
                 if let SocketAddr::V4(v4) = from {
-                    self.buddies().relay_reask(u32::from(*v4.ip()), v4.port(), packet);
+                    let relay = self.buddies().relay_reask(u32::from(*v4.ip()), v4.port(), packet);
+                    if let (Relay::Refused(frame), Some(traversal)) = (relay, self.traversal()) {
+                        traversal.refuse(from, frame.id, frame.reason);
+                    }
                 }
             }
             client_udp::DIRECTCALLBACKREQ => {
@@ -900,6 +928,48 @@ impl Network {
             (0, 0)
         };
         self.shared.announce_buddy(ip, port);
+        let offer = self.our_buddy_offer();
+        self.uploads.set_buddy_offer(offer);
+    }
+
+    // Firewalled clients may have us as their buddy while both our ports are open and we have a slot left.
+    fn our_buddy_offer(&self) -> Option<BuddyOffer> {
+        let node = &self.kad.running.as_ref()?.node;
+        let serves = node.is_connected() && node.may_serve() && node.public_ip() != 0;
+        (serves && self.buddies().can_serve_another()).then(|| BuddyOffer {
+            ip: node.public_ip(),
+            tcp_port: self.shared.listen_port(),
+            kad_port: node.announced_udp_port(),
+        })
+    }
+
+    /// The client on `link`, asked for sources, offers to be our buddy: taken when nobody can reach us without one.
+    pub(super) fn buddy_offered(&self, link: &LinkHandle, hello: &Hello, offer: BuddyOffer) {
+        let Some(node) = self.kad.running.as_ref().map(|running| &running.node) else {
+            return;
+        };
+        if hello.client_id >= LOW_ID_LIMIT && node.wants_buddy() {
+            let buddy_id = node.our_buddy_id();
+            self.buddies().claim(link, hello, offer.kad_port, buddy_id);
+        }
+    }
+
+    /// The client on `link` claims the slot we offered, or answers our claim.
+    pub(super) fn buddy_claim(&mut self, link: &LinkHandle, hello: &Hello, packet: &Packet) {
+        match BuddyClaim::decode(packet) {
+            Ok(BuddyClaim::Claim(buddy_id)) => {
+                let eligible = (1..LOW_ID_LIMIT).contains(&hello.client_id)
+                    && hello.kad_port() != 0
+                    && self.kad.running.as_ref().is_some_and(|running| running.node.may_serve());
+                let answer = self.buddies().claimed(link, buddy_id, eligible);
+                tracing::debug!("{} claims a buddy slot: {answer:?}", link.remote());
+            }
+            Ok(answer) => {
+                self.buddies().claim_answered(link.id(), answer == BuddyClaim::Accept);
+                self.buddy_actions();
+            }
+            Err(e) => tracing::debug!("Bad buddy claim from {}: {e}", link.remote()),
+        }
     }
 
     /// The notes Kad gave on `file` so far, without those the comment filter leaves out.
@@ -1270,14 +1340,14 @@ fn callback_of(source: &kad_node::Source) -> Option<KadCallback> {
 }
 
 /// The sources found on Kad worth asking. A firewalled source can only connect to us: useless while we cannot be called
-/// back, unless we are both met through the routers, which takes its buddy and its uTP.
+/// back, unless we are both met through the routers, which takes its buddy and its uTP or QUIC.
 pub fn kept_kad_sources(found: &[kad_node::Source], callable: bool, traversing: bool) -> Vec<KadSource> {
     found
         .iter()
         .filter(|source| {
             !source.is_firewalled()
                 || callable
-                || (traversing && source.buddy.is_some() && source.connect_options & OPTION_UTP != 0)
+                || (traversing && source.buddy.is_some() && source.connect_options & (OPTION_UTP | OPTION_QUIC) != 0)
         })
         .map(|source| KadSource {
             address: SocketAddrV4::new(Ipv4Addr::from(source.ip), source.tcp_port),
@@ -1296,7 +1366,7 @@ pub fn kad_options(preferences: &Preferences) -> u8 {
 }
 
 // What the connection options of a callback request say of our obfuscation.
-fn callback_options(mode: ObfuscationMode) -> u8 {
+pub(super) fn callback_options(mode: ObfuscationMode) -> u8 {
     u8::try_from(crypt_options(mode) >> 7).unwrap_or(0)
 }
 

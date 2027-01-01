@@ -265,6 +265,8 @@ pub struct Harness {
     pub servers: ServerList,
     pub preferences: Preferences,
     pub keep_connected: bool,
+    /// Our client UDP port while firewalled clients are met through it.
+    pub traversal_port: u16,
     outcomes: mpsc::UnboundedReceiver<Outcome>,
     // Notices told but not yet looked at, and every notice told.
     told: VecDeque<Notice>,
@@ -279,6 +281,7 @@ impl Harness {
             servers: ServerList::default(),
             preferences: Preferences { obfuscation, ..Preferences::default() },
             keep_connected: false,
+            traversal_port: 0,
             outcomes,
             told: VecDeque::new(),
             seen: Vec::new(),
@@ -303,6 +306,7 @@ impl Harness {
             routes: &routes,
             user_hash: USER_HASH,
             listen_port: 4662,
+            traversal_port: self.traversal_port,
             keep_connected: self.keep_connected,
             notices: &mut notices,
         };

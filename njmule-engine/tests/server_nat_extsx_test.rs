@@ -2,45 +2,27 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Tests for server-assisted NAT traversal wire codecs (`ed2k-server`, Lugdunum, foreign callbacks,
-//! `PR_NAT`, `SERVER_NATT_KEEPALIVE` token/HMAC proof), `ServerNatCoordinator` path ordering /
-//! fallback / limits / split-NAT key IPs, `ExtSX` LowID route tags + buddy offers, `OP_BUDDYCLAIM`
-//! over TCP, and `0xB2` failure/handoff/echo/TLV extensions.
+//! `PR_NAT`, `SERVER_NATT_KEEPALIVE` token/HMAC proof), `OP_BUDDYCLAIM` and `0xB2` failure/handoff/echo/TLV extensions.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
-use std::time::{Duration, Instant};
+use std::net::{Ipv4Addr, Ipv6Addr, SocketAddrV4, SocketAddrV6};
 
 use njmule_engine::config::obfuscation_mode::ObfuscationMode;
-use njmule_engine::net::tcp_connection::TcpConnection;
-use njmule_engine::peer::buddy_link::BuddyLink;
-use njmule_engine::peer::peer_link::{self, Side};
-use njmule_engine::peer::server_nat_coordinator::{
-    ATTEMPT_TIMEOUT, ECHO_PRIORITY_WINDOW, ENDPOINT_STRETCH_TIMEOUT, FAILED_TARGET_COOLDOWN, FAILURE_FRAME_GAP,
-    FailureOutcome, KEY_IP_TTL, KeyIpSource, MAX_CONCURRENT_ATTEMPTS, NatPath, PathCapabilities, RETRY_LATER_COOLDOWN,
-    SERVER_KEEPALIVE_INTERVAL, ServerNatCoordinator, TARGET_PER_IP_GAP, crypt_compatible,
-};
-use njmule_engine::protocol::ed2k::hello::{Hello, MOD_MISC_EXTENDED_SX, MOD_MISC_EXTXS_SKIPTAGS, Ours};
 use njmule_engine::protocol::ed2k::nat_traversal_messages::{
-    AddrEcho, FAIL_NO_SHARED_TRANSPORT, FAIL_NO_SUCH_BUDDY, FAIL_RATE_LIMITED, FailureFrame, HANDOFF_FLAG_ANSWER,
-    HANDOFF_FLAG_CAPS, Handoff, OPTION_QUIC, decode_rendezvous_ipv6_tlv, encode_rendezvous_ipv6_tlv,
+    AddrEcho, FAIL_RATE_LIMITED, FailureFrame, HANDOFF_FLAG_ANSWER, HANDOFF_FLAG_CAPS, Handoff, OPTION_QUIC,
+    decode_rendezvous_ipv6_tlv, encode_rendezvous_ipv6_tlv,
 };
-use njmule_engine::protocol::ed2k::server_messages::{
-    TCP_LOWID_HOLEPUNCH, TCP_NAT_PR_V4, TCP_NAT_PR_V6, TCP_NATT_EXTENSION,
-};
+use njmule_engine::protocol::ed2k::server_messages::{TCP_LOWID_HOLEPUNCH, TCP_NAT_PR_V4};
 use njmule_engine::protocol::ed2k::server_nat_messages::{
     BuddyClaim, BuddyRefuseReason, HolePunchFail, HolePunchInfo, HolePunchRequest, HolePunchRole, NatCallbackRequest,
     NatCallbackRequested, NatWake, PrNatMessage, ServerNatTags, ServerNattKeepAlive,
 };
-use njmule_engine::protocol::ed2k::source_exchange::{Answer, ExtendedAnswer, ExtendedSource, LowIdRoute, Source};
 use njmule_engine::protocol::io::{PacketWriter, StringEncoding};
 use njmule_engine::protocol::packet::opcodes::server;
-use njmule_engine::protocol::packet::{Packet, frame_limits, protocol};
+use njmule_engine::protocol::packet::{Packet, protocol};
 use njmule_engine::protocol::tag::tag_codec::write_ed2k_list;
 use njmule_engine::protocol::tag::{Ed2kTagFormat, Tag, TagName, server_tag};
-use njmule_engine::server::server_udp::ServerUdp;
-use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
 
 #[test]
 fn should_round_trip_ed2k_server_lugdunum_foreign_and_pr_nat_messages() {
@@ -117,10 +99,10 @@ fn should_round_trip_ed2k_server_lugdunum_foreign_and_pr_nat_messages() {
     write_ed2k_list(&mut out, &tags, Ed2kTagFormat::New, StringEncoding::Utf8).unwrap();
     let ident_pkt = Packet::written(protocol::EDONKEY, server::SERVERIDENT, out);
     let natt_tags = ServerNatTags::decode_from_server_ident(&ident_pkt).unwrap();
-    assert_eq!(natt_tags, ServerNatTags { token: Some(token), proof_required: true });
+    assert_eq!(natt_tags, ServerNatTags { token: Some(token), proof_required: true, registry_port: None });
     assert!(matches!(natt_tags.build_keepalive(hash_a, 7), ServerNattKeepAlive::Proof { counter: 7, .. }));
     assert!(matches!(
-        ServerNatTags { token: Some(token), proof_required: false }.build_keepalive(hash_a, 1),
+        ServerNatTags { token: Some(token), ..ServerNatTags::default() }.build_keepalive(hash_a, 1),
         ServerNattKeepAlive::Token { .. }
     ));
     assert!(matches!(ServerNatTags::default().build_keepalive(hash_a, 1), ServerNattKeepAlive::Plain(_)));
@@ -238,379 +220,9 @@ fn should_round_trip_failure_handoff_echo_and_ipv6_tlv() {
     assert_eq!(decode_rendezvous_ipv6_tlv(&block), None);
 }
 
-#[test]
-fn should_encode_and_decode_extsx_lowid_routes_relay_safety_and_buddy_offer() {
-    let file = [0x12u8; 16];
-    let buddy_id = [0x7Eu8; 16];
-    let peer_v6: Ipv6Addr = "2001:4860:4860::1".parse().unwrap();
-    let buddy_v6: Ipv6Addr = "2001:4860:4860::2".parse().unwrap();
-
-    // Hello advertises MOD_MISC_EXTXS_SKIPTAGS (bit 5) alongside MOD_MISC_EXTENDED_SX.
-    let hello = Hello::of(
-        [1u8; 16],
-        100,
-        4662,
-        &Ours { nick: "nj", udp_port: 4672, kad_port: 4672, misc_options1: 0, misc_options2: 0 },
-        0,
-        0,
-    )
-    .with_ipv6(&peer_v6);
-    assert!(hello.supports_extended_source_exchange());
-    assert!(hello.supports_extxs_skiptags());
-    assert_eq!(hello.mod_misc_options() & (MOD_MISC_EXTENDED_SX | MOD_MISC_EXTXS_SKIPTAGS), 0x21);
-
-    let ext_only = Hello::of(
-        [2u8; 16],
-        100,
-        4662,
-        &Ours { nick: "nj", udp_port: 4672, kad_port: 4672, misc_options1: 0, misc_options2: 0 },
-        0,
-        0,
-    )
-    .with_extended_source_exchange()
-    .with_router_traversal();
-    assert!(ext_only.supports_extxs_skiptags());
-    assert!(ext_only.supports_quic_traversal());
-
-    let low_source_relayable = ExtendedSource {
-        source: Source {
-            ip: 0,
-            low_id: 98_765,
-            port: 4662,
-            server_ip: u32::from(Ipv4Addr::new(198, 51, 100, 10)),
-            server_port: 4661,
-            user_hash: None,
-            crypt_options: 0,
-            ipv6: Some(peer_v6),
-        },
-        route: Some(LowIdRoute {
-            direct_ip: u32::from(Ipv4Addr::new(198, 51, 100, 20)),
-            udp_port: 4672,
-            kad_port: 4673,
-            buddy_ip: u32::from(Ipv4Addr::new(198, 51, 100, 30)),
-            buddy_ipv6: Some(buddy_v6),
-            buddy_udp_port: 5672,
-            buddy_id: Some(buddy_id),
-            relayable_buddy_id: true,
-        }),
-    };
-
-    // Unverified buddy_id (relayable_buddy_id == false) MUST NOT be written on the wire.
-    let low_source_unrelayable = ExtendedSource {
-        source: Source {
-            ip: 0,
-            low_id: 54_321,
-            port: 4662,
-            server_ip: 0,
-            server_port: 0,
-            user_hash: None,
-            crypt_options: 0,
-            ipv6: None,
-        },
-        route: Some(LowIdRoute {
-            buddy_ip: u32::from(Ipv4Addr::new(198, 51, 100, 31)),
-            buddy_udp_port: 5673,
-            buddy_id: Some([0xEEu8; 16]),
-            relayable_buddy_id: false,
-            ..LowIdRoute::default()
-        }),
-    };
-
-    let answer = ExtendedAnswer {
-        file,
-        sources: vec![low_source_relayable, low_source_unrelayable],
-        buddy_offer_kad_port: Some(4672),
-    };
-    let packet = answer.encode().unwrap();
-
-    // Decoded from a bit-5 peer: relayable_buddy_id preserved on entry 0; entry 1 has no buddy_id on wire.
-    let decoded = ExtendedAnswer::decode(&packet, true).unwrap();
-    assert_eq!(decoded.file, file);
-    assert_eq!(decoded.buddy_offer_kad_port, Some(4672));
-    assert_eq!(decoded.sources.len(), 2);
-    assert_eq!(decoded.sources[0].source.low_id, 98_765);
-    assert!(decoded.sources[0].source.is_low_id());
-    let r0 = decoded.sources[0].route.unwrap();
-    assert_eq!(r0.direct_ip, u32::from(Ipv4Addr::new(198, 51, 100, 20)));
-    assert_eq!((r0.udp_port, r0.kad_port), (4672, 4673));
-    assert_eq!(r0.buddy_ipv6, Some(buddy_v6));
-    assert_eq!(r0.buddy_id, Some(buddy_id));
-    assert!(r0.relayable_buddy_id);
-
-    let r1 = decoded.sources[1].route.unwrap();
-    assert_eq!(r1.buddy_id, None);
-    assert!(!r1.relayable_buddy_id);
-
-    // Decoded from a non-bit-5 peer: buddy_id is NOT marked relayable.
-    let decoded_untrusted = ExtendedAnswer::decode(&packet, false).unwrap();
-    assert!(!decoded_untrusted.sources[0].route.unwrap().relayable_buddy_id);
-
-    // Plain Answer::decode_extended omits the trailing buddy-offer record and normalizes htonl(LowID).
-    let plain = Answer::decode_extended(&packet).unwrap();
-    assert_eq!(plain.sources.len(), 2);
-    assert_eq!(plain.sources[0].low_id, 98_765);
-    assert_eq!(plain.sources[1].low_id, 54_321);
-}
-
-#[test]
-fn should_order_paths_fallback_enforce_limits_and_track_split_nat_key_ips() {
-    // 1. Ordered path selection
-    let all_caps = PathCapabilities {
-        same_server_flags: TCP_LOWID_HOLEPUNCH | TCP_NAT_PR_V4 | TCP_NAT_PR_V6 | TCP_NATT_EXTENSION,
-        same_server_lugdunum: true,
-        foreign_server_natt: true,
-        has_kad_buddy: true,
-        has_direct_udp: true,
-    };
-    assert_eq!(
-        all_caps.ordered_paths(),
-        vec![
-            NatPath::Ed2kServer,
-            NatPath::PrNat,
-            NatPath::Lugdunum,
-            NatPath::ForeignCallback,
-            NatPath::KadBuddy,
-            NatPath::DirectUdp,
-        ]
-    );
-
-    // 2. Crypt compatibility
-    assert!(crypt_compatible(ObfuscationMode::Disabled, 0x01));
-    assert!(!crypt_compatible(ObfuscationMode::Disabled, 0x05));
-    assert!(crypt_compatible(ObfuscationMode::Supported, 0x05));
-    assert!(crypt_compatible(ObfuscationMode::Requested, 0x00));
-    assert!(!crypt_compatible(ObfuscationMode::Required, 0x00));
-    assert!(crypt_compatible(ObfuscationMode::Required, 0x01));
-
-    // 3. Fallback before endpoint, timeout stretching after endpoint, cooldowns & limits
-    let mut coord = ServerNatCoordinator::new();
-    let t0 = Instant::now();
-    let peer = [0x44u8; 16];
-    let caps = PathCapabilities {
-        same_server_flags: TCP_LOWID_HOLEPUNCH | TCP_NAT_PR_V4,
-        has_kad_buddy: true,
-        ..PathCapabilities::default()
-    };
-    assert_eq!(coord.start_requester(peer, &caps, t0), Some(NatPath::Ed2kServer));
-    assert_eq!(coord.active_count(), 1);
-
-    // Path 0 fails before endpoint -> falls back to PrNat.
-    assert_eq!(
-        coord.report_failure(&peer, None, t0 + Duration::from_secs(2)),
-        FailureOutcome::Fallback(NatPath::PrNat)
-    );
-    assert_eq!(coord.active_attempt(&peer).unwrap().current_path(), Some(NatPath::PrNat));
-
-    // Timeout on PrNat without endpoint -> falls back to KadBuddy.
-    let poll = coord.poll_timeouts(t0 + Duration::from_secs(2) + ATTEMPT_TIMEOUT);
-    assert_eq!(poll.fallbacks, vec![(peer, NatPath::KadBuddy)]);
-    assert!(poll.failed.is_empty());
-
-    // Failure frame reason 2 (rate limited) on final path -> RetryLater (10 min cooldown).
-    let t_end = t0 + Duration::from_secs(50);
-    assert_eq!(coord.report_failure(&peer, Some(FAIL_RATE_LIMITED), t_end), FailureOutcome::RetryLater);
-    assert_eq!(coord.start_requester(peer, &caps, t_end + Duration::from_secs(60)), None);
-    assert_eq!(
-        coord.start_requester(peer, &caps, t_end + RETRY_LATER_COOLDOWN + Duration::from_secs(1)),
-        Some(NatPath::Ed2kServer)
-    );
-
-    // Endpoint arrives -> stretches deadline to 25 s; FAIL_NO_SHARED_TRANSPORT ends session immediately.
-    let t_ep = t_end + RETRY_LATER_COOLDOWN + Duration::from_secs(40);
-    assert!(coord.endpoint_arrived(&peer, SocketAddr::from(([198, 51, 100, 9], 4672)), t_ep));
-    assert_eq!(coord.active_attempt(&peer).unwrap().deadline, t_ep + ENDPOINT_STRETCH_TIMEOUT);
-    assert_eq!(
-        coord.report_failure(&peer, Some(FAIL_NO_SHARED_TRANSPORT), t_ep + Duration::from_secs(1)),
-        FailureOutcome::FailedSession
-    );
-    assert_eq!(coord.start_requester(peer, &caps, t_ep + RETRY_LATER_COOLDOWN), None);
-
-    // 4. Target admission, per-IP 5 s gap, 30 min failed-target cooldown, and failure frame rate limit (3 s)
-    let peer_t = [0x55u8; 16];
-    let peer_t2 = [0x56u8; 16];
-    let ip_t = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 50));
-    assert!(coord.admit_target(peer_t, ip_t, NatPath::Ed2kServer, None, t0));
-    assert!(!coord.admit_target(peer_t2, ip_t, NatPath::Ed2kServer, None, t0 + Duration::from_secs(2)));
-    assert!(coord.admit_target(peer_t2, ip_t, NatPath::Ed2kServer, None, t0 + TARGET_PER_IP_GAP));
-    assert!(coord.mark_connected(&peer_t2, t0 + TARGET_PER_IP_GAP + Duration::from_secs(1)));
-
-    // Target failure -> 30 min cooldown.
-    let poll_t = coord.poll_timeouts(t0 + ATTEMPT_TIMEOUT);
-    assert_eq!(poll_t.failed, vec![peer_t]);
-    assert!(!coord.admit_target(
-        peer_t,
-        ip_t,
-        NatPath::Ed2kServer,
-        None,
-        t0 + ATTEMPT_TIMEOUT + Duration::from_secs(60)
-    ));
-    assert!(coord.admit_target(
-        peer_t,
-        ip_t,
-        NatPath::Ed2kServer,
-        None,
-        t0 + ATTEMPT_TIMEOUT + FAILED_TARGET_COOLDOWN + Duration::from_secs(1)
-    ));
-    assert!(coord.mark_connected(&peer_t, t0 + ATTEMPT_TIMEOUT + FAILED_TARGET_COOLDOWN + Duration::from_secs(2)));
-
-    // Failure frame rate-limit (1 per addr / 3 s) & FAIL_NO_SUCH_BUDDY.
-    let addr = SocketAddr::from(([198, 51, 100, 88], 4672));
-    assert!(coord.allow_failure_frame(addr, t0));
-    assert!(!coord.allow_failure_frame(addr, t0 + Duration::from_secs(1)));
-    assert!(coord.allow_failure_frame(addr, t0 + FAILURE_FRAME_GAP));
-    assert_eq!(FAIL_NO_SUCH_BUDDY, 3);
-
-    // 5. Concurrency cap (MAX_CONCURRENT_ATTEMPTS = 32)
-    let mut cap_coord = ServerNatCoordinator::new();
-    for i in 0..MAX_CONCURRENT_ATTEMPTS {
-        let mut h = [0u8; 16];
-        h[0] = (i + 1) as u8;
-        assert!(cap_coord.start_requester(h, &caps, t0).is_some());
-    }
-    assert_eq!(cap_coord.start_requester([0xFFu8; 16], &caps, t0), None);
-
-    // 6. Keepalive cadence & proof counter
-    let token = [0x99u8; 16];
-    coord.set_server_nat_tags(ServerNatTags { token: Some(token), proof_required: true });
-    let ka1 = coord.next_keepalive([0x11u8; 16], false, t0).unwrap();
-    assert!(ka1.verify_proof(&token));
-    assert!(coord.next_keepalive([0x11u8; 16], false, t0 + Duration::from_secs(5)).is_none());
-    let ka2 = coord.next_keepalive([0x11u8; 16], false, t0 + SERVER_KEEPALIVE_INTERVAL).unwrap();
-    assert!(ka2.verify_proof(&token));
-    assert_ne!(ka1, ka2);
-
-    // 7. Split TCP/UDP key IP priority (echo < 60 s beats server) & 1 h TTL
-    let our_ip_addr = Ipv4Addr::new(203, 0, 113, 1);
-    let our_ip = Some(our_ip_addr);
-    let split_srv = Ipv4Addr::new(203, 0, 113, 2);
-    let split_echo = Ipv4Addr::new(203, 0, 113, 3);
-    assert!(coord.record_key_ip(ip_t, split_srv, our_ip, KeyIpSource::Server, t0));
-    assert_eq!(coord.key_ip_for(ip_t, t0), Some(split_srv));
-    assert!(coord.record_key_ip(ip_t, split_echo, our_ip, KeyIpSource::PeerEcho, t0 + Duration::from_secs(5)));
-    assert_eq!(coord.key_ip_for(ip_t, t0 + Duration::from_secs(6)), Some(split_echo));
-    // Server update within 60 s of echo is ignored.
-    assert!(!coord.record_key_ip(ip_t, split_srv, our_ip, KeyIpSource::Server, t0 + Duration::from_secs(20)));
-    // Server update after 60 s is accepted.
-    assert!(coord.record_key_ip(
-        ip_t,
-        split_srv,
-        our_ip,
-        KeyIpSource::Server,
-        t0 + Duration::from_secs(5) + ECHO_PRIORITY_WINDOW
-    ));
-    // Expired after 1 h.
-    assert_eq!(coord.key_ip_for(ip_t, t0 + Duration::from_secs(5) + ECHO_PRIORITY_WINDOW + KEY_IP_TTL), None);
-    // Matching our public IP clears any override.
-    assert!(coord.record_key_ip(ip_t, split_srv, our_ip, KeyIpSource::Server, t0));
-    assert!(!coord.record_key_ip(ip_t, our_ip_addr, our_ip, KeyIpSource::Server, t0));
-    assert_eq!(coord.key_ip_for(ip_t, t0), None);
-}
-
 #[tokio::test]
-async fn should_handle_tcp_buddy_claim_accept_and_refuse_reasons() {
-    use njmule_engine::net::tcp_connection::FrameReader;
-
-    let clock = Instant::now();
-    let mut buddy = BuddyLink::new(Box::new(move || clock), Box::new(|_| false));
-    buddy.set_served_limit(1);
-
-    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0))).await.unwrap();
-    let addr = listener.local_addr().unwrap();
-
-    // Open connection #1
-    let (client1, server1) = tokio::join!(TcpStream::connect(addr), listener.accept());
-    let (c1_read, _c1_write) = client1.unwrap().into_split();
-    let mut reader1 = FrameReader::new(c1_read, None);
-    let (s1, s1_remote) = server1.unwrap();
-    let (s1_in, s1_out) = s1.into_split();
-    let (ev_tx, _ev_rx) = mpsc::unbounded_channel();
-    let link1 =
-        peer_link::start(1, TcpConnection::over(s1_in, s1_out, s1_remote, None, frame_limits::client), ev_tx.clone());
-    let ip1 = u32::from(Ipv4Addr::new(198, 51, 100, 1));
-
-    // Verify peer_link routes OP_BUDDYCLAIM to Side::Buddy.
-    assert_eq!(peer_link::side_of(&BuddyClaim::Claim([1u8; 16]).encode()), Side::Buddy);
-
-    // Not open -> NotEligible.
-    assert_eq!(
-        buddy.handle_tcp_buddy_claim(link1.clone(), ip1, BuddyClaim::Claim([1u8; 16]), false),
-        BuddyClaim::Refuse(BuddyRefuseReason::NotEligible)
-    );
-    let p_not_elig = tokio::time::timeout(Duration::from_secs(2), reader1.read_packet(&frame_limits::client))
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(BuddyClaim::decode(&p_not_elig).unwrap(), BuddyClaim::Refuse(BuddyRefuseReason::NotEligible));
-
-    // Open -> Accept.
-    assert_eq!(
-        buddy.handle_tcp_buddy_claim(link1.clone(), ip1, BuddyClaim::Claim([1u8; 16]), true),
-        BuddyClaim::Accept
-    );
-    let p_accept = tokio::time::timeout(Duration::from_secs(2), reader1.read_packet(&frame_limits::client))
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(BuddyClaim::decode(&p_accept).unwrap(), BuddyClaim::Accept);
-
-    // Same IP again -> AlreadyServed.
-    assert_eq!(
-        buddy.handle_tcp_buddy_claim(link1, ip1, BuddyClaim::Claim([2u8; 16]), true),
-        BuddyClaim::Refuse(BuddyRefuseReason::AlreadyServed)
-    );
-
-    // Different IP while limit (1) is full -> Busy.
-    let (client2, server2) = tokio::join!(TcpStream::connect(addr), listener.accept());
-    let (c2_read, _c2_write) = client2.unwrap().into_split();
-    let mut reader2 = FrameReader::new(c2_read, None);
-    let (s2, s2_remote) = server2.unwrap();
-    let (s2_in, s2_out) = s2.into_split();
-    let link2 = peer_link::start(2, TcpConnection::over(s2_in, s2_out, s2_remote, None, frame_limits::client), ev_tx);
-    assert_eq!(
-        buddy.handle_tcp_buddy_claim(
-            link2,
-            u32::from(Ipv4Addr::new(198, 51, 100, 2)),
-            BuddyClaim::Claim([3u8; 16]),
-            true
-        ),
-        BuddyClaim::Refuse(BuddyRefuseReason::Busy)
-    );
-    let p_busy = tokio::time::timeout(Duration::from_secs(2), reader2.read_packet(&frame_limits::client))
-        .await
-        .unwrap()
-        .unwrap()
-        .unwrap();
-    assert_eq!(BuddyClaim::decode(&p_busy).unwrap(), BuddyClaim::Refuse(BuddyRefuseReason::Busy));
-}
-
-#[tokio::test]
-async fn should_exchange_pr_nat_datagrams_over_server_udp() {
-    let (tx_a, mut rx_a) = mpsc::unbounded_channel();
-    let (tx_b, mut rx_b) = mpsc::unbounded_channel();
-    let udp_a = ServerUdp::open(0, tx_a).await.unwrap();
-    let udp_b = ServerUdp::open(0, tx_b).await.unwrap();
-    let addr_a = SocketAddr::from((Ipv4Addr::LOCALHOST, udp_a.port()));
-    let addr_b = SocketAddr::from((Ipv4Addr::LOCALHOST, udp_b.port()));
-
-    let reg = PrNatMessage::Register([0xABu8; 16]);
-    udp_a.send_pr_nat(addr_b, &reg).unwrap();
-    let (_from, pkt) = tokio::time::timeout(Duration::from_secs(2), rx_b.recv()).await.unwrap().unwrap();
-    assert_eq!(PrNatMessage::from_packet(&pkt).unwrap(), reg);
-
-    let ack = PrNatMessage::RegisterAckV4(SocketAddrV4::new(Ipv4Addr::new(198, 51, 100, 9), 4672));
-    udp_b.send_pr_nat(addr_a, &ack).unwrap();
-    let (_from2, pkt2) = tokio::time::timeout(Duration::from_secs(2), rx_a.recv()).await.unwrap().unwrap();
-    assert_eq!(PrNatMessage::from_packet(&pkt2).unwrap(), ack);
-
-    udp_a.close().await;
-    udp_b.close().await;
-}
-
-#[tokio::test]
-async fn should_handle_server_nat_notices_and_holepunch_request_over_session() {
-    use crate::scripted_server::{Harness, ScriptedServer, WAIT, connected};
+async fn should_handle_server_nat_notices_over_session() {
+    use crate::scripted_server::{Harness, ScriptedServer, connected};
     use njmule_engine::persist::format::server_met::Server;
     use njmule_engine::server::server_session::Notice;
 
@@ -621,12 +233,7 @@ async fn should_handle_server_nat_notices_and_holepunch_request_over_session() {
     harness.connect(Some(target));
     let _ = harness.until(connected).await;
 
-    // 1. Send LOWID_HOLEPUNCH_REQUEST (0x60) over live session.
-    assert!(harness.session.request_lowid_holepunch(99_999, 4672));
-    let req_pkt = server.next(server::LOWID_HOLEPUNCH_REQUEST, WAIT).await.unwrap();
-    assert_eq!(HolePunchRequest::decode(&req_pkt).unwrap(), HolePunchRequest { target_id: 99_999, udp_port: 4672 });
-
-    // 2. SERVERIDENT carrying ST_NATT_TOKEN & ST_NATT_PROOF emits Notice::ServerNatConfig.
+    // 1. SERVERIDENT carrying ST_NATT_TOKEN & ST_NATT_PROOF emits Notice::ServerNatConfig.
     let token = [0x42u8; 16];
     let tags = [
         Tag::Hash { name: TagName::id(server_tag::NATT_TOKEN), value: token },
@@ -639,7 +246,7 @@ async fn should_handle_server_nat_notices_and_holepunch_request_over_session() {
     let natt_notice = harness.until(|n| matches!(n, Notice::ServerNatConfig(_))).await;
     assert!(matches!(natt_notice, Notice::ServerNatConfig(t) if t.token == Some(token) && t.proof_required));
 
-    // 3. Server pushes 0x61, 0x62, 0x37, 0x46 -> matching Notices emitted.
+    // 2. Server pushes 0x61, 0x62, 0x37, 0x46 -> matching Notices emitted.
     let hp_info = HolePunchInfo {
         peer_ip: u32::from(Ipv4Addr::new(198, 51, 100, 7)),
         peer_tcp_port: 4662,
@@ -682,4 +289,50 @@ async fn should_handle_server_nat_notices_and_holepunch_request_over_session() {
         harness.until(|n| matches!(n, Notice::NatWake(_))).await,
         Notice::NatWake(got) if got == wake
     ));
+}
+
+#[tokio::test]
+async fn should_be_introduced_by_a_server_told_that_we_meet_firewalled_clients() {
+    for (traversal_port, introduced) in [(0, false), (4672, true)] {
+        let (server, mut harness) = given_a_session(12_345, TCP_LOWID_HOLEPUNCH, traversal_port).await;
+
+        let home = harness.session.introducer();
+
+        assert_eq!(home.is_some(), introduced);
+        assert!(home.is_none_or(|home| home.our_id == 12_345 && home.flags == TCP_LOWID_HOLEPUNCH));
+        assert!(home.is_none_or(|home| !home.took_callbacks), "the short form of the id");
+        harness.disconnect();
+        assert_eq!(harness.session.introducer(), None);
+        drop(server);
+    }
+}
+
+#[tokio::test]
+async fn should_need_no_introduction_with_a_high_id() {
+    let (_server, harness) = given_a_session(crate::scripted_server::HIGH_ID, TCP_LOWID_HOLEPUNCH, 4672).await;
+
+    let home = harness.session.introducer();
+
+    assert_eq!(home, None);
+}
+
+async fn given_a_session(
+    client_id: u32,
+    flags: u32,
+    traversal_port: u16,
+) -> (crate::scripted_server::ScriptedServer, crate::scripted_server::Harness) {
+    use crate::scripted_server::{Harness, ScriptedServer, connected};
+
+    let server = ScriptedServer::start(client_id, flags).await;
+    let mut harness = Harness::new(ObfuscationMode::Disabled);
+    harness.traversal_port = traversal_port;
+    let target = njmule_engine::persist::format::server_met::Server {
+        ip: u32::from(Ipv4Addr::LOCALHOST),
+        port: server.port(),
+        tags: Vec::new(),
+    };
+    harness.servers.add(target.clone());
+    harness.connect(Some(target));
+    let _ = harness.until(connected).await;
+    (server, harness)
 }

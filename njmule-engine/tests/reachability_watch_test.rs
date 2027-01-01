@@ -296,7 +296,16 @@ fn make_ctx<'a>(
     routes: &'a Routes,
     notices: &'a mut Vec<Notice>,
 ) -> Context<'a> {
-    Context { servers, preferences, routes, user_hash: [0xAB; 16], listen_port: 4662, keep_connected: true, notices }
+    Context {
+        servers,
+        preferences,
+        routes,
+        user_hash: [0xAB; 16],
+        listen_port: 4662,
+        traversal_port: 0,
+        keep_connected: true,
+        notices,
+    }
 }
 
 fn when_recheck_is_requested(

@@ -11,9 +11,11 @@ use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use njmule_engine::peer::nat_traversal::{NatTraversal, Opened, Request, RoutedConnection};
+use njmule_engine::peer::nat_traversal::{NatTraversal, Opened, Request, RoutedConnection, Told};
+use njmule_engine::peer::server_nat::Dials;
 use njmule_engine::protocol::ed2k::nat_traversal_messages::{
-    Caps, Forward, OPTION_QUIC, OPTION_UTP, Rendezvous, TRANSPORT_QUIC, TRANSPORT_UTP,
+    Caps, FAIL_NO_SHARED_TRANSPORT, FAIL_NO_SUCH_BUDDY, FRAME_QUIC, FRAME_UTP, FailureFrame, Forward, OPTION_QUIC,
+    OPTION_UTP, Rendezvous, TRANSPORT_QUIC, TRANSPORT_UTP,
 };
 use njmule_engine::protocol::io::PacketWriter;
 use njmule_engine::protocol::packet::opcodes::{client_udp, extended};
@@ -88,13 +90,87 @@ async fn should_ignore_the_capabilities_of_a_host_it_does_not_wait_for() {
 }
 
 #[tokio::test]
-async fn should_wait_for_nobody_after_a_rendezvous_without_utp_or_quic() {
+async fn should_refuse_a_rendezvous_without_utp_or_quic() {
     let test = Routers::new();
     test.given_two_firewalled_clients();
 
     test.when_the_target_hears_a_rendezvous_with(0);
 
-    test.then_the_target_sent_nothing();
+    test.then_the_target_only_sent(&[FailureFrame { id: TARGET_HASH, reason: FAIL_NO_SHARED_TRANSPORT }]);
+}
+
+#[tokio::test]
+async fn should_say_only_now_and_then_to_an_address_that_it_is_refused() {
+    let test = Routers::new();
+    test.given_two_firewalled_clients();
+
+    for _ in 0..3 {
+        test.when_the_target_hears_a_rendezvous_with(0);
+    }
+
+    test.then_the_target_only_sent(&[FailureFrame { id: TARGET_HASH, reason: FAIL_NO_SHARED_TRANSPORT }]);
+}
+
+#[tokio::test]
+async fn should_wait_no_longer_once_the_buddy_or_the_target_refuses() {
+    let refusals = [(buddy(), BUDDY_ID, true), (target(), TARGET_HASH, true), (target(), BUDDY_ID, false)];
+    for (from, id, over) in refusals {
+        let mut test = Routers::new();
+        test.given_two_firewalled_clients();
+        test.given_the_target_ignores_rendezvous();
+        test.given_the_requester_asked_for_a_rendezvous();
+
+        test.when_the_requester_is_refused_by(from, id);
+
+        test.then_the_rendezvous_is_over(over).await;
+    }
+}
+
+#[tokio::test]
+async fn should_connect_two_clients_a_server_told_of_each_other() {
+    let mut test = Routers::new();
+    test.given_two_firewalled_clients();
+
+    test.when_a_server_tells_both(Dials::First, Dials::Later);
+
+    test.then_the_requester_gets_a_connection(true).await;
+    test.then_the_target_says_hello_first_and_the_requester_waits().await;
+    test.then_bytes_cross_the_connection().await;
+}
+
+#[tokio::test]
+async fn should_connect_over_utp_a_client_that_knows_no_quic() {
+    let mut test = Routers::new();
+    test.given_two_firewalled_clients();
+    test.given_quic_does_not_get_through();
+
+    test.when_a_server_tells_both(Dials::First, Dials::Never);
+
+    test.then_the_requester_gets_a_connection(false).await;
+    test.then_the_target_says_hello_first_and_the_requester_waits().await;
+}
+
+#[tokio::test]
+async fn should_take_the_connection_of_the_side_the_server_has_open_it() {
+    for opens in [Dials::First, Dials::Later] {
+        let mut test = Routers::new();
+        test.given_two_firewalled_clients();
+
+        test.when_a_server_tells_both(Dials::Never, opens);
+
+        test.then_the_requester_gets_a_connection_from_the_target().await;
+    }
+}
+
+#[tokio::test]
+async fn should_not_connect_with_another_client_than_the_server_told_of() {
+    let mut test = Routers::new();
+    test.given_two_firewalled_clients();
+    test.given_quic_alone_gets_through();
+
+    test.when_a_server_tells_the_requester_of_another_client();
+
+    test.then_nothing_opens_within_seconds(5).await;
 }
 
 /// Both clients behind routers that let in only what comes from where they sent to; the buddy is reachable and passes
@@ -114,6 +190,8 @@ struct Wire {
     // What each side's router has sent to, by the side's address.
     sent_to: Mutex<HashMap<SocketAddr, HashSet<SocketAddr>>>,
     target_ignores: Mutex<bool>,
+    // The type of the frames that get lost.
+    dropped: Mutex<Option<u8>>,
     relayed: Mutex<Option<Rendezvous>>,
     // Every datagram, by sender.
     sent: Mutex<Vec<(SocketAddr, Packet)>>,
@@ -162,7 +240,7 @@ impl Routers {
         let requester_side = self.wire.side(requester()).unwrap();
         let asking = requester_side.rendezvous(Request {
             target: target(),
-            target_hash: TARGET_HASH,
+            target_hash: Some(TARGET_HASH),
             buddy: buddy(),
             buddy_id: BUDDY_ID,
             file: FILE,
@@ -171,6 +249,58 @@ impl Routers {
             has_quic: target_has_quic,
         });
         self.asked = Some(tokio::spawn(asking));
+    }
+
+    fn given_the_requester_asked_for_a_rendezvous(&mut self) {
+        self.when_the_requester_asks_for_a_rendezvous(false);
+    }
+
+    fn given_quic_does_not_get_through(&self) {
+        *self.wire.dropped.lock().unwrap() = Some(FRAME_QUIC);
+    }
+
+    fn given_quic_alone_gets_through(&self) {
+        *self.wire.dropped.lock().unwrap() = Some(FRAME_UTP);
+    }
+
+    fn when_the_requester_is_refused_by(&self, from: SocketAddr, id: [u8; 16]) {
+        let refusal = FailureFrame { id, reason: FAIL_NO_SUCH_BUDDY };
+        self.wire.side(requester()).unwrap().frame(from, &refusal.encode());
+    }
+
+    async fn then_the_rendezvous_is_over(&mut self, over: bool) {
+        let asked = tokio::time::timeout(Duration::from_secs(1), self.asked.as_mut().unwrap()).await;
+        assert_eq!(asked.is_ok_and(|asked| asked.unwrap().is_err()), over);
+    }
+
+    fn when_a_server_tells_both(&mut self, requester_opens: Dials, target_opens: Dials) {
+        let of_target = Told { at: target(), user_hash: Some(TARGET_HASH), asked: true, dials: requester_opens };
+        self.asked = Some(tokio::spawn(self.wire.side(requester()).unwrap().meet(of_target)));
+        let of_requester = Told { at: requester(), user_hash: None, asked: false, dials: target_opens };
+        tokio::spawn(self.wire.side(target()).unwrap().meet(of_requester));
+    }
+
+    fn when_a_server_tells_the_requester_of_another_client(&mut self) {
+        let of_another = Told { at: target(), user_hash: Some([0xEE; 16]), asked: true, dials: Dials::First };
+        self.asked = Some(tokio::spawn(self.wire.side(requester()).unwrap().meet(of_another)));
+        let of_requester = Told { at: requester(), user_hash: None, asked: false, dials: Dials::Never };
+        tokio::spawn(self.wire.side(target()).unwrap().meet(of_requester));
+    }
+
+    async fn then_the_requester_gets_a_connection_from_the_target(&mut self) {
+        let (side, _, hello_first) =
+            tokio::time::timeout(Duration::from_secs(20), self.opened.recv()).await.unwrap().unwrap();
+        let (other, _, other_first) =
+            tokio::time::timeout(Duration::from_secs(20), self.opened.recv()).await.unwrap().unwrap();
+        let told = HashSet::from([(side, hello_first), (other, other_first)]);
+        assert_eq!(told, HashSet::from([(requester(), true), (target(), false)]));
+        self.asked.take().unwrap().await.unwrap().unwrap();
+    }
+
+    fn then_the_target_only_sent(&self, expected: &[FailureFrame]) {
+        let sent = self.wire.sent.lock().unwrap();
+        let of_target = sent.iter().filter(|(from, _)| *from == target());
+        assert_eq!(of_target.map(|(_, packet)| FailureFrame::decode(packet).unwrap()).collect::<Vec<_>>(), expected);
     }
 
     async fn then_the_requester_gets_a_connection(&mut self, over_quic: bool) {
@@ -298,7 +428,9 @@ impl Wire {
             return;
         }
         if packet.protocol() == protocol::UDP_RESERVED_2 {
-            side.frame(from, packet);
+            if *self.dropped.lock().unwrap() != Some(packet.opcode()) {
+                side.frame(from, packet);
+            }
         } else if packet.protocol() == protocol::EMULE && packet.opcode() == client_udp::HOLEPUNCH {
             side.hole_punched(from);
         }

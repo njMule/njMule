@@ -39,6 +39,7 @@ use crate::kad::{kad_lower_case, uint128::UInt128};
 use crate::persist::atomic_files;
 use crate::persist::format::kad_index_files;
 use crate::persist::format::nodes_dat::{self, UdpKey};
+use crate::protocol::ed2k::nat_traversal_messages::OPTION_DIRECT_CALLBACK;
 use crate::protocol::io::{DecodeError, PacketReader, PacketWriter};
 use crate::protocol::kad::kad_messages::{self, Contact, Entry, Sender as SelfInfo};
 use crate::protocol::packet::Packet;
@@ -392,7 +393,6 @@ const DNS_PORT: u16 = 53;
 const LARGE_SOURCE: u64 = 4_290_048_000;
 // Connect option bits.
 const OBFUSCATION_REQUIRED: u8 = 0x04;
-const DIRECT_CALLBACK: u8 = 0x08;
 const ALL_ONES: UInt128 = UInt128(u128::MAX);
 // A firewalled node looks for a buddy a while after the start, when its state is known, then now and then.
 const FIND_BUDDY_FIRST: Duration = Duration::from_secs(5 * 60);
@@ -785,6 +785,22 @@ impl KadNode {
     /// Whether `buddy_id` is the one our buddy was found by: the complement of our id.
     pub fn is_our_buddy_id(&self, buddy_id: UInt128) -> bool {
         buddy_id ^ ALL_ONES == self.identity.id()
+    }
+
+    /// The id our buddy knows us by, big-endian: the complement of ours.
+    pub fn our_buddy_id(&self) -> [u8; 16] {
+        (self.identity.id() ^ ALL_ONES).to_big_endian()
+    }
+
+    /// Whether only a buddy makes us reachable. Callback requests to us cannot be obfuscated, so a node that requires
+    /// it cannot use one.
+    pub fn wants_buddy(&self) -> bool {
+        self.needs_buddy() && self.settings.connect_options() & OBFUSCATION_REQUIRED == 0
+    }
+
+    /// Whether firewalled nodes can reach us as their buddy: both our ports are open.
+    pub fn may_serve(&self) -> bool {
+        !self.is_firewalled() && !self.is_firewalled_udp() && self.udp_test.is_verified()
     }
 
     // Firewalled as other clients see us: neither Kad nor the server gives us a HighID.
@@ -1577,8 +1593,7 @@ impl KadNode {
         if lost {
             self.find_buddy = true;
         }
-        // Callback requests to us cannot be obfuscated, so a node that requires it cannot use a buddy.
-        if self.settings.connect_options() & OBFUSCATION_REQUIRED != 0 {
+        if !self.wants_buddy() {
             return;
         }
         if state == BuddyState::None
@@ -2188,9 +2203,7 @@ impl KadNode {
     fn buddy_requested(&mut self, peer: Peer, packet: &Packet) -> Result<(), DecodeError> {
         let request = kad_messages::FindBuddy::decode(packet)?;
         log_receiver_key("FINDBUDDY_REQ", peer);
-        if self.is_firewalled()
-            || self.is_firewalled_udp()
-            || !self.udp_test.is_verified()
+        if !self.may_serve()
             || !self.buddies.can_serve_another()
             || request.tcp_port == 0
             || !self.is_good_address(peer.ip)
@@ -2855,7 +2868,7 @@ fn source_tags(settings: &Settings, reach: &Reach, size: u64) -> Option<Vec<Tag>
         tags.push(int_tag(file_tag::SOURCEUPORT, u64::from(settings.udp_port)));
     }
     tags.push(int_tag(file_tag::FILESIZE, size));
-    let options = settings.connect_options() | if direct { DIRECT_CALLBACK } else { 0 };
+    let options = settings.connect_options() | if direct { OPTION_DIRECT_CALLBACK } else { 0 };
     tags.push(int_tag(file_tag::ENCRYPTION, u64::from(options)));
     if let Some(ours) = (settings.ipv6)() {
         let hex: String = ours.octets().iter().map(|byte| format!("{byte:02X}")).collect();
@@ -3022,7 +3035,7 @@ pub fn source_results(entries: &[Entry]) -> Vec<Source> {
                     sources.push(source(udp, Some(Buddy { ip: buddy_ip, udp_port: buddy_port, id }), false));
                 }
             }
-            SOURCE_DIRECT_CALLBACK if options & DIRECT_CALLBACK != 0 && udp != 0 => {
+            SOURCE_DIRECT_CALLBACK if options & OPTION_DIRECT_CALLBACK != 0 && udp != 0 => {
                 sources.push(source(udp, None, true));
             }
             // Type 2 is read wrongly by old clients; other types are unknown.

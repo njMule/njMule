@@ -26,6 +26,7 @@ use njmule_engine::download::download_manager::{KadCallback, KadSource, REASK_IN
 use njmule_engine::protocol::ed2k::client_messages::{FileStatus, PartStatus};
 use njmule_engine::protocol::ed2k::client_reasks::{self, ThroughBuddy};
 use njmule_engine::protocol::ed2k::hello;
+use njmule_engine::protocol::ed2k::source_exchange::BuddyRoute;
 use njmule_engine::protocol::io::PacketWriter;
 use njmule_engine::protocol::packet::opcodes::{client, client_udp, extended};
 use njmule_engine::protocol::packet::{Packet, protocol};
@@ -98,7 +99,7 @@ async fn should_never_ask_us_to_call_ourselves() {
 }
 
 #[tokio::test]
-async fn should_ask_a_source_that_called_back_through_kad_again_and_never_pass_it_on() {
+async fn should_ask_a_source_that_called_back_through_kad_again_and_pass_it_on_with_its_buddy() {
     let mut callbacks = KadCallbacks::new().await;
     callbacks.given_a_download_that_kad_searches().await;
     callbacks.given_kad_found(callbacks.behind_a_buddy(PEER)).await;
@@ -107,7 +108,7 @@ async fn should_ask_a_source_that_called_back_through_kad_again_and_never_pass_i
     callbacks.when_its_turn_comes_again();
 
     callbacks.then_a_callback_is_asked_for(2, PEER, true).await;
-    callbacks.then_the_source_is_not_passed_on().await;
+    callbacks.then_the_source_is_passed_on_with_its_buddy().await;
 }
 
 #[tokio::test]
@@ -280,8 +281,12 @@ impl KadCallbacks {
         assert_eq!(asks.last().unwrap().payload()[..16], FILE);
     }
 
-    async fn then_the_source_is_not_passed_on(&self) {
-        assert!(self.run(|lab| lab.manager.exchangeable(&FILE)).await.is_empty());
+    async fn then_the_source_is_passed_on_with_its_buddy(&self) {
+        let told = self.run(|lab| lab.manager.exchangeable(&FILE)).await;
+        assert_eq!(told.len(), 1);
+        assert_eq!((told[0].source.low_id, told[0].source.user_hash), (1, Some(PEER)));
+        let buddy = BuddyRoute { ip: u32::from(BUDDY_IP), udp_port: 4672, id: BUDDY_ID };
+        assert_eq!(told[0].route.buddy, Some(buddy));
     }
 
     async fn then_the_buddy_is_asked_again_over_udp_for_the_file(&self) {

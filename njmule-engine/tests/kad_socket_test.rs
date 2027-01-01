@@ -21,9 +21,11 @@ use njmule_engine::kad::uint128::UInt128;
 use njmule_engine::net::socks5_udp::Socks5Udp;
 use njmule_engine::net::udp_route::UdpRoute;
 use njmule_engine::protocol::crypt::datagram_obfuscation;
+use njmule_engine::protocol::ed2k::server_nat_messages::PrNatMessage;
 use njmule_engine::protocol::kad::kad_messages;
-use njmule_engine::protocol::packet::opcodes::client_udp;
+use njmule_engine::protocol::packet::opcodes::{client_udp, nat, server_udp};
 use njmule_engine::protocol::packet::{Packet, packing, protocol, udp_framing};
+use njmule_engine::server::server_route::ServerRoute;
 use tokio::sync::mpsc;
 
 // Enough rounds to meet the close race, which most rounds lose on Linux when the port is not waited for.
@@ -200,7 +202,9 @@ fn peer(config: &Path) -> Peer {
                     continue;
                 }
                 Incoming::Client { port, .. } => format!("IPv4 {port}"),
-                Incoming::ClientOverIpv6 { from, packet } => format!("{from} 0x{:02X}", packet.opcode()),
+                Incoming::ClientOverIpv6 { from, packet } | Incoming::Server { from, packet } => {
+                    format!("{from} 0x{:02X}", packet.opcode())
+                }
             };
             if let Some(sink) = told.lock().unwrap().as_ref() {
                 let _ = sink.send(line);
@@ -276,6 +280,7 @@ async fn should_leave_the_port_of_a_closed_socket_free_at_once() {
 
 const THEIR_USER_HASH: [u8; 16] = [0x5A; 16];
 const QUIET: Duration = Duration::from_millis(300);
+const SERVER_KEY: u32 = 0x1357_9BDF;
 
 /// A socket alone, the plain socket it talks to, and what each received.
 struct Alone {
@@ -313,6 +318,33 @@ impl Alone {
     fn when_a_large_kad_packet_is_sent_for_the_peer(&self) {
         let mut transport = self.socket.transport();
         transport.send(LOOPBACK, self.peer_port(), &large_kad_packet(), Some(self.peer_id), 0, 0);
+    }
+
+    fn given_the_peer_is_a_server(&self) {
+        self.socket.take_servers(Arc::new(|ip| (ip == LOOPBACK).then_some(SERVER_KEY)));
+    }
+
+    async fn when_the_server_sends_a_callback_obfuscated_and_a_message_of_its_registry(&self) {
+        let to = SocketAddr::from((Ipv4Addr::LOCALHOST, self.socket.port()));
+        let callback = Packet::of(protocol::EDONKEY, server_udp::NAT_CALLBACKREQUESTED_UDP, vec![0; 11]);
+        let sealed =
+            datagram_obfuscation::encrypt_from_server(&udp_framing::encode(&callback), SERVER_KEY, &mut rand::rng());
+        for datagram in [sealed, PrNatMessage::Ping.encode_datagram()] {
+            self.peer.send_to(&datagram, to).await.unwrap();
+        }
+    }
+
+    fn when_a_packet_is_sent_to_the_server_with(&self, key: u32) {
+        let route = ServerRoute { target: SocketAddr::from((Ipv4Addr::LOCALHOST, self.peer_port())), key };
+        let packet = Packet::of(protocol::EDONKEY, server_udp::NAT_CALLBACKREQUEST, vec![1; 8]);
+        self.socket.send_to_server(&route, &packet);
+    }
+
+    fn then_the_server_opens_it(&self, key: u32, obfuscated: bool) {
+        let data = self.received.as_ref().unwrap();
+        assert_eq!(data.first() != Some(&protocol::EDONKEY), obfuscated);
+        let opened = datagram_obfuscation::decode_at_server(data, key).unwrap();
+        assert_eq!(opened.packet.opcode(), server_udp::NAT_CALLBACKREQUEST);
     }
 
     async fn when_the_peer_sends(&self, packets: &[Packet]) {
@@ -357,6 +389,10 @@ impl Alone {
             heard.push(match incoming.expect("a packet").unwrap() {
                 Incoming::Kad { packet, .. } | Incoming::Client { packet, .. } => (packet.protocol(), packet.opcode()),
                 Incoming::ClientOverIpv6 { packet, .. } => (0, packet.opcode()),
+                Incoming::Server { from, packet } => {
+                    assert_eq!(from.port(), self.peer_port());
+                    (packet.protocol(), packet.opcode())
+                }
             });
         }
         assert_eq!(heard, expected);
@@ -369,6 +405,54 @@ impl Alone {
 
 fn large_kad_packet() -> Packet {
     Packet::of(protocol::KAD, 0x33, vec![7; 400])
+}
+
+#[tokio::test]
+async fn should_pass_on_what_a_server_that_introduces_clients_sends() {
+    let mut alone = Alone::new(None, false).await;
+    alone.given_the_peer_is_a_server();
+
+    alone.when_the_server_sends_a_callback_obfuscated_and_a_message_of_its_registry().await;
+
+    alone
+        .then_the_socket_hears(&[
+            (protocol::EDONKEY, server_udp::NAT_CALLBACKREQUESTED_UDP),
+            (protocol::NAT, nat::PING),
+        ])
+        .await;
+}
+
+#[tokio::test]
+async fn should_still_pass_on_client_and_kad_packets_from_the_address_of_a_server() {
+    let mut alone = Alone::new(None, false).await;
+    alone.given_the_peer_is_a_server();
+
+    alone
+        .when_the_peer_sends(&[Packet::empty(protocol::EMULE, client_udp::HOLEPUNCH), large_kad_packet()])
+        .await;
+
+    alone.then_the_socket_hears(&[(protocol::EMULE, client_udp::HOLEPUNCH), (protocol::KAD, 0x33)]).await;
+}
+
+#[tokio::test]
+async fn should_drop_what_a_server_sends_that_introduces_nobody_to_us() {
+    let mut alone = Alone::new(None, false).await;
+
+    alone.when_the_server_sends_a_callback_obfuscated_and_a_message_of_its_registry().await;
+
+    alone.then_the_socket_hears_nothing().await;
+}
+
+#[tokio::test]
+async fn should_send_a_server_its_packets_obfuscated_with_its_key_only() {
+    for (key, obfuscated) in [(0, false), (SERVER_KEY, true)] {
+        let mut alone = Alone::new(None, false).await;
+
+        alone.when_a_packet_is_sent_to_the_server_with(key);
+
+        alone.then_the_peer_receives().await;
+        alone.then_the_server_opens_it(key, obfuscated);
+    }
 }
 
 #[tokio::test]

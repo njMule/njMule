@@ -567,12 +567,13 @@ impl BuddyClaim {
     }
 }
 
-/// Optional NAT-T authentication tags carried inside `SERVERIDENT` (`0x41`):
-/// `ST_NATT_TOKEN` (`0xAC`, 16-byte token) and `ST_NATT_PROOF` (`0xA9`, u32 == 1 when HMAC-SHA256 proof is required).
+/// Optional NAT-T tags carried inside `SERVERIDENT` (`0x41`): `ST_NATT_TOKEN` (`0xAC`, 16-byte token), `ST_NATT_PROOF`
+/// (`0xA9`, u32 == 1 when HMAC-SHA256 proof is required) and `ST_NAT_PORT` (`0x9D`, the port of the registry).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ServerNatTags {
     pub token: Option<[u8; 16]>,
     pub proof_required: bool,
+    pub registry_port: Option<u16>,
 }
 
 impl ServerNatTags {
@@ -586,7 +587,8 @@ impl ServerNatTags {
         let list = read_ed2k_list(&mut input, u64::from(count), file_entry::MAX_TAGS)?;
         let token = tags::hash_value(&list, server_tag::NATT_TOKEN);
         let proof_required = tags::int_value(&list, server_tag::NATT_PROOF) == Some(1);
-        Ok(Self { token, proof_required })
+        let registry_port = tags::int_value(&list, server_tag::NAT_PORT).and_then(|port| u16::try_from(port).ok());
+        Ok(Self { token, proof_required, registry_port: registry_port.filter(|port| *port != 0) })
     }
 
     /// Builds the appropriate `SERVER_NATT_KEEPALIVE` (`0x9F`) packet for `user_hash` and monotonic `counter`.

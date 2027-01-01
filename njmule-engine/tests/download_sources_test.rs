@@ -753,7 +753,7 @@ impl Sources {
         let hash = self.hash;
         let passed = self.run(move |lab| lab.manager.exchangeable(&hash)).await;
         assert_eq!(passed.len(), 1);
-        assert_eq!((passed[0].port, passed[0].user_hash), (self.source().port(), Some(PEER)));
+        assert_eq!((passed[0].source.port, passed[0].source.user_hash), (self.source().port(), Some(PEER)));
     }
 
     // Asked again in time, plain once allowed: not for more sources, asked for less than 40 minutes ago.
@@ -779,25 +779,20 @@ impl Sources {
         &mut self,
     ) {
         let hash = self.hash;
-        let answer = exchange::Answer {
-            version: exchange::EXTENDED_VERSION,
-            file: hash,
-            sources: vec![
-                exchange::Source {
-                    ipv6: Some("2001:db8::60".parse().unwrap()),
-                    ..exchanged(Ipv4Addr::new(192, 0, 2, 60))
-                },
-                exchange::Source::ipv6_only("2001:db8::61".parse().unwrap(), download_lab::PORT, None),
-                exchange::Source {
-                    low_id: 1234,
-                    ipv6: Some("2001:db8::62".parse().unwrap()),
-                    ..exchanged(Ipv4Addr::UNSPECIFIED)
-                },
-                // Ourselves, at our own IPv6 address.
-                exchange::Source::ipv6_only("2001:db8::99".parse().unwrap(), download_lab::PORT, None),
-            ],
-        };
-        self.link().send(&answer.encode_extended().unwrap()).await;
+        let sources = [
+            exchange::Source { ipv6: Some("2001:db8::60".parse().unwrap()), ..exchanged(Ipv4Addr::new(192, 0, 2, 60)) },
+            exchange::Source::ipv6_only("2001:db8::61".parse().unwrap(), download_lab::PORT, None),
+            exchange::Source {
+                low_id: 1234,
+                ipv6: Some("2001:db8::62".parse().unwrap()),
+                ..exchanged(Ipv4Addr::UNSPECIFIED)
+            },
+            // Ourselves, at our own IPv6 address.
+            exchange::Source::ipv6_only("2001:db8::99".parse().unwrap(), download_lab::PORT, None),
+        ];
+        let sources = sources.into_iter().map(Into::into).collect();
+        let answer = exchange::ExtendedAnswer { file: hash, sources, offer: None };
+        self.link().send(&answer.encode(true).unwrap()).await;
     }
 
     async fn when_the_download_is_paused(&mut self) {

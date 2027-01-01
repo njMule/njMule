@@ -129,9 +129,7 @@ fn global_answer(out: PacketWriter) -> Packet {
 
 #[test]
 fn should_carry_the_four_login_tags_in_the_old_encoding() {
-    let packet = Login { user_hash: HASH, client_id: 0, tcp_port: 4662, nick: "x".into(), capabilities: 0x0719 }
-        .encode()
-        .unwrap();
+    let packet = login(0, 0x0719).encode().unwrap();
 
     assert_eq!(packet.opcode(), 0x01);
     assert_eq!(
@@ -398,10 +396,15 @@ fn should_count_no_sources_without_the_source_tags() {
 
 #[test]
 fn should_round_trip_a_login() {
-    let sent =
-        Login { user_hash: HASH, client_id: 0x0100_0001, tcp_port: 4662, nick: "nick".into(), capabilities: 0x719 };
+    for udp_port in [0, 4672] {
+        let sent = Login { udp_port, ..login(0x0100_0001, 0x719) };
 
-    assert_eq!(Login::decode(&sent.encode().unwrap()), Ok(sent));
+        assert_eq!(Login::decode(&sent.encode().unwrap()), Ok(sent));
+    }
+}
+
+fn login(client_id: u32, capabilities: u32) -> Login {
+    Login { user_hash: HASH, client_id, tcp_port: 4662, udp_port: 0, nick: "x".into(), capabilities }
 }
 
 #[test]

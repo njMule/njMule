@@ -24,7 +24,7 @@ use njmule_engine::api::download_info::{DownloadInfo, SourceInfo};
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::config::obfuscation_mode::ObfuscationMode;
 use njmule_engine::download::download_manager::{
-    Action, DownloadEvent, DownloadManager, Hooks, KadLink, ServerLink, Settings,
+    Action, DownloadEvent, DownloadManager, Hooks, KadLink, LowIdSource, ServerLink, Settings,
 };
 use njmule_engine::download::download_session;
 use njmule_engine::files::part_file_storage::DiskDone;
@@ -33,6 +33,7 @@ use njmule_engine::net::tcp_connection::TcpConnection;
 use njmule_engine::net::tcp_connector::{self, Connection};
 use njmule_engine::peer::peer_link::{self, LinkEvent, LinkHandle, LinkId};
 use njmule_engine::protocol::ed2k::hello::{Hello, Ours};
+use njmule_engine::protocol::ed2k::source_exchange::BuddyOffer;
 use njmule_engine::protocol::packet::opcodes::client;
 use njmule_engine::protocol::packet::{frame_limits, protocol};
 use rand::SeedableRng;
@@ -121,6 +122,9 @@ pub struct FakeServer {
     pub asked: Vec<[u8; 16]>,
     pub callbacks: Vec<u32>,
     pub refused: Vec<u32>,
+    /// Whether it helps two firewalled clients to meet, and those we asked to meet.
+    pub introduces: bool,
+    pub met: Vec<LowIdSource>,
 }
 
 struct Server(Arc<Mutex<FakeServer>>);
@@ -147,6 +151,15 @@ impl ServerLink for Server {
         server.callbacks.push(low_id);
         !server.refused.contains(&low_id)
     }
+
+    fn meets_low_ids(&self) -> bool {
+        self.0.lock().unwrap().introduces
+    }
+
+    fn meet(&mut self, source: &LowIdSource) -> bool {
+        self.0.lock().unwrap().met.push(*source);
+        true
+    }
 }
 
 /// What the loop owns: the manager and what it works with.
@@ -167,6 +180,8 @@ pub struct Lab {
     peers: HashMap<LinkId, Hello>,
     /// How each client that connected to us was taken: "adopted" by the downloads, or "refused".
     pub routed: Vec<String>,
+    /// The offers to be our buddy that came with sources.
+    pub offers: Vec<BuddyOffer>,
 }
 
 pub type Job = Box<dyn FnOnce(&mut Lab) + Send>;
@@ -264,6 +279,7 @@ impl Lab {
                     let settings = self.settings.clone();
                     self.manager.resolved(&file, &found, &settings);
                 }
+                Action::BuddyOffered { offer, .. } => self.offers.push(offer),
             }
         }
         self.events.extend(self.manager.take_events());
@@ -498,6 +514,7 @@ fn open(
         incoming: Vec::new(),
         peers: HashMap::new(),
         routed: Vec::new(),
+        offers: Vec::new(),
     };
     let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
     listener.set_nonblocking(true).unwrap();

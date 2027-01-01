@@ -50,7 +50,9 @@ use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
 use crate::config::shared_files_visibility::SharedFilesVisibility;
-use crate::download::download_manager::{self, Action, DownloadEvent, DownloadManager, KadLink, ServerLink};
+use crate::download::download_manager::{
+    self, Action, DownloadEvent, DownloadManager, KadLink, LowIdSource, ServerLink,
+};
 use crate::download::download_session;
 use crate::download::finished_downloads::FinishedDownloads;
 use crate::ed3k::host::{HostRequest, News};
@@ -83,6 +85,7 @@ use crate::peer::identities::{self, Identities, Session, Trust};
 use crate::peer::identity_handshake::{Identity, Outcome as Identification};
 use crate::peer::nat_traversal::RoutedConnection;
 use crate::peer::peer_link::{self, LinkEvent, LinkHandle, LinkId, Side};
+use crate::peer::server_nat::{Now as IntroducedNow, ServerNat, Target};
 use crate::peer::{peer_greetings, peer_software};
 use crate::persist::format::ip_filter_dat::Range;
 use crate::persist::format::known_met::KnownFile;
@@ -131,6 +134,7 @@ mod filter;
 mod forwarding;
 mod kad;
 mod ports;
+mod server_nat;
 mod shares;
 
 use kad::KadSide;
@@ -375,8 +379,14 @@ enum Tick {
     ServerUdpMoved(Option<UdpSocket>),
     // The lists of the preferences fetched for the IP filter, or why none could be.
     IpFilterFetched(Result<Vec<Range>, String>),
+    // The connection with a firewalled client a server introduced opened, or not.
+    Met(Target, bool),
+    // A connection we opened through the routers may still be without a greeting.
+    Greet(LinkId),
 }
 
+/// How long the client at the other end of a connection we opened through the routers may take to greet us first.
+const GREETING_AWAITED: Duration = Duration::from_secs(2);
 /// How often the network interface of the preferences is looked at: it may go, as a VPN that drops, come back, or
 /// come back with another address.
 const BIND_CHECK_SECONDS: u32 = 10;
@@ -507,6 +517,9 @@ pub struct Network {
     since_bind_check: u32,
     // The UDP keys of the servers asked obfuscated, by address and port, for their answers.
     server_udp_keys: Arc<Mutex<HashMap<(u32, u16), u32>>>,
+    // Firewalled clients met with the help of servers, and the servers that send to the client UDP port for it.
+    server_nat: ServerNat,
+    introducers: server_nat::Introducers,
     ticks: mpsc::UnboundedSender<Tick>,
     random: StdRng,
     callbacks: HashMap<SocketAddr, Instant>,
@@ -593,6 +606,7 @@ pub async fn start(
     let (ticks_in, ticks) = mpsc::unbounded_channel();
     let (datagrams_in, datagrams) = mpsc::unbounded_channel();
     let server_udp_keys: Arc<Mutex<HashMap<(u32, u16), u32>>> = Arc::default();
+    let server_nat = ServerNat::new(shared.user_hash);
     // The preferences as they change; a command that comes first applies them itself.
     let mut changes = shared.preferences.subscribe();
     let applied = changes.borrow_and_update().clone();
@@ -747,6 +761,8 @@ pub async fn start(
         binding,
         since_bind_check: 0,
         server_udp_keys,
+        server_nat,
+        introducers: Arc::default(),
         ticks: ticks_in,
         random,
         callbacks: HashMap::new(),
@@ -1475,6 +1491,7 @@ impl Network {
     // Lends the session what it works with, then acts on what it tells.
     fn with_session(&mut self, work: impl FnOnce(&mut ServerSession, &mut Context<'_>)) {
         let preferences = self.preferences();
+        let traversal_port = self.traversal_port();
         let mut notices = Vec::new();
         let mut ctx = Context {
             servers: &mut self.servers,
@@ -1482,6 +1499,7 @@ impl Network {
             routes: &self.shared.routes,
             user_hash: self.shared.user_hash,
             listen_port: self.shared.listen_port(),
+            traversal_port,
             keep_connected: self.automatic_connections && preferences.reconnect,
             notices: &mut notices,
         };
@@ -1502,6 +1520,7 @@ impl Network {
             Notice::Connected { server, id, obfuscated } => {
                 self.our_ip = id.reported_ip;
                 self.set_context(ServerContext { client_id: id.client_id, ip: server.ip, port: server.port });
+                self.introducer_changed();
                 let info = self.info(&server);
                 self.user_log(
                     LogLevel::Success,
@@ -1534,6 +1553,7 @@ impl Network {
             }
             Notice::IdChanged { server, id } => {
                 self.set_context(ServerContext { client_id: id.client_id, ip: server.ip, port: server.port });
+                self.introducer_changed();
                 if !id.is_low_id() {
                     self.last_high_id_at = Some(Instant::now());
                 }
@@ -1541,6 +1561,7 @@ impl Network {
             }
             Notice::Disconnected { server, reason } => {
                 self.set_context(ServerContext::default());
+                self.introducer_changed();
                 self.stop_pinging();
                 self.publisher.disconnected();
                 self.global.stop(Instant::now());
@@ -1578,31 +1599,11 @@ impl Network {
             }
             Notice::Updated(server) => self.server_updated(&server),
             Notice::CallbackRequested(request) => self.callback_requested(&request, preferences),
-            Notice::ServerNatConfig(tags) => {
-                tracing::debug!("Server NAT-T config: token={}, proof={}", tags.token.is_some(), tags.proof_required);
-            }
-            Notice::LowIdHolePunchInfo(info) => {
-                tracing::debug!(
-                    "Server LowID hole-punch info: peer {}:{} role={:?}",
-                    Ipv4Addr::from(info.peer_ip),
-                    info.peer_udp_port,
-                    info.role
-                );
-            }
-            Notice::LowIdHolePunchFail(fail) => {
-                tracing::debug!("Server LowID hole-punch failed for target {}: reason {}", fail.target_id, fail.reason);
-            }
-            Notice::NatCallbackRequested(req) => {
-                tracing::debug!(
-                    "Server NAT callback requested from {}:{} (requester_id={})",
-                    Ipv4Addr::from(req.ip),
-                    req.udp_port,
-                    req.requester_id
-                );
-            }
-            Notice::NatWake(wake) => {
-                tracing::debug!("Server PR_NAT wake-up requested (families=0x{:02X})", wake.families);
-            }
+            Notice::ServerNatConfig(_)
+            | Notice::LowIdHolePunchInfo(_)
+            | Notice::LowIdHolePunchFail(_)
+            | Notice::NatCallbackRequested(_)
+            | Notice::NatWake(_) => self.server_introduces(&notice),
             Notice::ServerList { server, servers } => {
                 if preferences.add_servers_from_server {
                     self.servers_learnt(&servers, &server_list::address_of(&server).to_string());
@@ -1646,6 +1647,7 @@ impl Network {
 
     async fn second_tick(&mut self) {
         self.publish_files();
+        self.server_nat_second();
         self.second();
         self.kad_second();
         self.ed3k_second();
@@ -1722,6 +1724,8 @@ impl Network {
             Tick::KadSaved => self.kad_saved(),
             Tick::Listed(listing) => self.shares_listed(listing),
             Tick::SharesChanged => self.shares_watched(),
+            Tick::Met(target, opened) => self.with_server_nat(|nat, _| nat.met(target, opened)),
+            Tick::Greet(link) => self.greet_through_routers(link),
         }
     }
 
@@ -2299,7 +2303,22 @@ impl Network {
         let our_ip = self.our_public_ip();
         let blocked = self.ip_blocks();
         let through_routers = self.preferences().router_traversal() && context.client_id < LOW_ID_LIMIT;
-        let mut server = SessionLink { session: &mut self.session, context, obfuscation };
+        let servers = &self.servers;
+        let seen_ip = self.session.id().map_or(0, |id| id.public_ip());
+        let introduced = IntroducedNow {
+            at: Instant::now(),
+            udp_port: self.kad.udp_port(),
+            crypt_options: kad::callback_options(obfuscation),
+            sealed: &|server| server_nat::sealed_route(servers, server, seen_ip),
+            takes_foreign: &|server| server_nat::takes_foreign(servers, server),
+        };
+        let mut server = SessionLink {
+            session: &mut self.session,
+            context,
+            obfuscation,
+            nat: &mut self.server_nat,
+            now: &introduced,
+        };
         let uploads = &self.uploads;
         let now = Instant::now();
         let banned = move |ip: u32| uploads.is_banned(IpAddr::V4(Ipv4Addr::from(ip)), now);
@@ -2310,12 +2329,14 @@ impl Network {
             user_hash: self.shared.user_hash,
             banned: &banned,
             blocked: &blocked,
+            high_id: context.client_id >= LOW_ID_LIMIT,
             through_routers,
             public_ip: our_ip,
         };
         let mut kad = self.kad.finding(our_ip, calling);
         let kad = kad.as_mut().map(|finding| finding as &mut dyn KadLink);
         self.downloads.tick(&mut server, kad, &settings, &ours);
+        self.introduce();
         let connected = self.session.server().map(server_list::address_of);
         let wanting = self.downloads.wanting_sources(&settings);
         let our_ip = self.address_seen_by_server();
@@ -2339,7 +2360,7 @@ impl Network {
         self.peers.iter().find_map(|(id, peer)| {
             let hello = peer.hello.as_ref()?;
             let listens = SocketAddr::new(peer.handle.remote().ip(), hello.tcp_port);
-            (peer.incoming && listens == address && !self.downloads.has_link(*id))
+            (listens == address && !self.downloads.has_link(*id) && (peer.incoming || self.has_buddy_link(*id)))
                 .then(|| (peer.handle.clone(), hello.clone()))
         })
     }
@@ -2379,7 +2400,7 @@ impl Network {
         }
         for action in self.downloads.take_actions() {
             match action {
-                // A client connected to download from us is asked over the same connection.
+                // A client connected to download from us, or our buddy, is asked over the same connection.
                 Action::Connect { address, .. } if let Some((link, hello)) = self.open_link_to(address) => {
                     self.downloads.connected_over(address, link, hello, &self.shared.our_hello());
                 }
@@ -2413,6 +2434,13 @@ impl Network {
                         }
                         let _ = events.send(PeerEvent::Resolved(file, found));
                     });
+                }
+                Action::BuddyOffered { link, offer } => {
+                    if let Some(peer) = self.peers.get(&link)
+                        && let Some(hello) = &peer.hello
+                    {
+                        self.buddy_offered(&peer.handle, hello, offer);
+                    }
                 }
             }
         }
@@ -2690,14 +2718,34 @@ impl Network {
         let handle = self.link_over(connection, Some(permit), true, true);
         handle.set_timeout(peer_greetings::HELLO_TIMEOUT);
         if hello_first {
-            match self.shared.our_hello().to_peer_at(&remote.ip()).encode(false) {
-                Ok(hello) => {
-                    handle.send(hello);
-                }
-                Err(e) => {
-                    tracing::warn!("Cannot greet {remote}: {e}");
-                    handle.close();
-                }
+            self.say_hello(&handle);
+            return;
+        }
+        // Some clients greet first on a connection they took, others wait for who opened it.
+        let (ticks, link) = (self.ticks.clone(), handle.id());
+        tokio::spawn(async move {
+            tokio::time::sleep(GREETING_AWAITED).await;
+            let _ = ticks.send(Tick::Greet(link));
+        });
+    }
+
+    fn greet_through_routers(&mut self, link: LinkId) {
+        let Some(handle) = self.peers.get(&link).filter(|peer| peer.hello.is_none()).map(|peer| peer.handle.clone())
+        else {
+            return;
+        };
+        self.say_hello(&handle);
+    }
+
+    fn say_hello(&self, handle: &LinkHandle) {
+        let remote = handle.remote();
+        match self.shared.our_hello().to_peer_at(&remote.ip()).encode(false) {
+            Ok(hello) => {
+                handle.send(hello);
+            }
+            Err(e) => {
+                tracing::warn!("Cannot greet {remote}: {e}");
+                handle.close();
             }
         }
     }
@@ -2843,7 +2891,7 @@ impl Network {
             return;
         }
         match peer_link::side_of(packet) {
-            Side::Download if self.downloads.has_link(link) => {
+            Side::Download if self.downloads.has_link(link) || self.slot_from_buddy(&handle, &hello, packet, ours) => {
                 self.downloads.received(link, packet, ours);
             }
             Side::Upload => {
@@ -2878,11 +2926,21 @@ impl Network {
                 );
                 self.after_uploads();
             }
+            Side::Buddy if packet.opcode() == extended::BUDDYCLAIM => self.buddy_claim(&handle, &hello, packet),
             Side::Buddy if self.has_buddy_link(link) => self.buddy_packet(link, packet),
             Side::Download | Side::Buddy => {
                 tracing::debug!("Nothing on {} takes opcode {:#04x}", handle.remote(), packet.opcode());
             }
         }
+    }
+
+    // The link with our buddy outlives the session that asked it for a file: a slot it gives later comes there.
+    fn slot_from_buddy(&mut self, link: &LinkHandle, hello: &Hello, packet: &Packet, ours: &Hello) -> bool {
+        if packet.opcode() != client::ACCEPTUPLOADREQ || !self.has_buddy_link(link.id()) {
+            return false;
+        }
+        let server_ip = self.shared.context.lock().map(|context| context.ip).unwrap_or(0);
+        self.downloads.adopt(link, hello, server_ip, &self.settings(), ours)
     }
 
     // Who a greeted client said it is goes into the history, with the country of its address, never the address.
@@ -3454,6 +3512,8 @@ struct SessionLink<'a> {
     session: &'a mut ServerSession,
     context: ServerContext,
     obfuscation: ObfuscationMode,
+    nat: &'a mut ServerNat,
+    now: &'a IntroducedNow<'a>,
 }
 
 impl ServerLink for SessionLink<'_> {
@@ -3479,6 +3539,16 @@ impl ServerLink for SessionLink<'_> {
 
     fn request_callback(&mut self, low_id: u32) -> bool {
         self.session.send(server_messages::callback_request(low_id))
+    }
+
+    fn meets_low_ids(&self) -> bool {
+        self.nat.is_introduced()
+    }
+
+    fn meet(&mut self, source: &LowIdSource) -> bool {
+        let ours = SocketAddrV4::new(Ipv4Addr::from(self.context.ip), self.context.port);
+        let target = Target { server: source.server.unwrap_or(ours), low_id: source.low_id };
+        self.nat.ask(target, source.user_hash, self.now)
     }
 }
 

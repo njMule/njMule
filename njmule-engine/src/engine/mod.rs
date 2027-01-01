@@ -342,6 +342,8 @@ impl Shared {
         } else {
             hello
         };
+        // Kad is how most firewalled sources other clients tell of are reached.
+        let hello = if kad_port != 0 { hello.with_extended_source_exchange() } else { hello };
         match *self.our_ipv6.lock().unwrap_or_else(PoisonError::into_inner) {
             Some(ipv6) => hello.with_ipv6(&ipv6),
             None => hello,

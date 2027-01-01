@@ -6,6 +6,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use crate::free_port;
+use crate::scripted_source::ScriptedSource;
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -18,8 +19,10 @@ use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
 use njmule_engine::protocol::ed2k::client_messages::PartStatus;
 use njmule_engine::protocol::ed2k::client_reasks::{self, Ping};
-use njmule_engine::protocol::packet::opcodes::client_udp;
-use njmule_engine::protocol::packet::{Packet, udp_framing};
+use njmule_engine::protocol::ed2k::hello::{Hello, Ours};
+use njmule_engine::protocol::ed2k::server_nat_messages::{BuddyClaim, BuddyRefuseReason};
+use njmule_engine::protocol::packet::opcodes::{client_udp, extended};
+use njmule_engine::protocol::packet::{Packet, protocol, udp_framing};
 use njmule_engine::search::search_manager::{Scope, StartError};
 use rand::RngExt;
 
@@ -34,6 +37,7 @@ struct KadEngine {
     kad: Option<KadInfo>,
     search: Option<Result<u64, StartError>>,
     client: Option<UdpSocket>,
+    claim: Option<BuddyClaim>,
 }
 
 impl KadEngine {
@@ -46,6 +50,7 @@ impl KadEngine {
             kad: None,
             search: None,
             client: None,
+            claim: None,
         }
     }
 
@@ -143,6 +148,19 @@ impl KadEngine {
     }
 
     // A client asks again over UDP for a file we do not share.
+    async fn when_a_firewalled_client_claims_a_buddy_slot(&mut self) {
+        let ours = Ours { nick: "firewalled", udp_port: 4672, kad_port: 4672, misc_options1: 0, misc_options2: 0 };
+        let port = self.engine.as_ref().unwrap().listen_port();
+        let mut link = ScriptedSource::call(port, &Hello::of([0x5A; 16], 1234, 4662, &ours, 0, 0)).await;
+        link.send(&BuddyClaim::Claim([0x77; 16]).encode()).await;
+        let heard = link.until(protocol::EMULE, extended::BUDDYCLAIM).await;
+        self.claim = BuddyClaim::decode(heard.last().unwrap()).ok();
+    }
+
+    fn then_the_claim_is_answered(&self, answer: BuddyClaim) {
+        assert_eq!(self.claim, Some(answer));
+    }
+
     fn when_a_client_asks_again_over_udp_for_a_file_we_do_not_share(&mut self) {
         let client = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         client.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -337,6 +355,17 @@ async fn should_answer_a_client_asking_again_over_kads_port_for_a_file_we_do_not
     kad.when_a_client_asks_again_over_udp_for_a_file_we_do_not_share();
 
     kad.then_the_client_hears_that_we_do_not_have_the_file();
+}
+
+#[tokio::test]
+async fn should_refuse_to_be_the_buddy_of_a_client_while_nobody_can_reach_us() {
+    let mut kad = KadEngine::new();
+    kad.given_a_profile_with_kad();
+    kad.given_njmule_running().await;
+
+    kad.when_a_firewalled_client_claims_a_buddy_slot().await;
+
+    kad.then_the_claim_is_answered(BuddyClaim::Refuse(BuddyRefuseReason::NotEligible));
 }
 
 #[tokio::test]

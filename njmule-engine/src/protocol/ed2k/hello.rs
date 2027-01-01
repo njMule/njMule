@@ -9,6 +9,7 @@ use std::net::{IpAddr, Ipv6Addr};
 
 use crate::api::nj_mule_info;
 use crate::protocol::ed2k::client_version;
+use crate::protocol::ed2k::nat_traversal_messages::{OPTION_QUIC, OPTION_UTP};
 use crate::protocol::io::{DecodeError, EncodeError, PacketWriter, StringEncoding};
 use crate::protocol::packet::opcodes::client;
 use crate::protocol::packet::{Packet, protocol};
@@ -103,7 +104,7 @@ impl Hello {
         more
     }
 
-    /// This greeting announcing extended source exchange and safe unknown-tag skipping (including LowID routes).
+    /// This greeting announcing the extended source exchange, which carries the ways to firewalled sources.
     pub fn with_extended_source_exchange(&self) -> Self {
         self.with_mod_options(MOD_MISC_EXTENDED_SX | MOD_MISC_EXTXS_SKIPTAGS)
     }
@@ -209,6 +210,18 @@ impl Hello {
         self.misc_options2() & MISC2_DIRECT_UDP_CALLBACK != 0
     }
 
+    /// The connect options other clients are told of it: its obfuscation, and how it goes through routers.
+    pub fn connect_options(&self) -> u8 {
+        let mut options = u8::try_from(self.misc_options2() >> 7 & 0x07).unwrap_or(0);
+        if self.mod_misc_options() & MOD_MISC_UTP_TRAVERSAL != 0 {
+            options |= OPTION_UTP;
+        }
+        if self.supports_quic_traversal() {
+            options |= OPTION_QUIC;
+        }
+        options
+    }
+
     /// Whether the client exchanges AICH hashes and recovery data.
     pub fn supports_aich(&self) -> bool {
         self.misc_options1() >> MISC1_AICH_SHIFT & 7 > 0
@@ -242,8 +255,8 @@ impl Hello {
         self.mod_misc_options() & MOD_MISC_EXTENDED_SX != 0
     }
 
-    /// Whether the client safely skips unknown tags in extended source exchange and honours LowID route tags / buddy
-    /// offers (`MOD_MISC_EXTXS_SKIPTAGS`, bit 5).
+    /// Whether the client skips the tags of an extended source exchange it does not know, and tells only buddies other
+    /// clients can use.
     pub fn supports_extxs_skiptags(&self) -> bool {
         self.mod_misc_options() & MOD_MISC_EXTXS_SKIPTAGS != 0
     }

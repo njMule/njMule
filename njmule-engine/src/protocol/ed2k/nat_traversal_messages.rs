@@ -44,6 +44,8 @@ const TLV_IPV6_ENDPOINT: u8 = 0x01;
 const TLV_IPV6_MIN_LEN: usize = 18;
 const HANDOFF_VERSION: u8 = 1;
 
+/// Connect options: the firewalled client takes a direct UDP callback on its Kad port.
+pub const OPTION_DIRECT_CALLBACK: u8 = 0x08;
 /// Connect options: the client reaches others through their routers over uTP.
 pub const OPTION_UTP: u8 = 0x80;
 /// Connect options: the client reaches others through their routers over QUIC.

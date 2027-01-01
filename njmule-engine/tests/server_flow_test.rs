@@ -145,8 +145,8 @@ async fn should_keep_an_answer_of_the_server_with_the_search_it_answers() {
     let dirs = AppDirectories::under_root(&root).unwrap();
     fs::create_dir_all(&dirs.config).unwrap();
     let port = free_port::free_port();
-    fs::write(dirs.config.join("njmule.properties"), format!("net.tcpPort={port}\nsecurity.filterLan=false\n"))
-        .unwrap();
+    let preferences = format!("net.tcpPort={port}\nsecurity.filterLan=false\nnet.kad.enabled=false\n");
+    fs::write(dirs.config.join("njmule.properties"), preferences).unwrap();
     let engine = Engine::start_with(dirs, Switches::QUIET).await.unwrap();
     let mut events = engine.subscribe().live;
 

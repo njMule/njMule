@@ -12,5 +12,5 @@ pub mod nat_traversal;
 pub mod peer_greetings;
 pub mod peer_link;
 pub mod peer_software;
-pub mod server_nat_coordinator;
+pub mod server_nat;
 pub mod shared_files_browser;
