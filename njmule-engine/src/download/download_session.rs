@@ -186,6 +186,11 @@ impl Budget {
         wanted.min(blocks)
     }
 
+    /// Counts bytes that came another way within the same limit.
+    pub fn spend(&mut self, bytes: u64) {
+        self.requested(bytes);
+    }
+
     fn requested(&mut self, bytes: u64) {
         if self.limit_kibps > 0 {
             self.bytes = self.bytes.saturating_sub(i64::try_from(bytes).unwrap_or(i64::MAX));

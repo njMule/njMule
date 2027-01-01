@@ -312,7 +312,7 @@ function typed(text: string): Command[] {
             },
         ];
     }
-    if (text.toLowerCase().startsWith('ed2k://')) {
+    if (/^(ed2k:\/\/|ed3k:)/i.test(text)) {
         return [];
     }
     return [

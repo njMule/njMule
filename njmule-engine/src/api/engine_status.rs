@@ -69,6 +69,8 @@ pub struct EngineStatus {
     pub router: String,
     /// The UDP port Kad wants while another program holds it.
     pub kad_port_taken: Option<u16>,
+    /// Whether our `ed3k` node runs, which searches and downloads without a server and Kad too.
+    pub ed3k: bool,
     /// Shared files being hashed right now; `None` while the hasher is idle.
     pub hashing: Option<HashingStatus>,
     /// Gluetun VPN port forwarding status; `None` while Gluetun port sync is off.

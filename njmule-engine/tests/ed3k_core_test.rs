@@ -22,13 +22,13 @@ use njmule_engine::ed3k::obfs::{
     is_plain_ed2k_datagram, mask_datagram_with, random_salt, split_handshake_fragments, unmask_datagram,
 };
 use njmule_engine::ed3k::transport::{
-    ALPN, BudgetDecision, CloseCode, ConnectionBudget, DemuxResult, Ed3kFileLink, Ed3kNodesLink,
-    MAX_CONNS_PER_HOST_PER_MIN, MAX_CONNS_PER_NODE_PER_MIN, NODE_BAN_DURATION, ObfsUdpRouter,
+    ALPN, BudgetDecision, CloseCode, ConnectionBudget, DemuxResult, MAX_CONNS_PER_HOST_PER_MIN,
+    MAX_CONNS_PER_NODE_PER_MIN, NODE_BAN_DURATION, ObfsUdpRouter,
 };
 use njmule_engine::ed3k::wire::{
-    Error as WireError, ErrorCode, FileInfo, FrameError, Hello, KadAnswer, KadKind, KadRequest, MAX_FRAME_BODY_LEN,
-    Peer, Record, caps, decode_compact_nodes, decode_endpoint, decode_frame, encode_compact_node, encode_endpoint,
-    encode_frame, encode_message, frame_type, zstd_compress, zstd_decompress_bounded,
+    Error as WireError, ErrorCode, FileInfo, FrameError, Hello, KadKind, KadRequest, MAX_FRAME_BODY_LEN, Record, caps,
+    decode_compact_nodes, decode_endpoint, decode_frame, encode_compact_node, encode_endpoint, encode_frame,
+    encode_message, frame_type,
 };
 use prost::Message;
 use tempfile::TempDir;
@@ -83,6 +83,7 @@ fn should_match_normative_identity_routing_id_and_strict_ed25519_vectors() {
             ..FileInfo::default()
         }),
         note: None,
+        alias: None,
     };
     let body = rec.encode_to_vec();
     let expected_body = hex::decode(
@@ -292,7 +293,7 @@ fn should_match_normative_quic_obfs_vectors_fragmentation_and_demux() {
     }
 
     // Fragment split + out-of-order reassembly + expiry
-    let pieces = split_handshake_fragments(&body, 0x5C, 3).unwrap();
+    let pieces = split_handshake_fragments(&body, 0x5C, 3, &mut rng).unwrap();
     assert_eq!(pieces.len(), 3);
     let mut asm = FragmentAssembler::new();
     let src = SocketAddr::from(([198, 51, 100, 10], 4662));
@@ -350,7 +351,7 @@ fn should_match_normative_quic_obfs_vectors_fragmentation_and_demux() {
 }
 
 #[test]
-fn should_round_trip_protobuf_frames_zstd_budgets_and_ed3k_links() {
+fn should_round_trip_protobuf_frames_and_keep_connection_budgets() {
     // 1. Hello + KadRequest + KadAnswer + Error framing (plain + compressed)
     let ep4 = encode_endpoint(SocketAddr::from(([198, 51, 100, 1], 4662)));
     let ep6 = encode_endpoint(SocketAddr::new(IpAddr::V6("2001:4860:4860::8888".parse().unwrap()), 4662));
@@ -376,31 +377,12 @@ fn should_round_trip_protobuf_frames_zstd_budgets_and_ed3k_links() {
         puzzle: Vec::new(),
         dict: 0,
     };
-    let wire = encode_message(frame_type::HELLO, &hello, false).unwrap();
+    let wire = encode_message(frame_type::HELLO, &hello).unwrap();
     let (frame, consumed) = decode_frame(&wire).unwrap();
     assert_eq!(consumed, wire.len());
     assert_eq!(frame.frame_type, frame_type::HELLO);
     assert!(!frame.compressed);
     assert_eq!(Hello::decode(frame.body.as_slice()).unwrap(), hello);
-
-    // Repetitive large KadAnswer compresses smaller with zstd (z = 1) and decompresses cleanly.
-    let big_answer = KadAnswer {
-        nodes4: compact4.repeat(40),
-        responsible: true,
-        sources: vec![Peer { id: vec![0xAA; 16], ep4, ..Peer::default() }; 20],
-        ..KadAnswer::default()
-    };
-    let z_wire = encode_message(frame_type::KAD_ANSWER, &big_answer, true).unwrap();
-    let (z_frame, z_consumed) = decode_frame(&z_wire).unwrap();
-    assert_eq!(z_consumed, z_wire.len());
-    assert!(z_frame.compressed);
-    assert_eq!(KadAnswer::decode(z_frame.body.as_slice()).unwrap(), big_answer);
-
-    // Magicless zstd frame decompression (§5.3) + >1 MiB rejection
-    let payload = vec![b'A'; 4096];
-    let std_zstd = zstd_compress(&payload);
-    assert_eq!(zstd_decompress_bounded(&std_zstd[4..], MAX_FRAME_BODY_LEN).unwrap(), payload);
-    assert!(matches!(zstd_decompress_bounded(&std_zstd, 1024), Err(FrameError::Malformed(_))));
 
     // Frame header declaring len > 1 MiB -> FrameError::Protocol (§5.1)
     let mut oversize_hdr = Vec::new();
@@ -409,7 +391,7 @@ fn should_round_trip_protobuf_frames_zstd_budgets_and_ed3k_links() {
     assert!(matches!(decode_frame(&oversize_hdr), Err(FrameError::Protocol(_))));
 
     let err_wire =
-        encode_message(frame_type::ERROR, &WireError { code: ErrorCode::Busy as i32, retry_after: 60 }, false).unwrap();
+        encode_message(frame_type::ERROR, &WireError { code: ErrorCode::Busy as i32, retry_after: 60 }).unwrap();
     let (err_frame, _) = decode_frame(&err_wire).unwrap();
     assert_eq!(WireError::decode(err_frame.body.as_slice()).unwrap().retry_after, 60);
     assert!(
@@ -430,9 +412,9 @@ fn should_round_trip_protobuf_frames_zstd_budgets_and_ed3k_links() {
     let n1 = NodeKey::generate().node_id();
     let ip1 = IpAddr::V4(Ipv4Addr::new(198, 51, 100, 1));
     for _ in 0..MAX_CONNS_PER_NODE_PER_MIN {
-        assert_eq!(budget.admit(n1, ip1, t0), BudgetDecision::Admit);
+        assert_eq!(budget.admit(n1, ip1, false, t0), BudgetDecision::Admit);
     }
-    assert_eq!(budget.admit(n1, ip1, t0), BudgetDecision::BanDenied);
+    assert_eq!(budget.admit(n1, ip1, false, t0), BudgetDecision::BanDenied);
     assert!(budget.is_banned(&n1, t0 + Duration::from_secs(60)));
     assert!(!budget.is_banned(&n1, t0 + NODE_BAN_DURATION));
 
@@ -440,19 +422,8 @@ fn should_round_trip_protobuf_frames_zstd_budgets_and_ed3k_links() {
     let mut host_budget = ConnectionBudget::new();
     for i in 0..MAX_CONNS_PER_HOST_PER_MIN {
         let ip = IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0x0001, 0, 0, 0, (i + 1) as u16));
-        assert_eq!(host_budget.admit(NodeId([i as u8; 16]), ip, t0), BudgetDecision::Admit);
+        assert_eq!(host_budget.admit(NodeId([i as u8; 16]), ip, false, t0), BudgetDecision::Admit);
     }
     let ip31 = IpAddr::V6(Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0x0001, 0, 0, 0, 99));
-    assert_eq!(host_budget.admit(NodeId([0xEE; 16]), ip31, t0), BudgetDecision::RefuseBusy);
-
-    // 3. ed3k:file & ed3k:nodes URI round-trip (§13.2)
-    let file_link =
-        Ed3kFileLink { root: [0xABu8; 32], size: Some(1_234_567), name: Some("The Big Sleep.mkv".to_owned()) };
-    assert_eq!(Ed3kFileLink::parse(&file_link.to_uri()), Some(file_link));
-    assert!(Ed3kFileLink::parse("ed3k:file?root=short").is_none());
-
-    let nodes_link =
-        Ed3kNodesLink { url: "https://nodes.example.org/ed3k-nodes.bin".to_owned(), public_key: [0xCDu8; 32] };
-    assert_eq!(Ed3kNodesLink::parse(&nodes_link.to_uri()), Some(nodes_link));
-    assert!(Ed3kNodesLink::parse("ed3k:nodes?url=ftp://bad&key=00").is_none());
+    assert_eq!(host_budget.admit(NodeId([0xEE; 16]), ip31, false, t0), BudgetDecision::RefuseBusy);
 }

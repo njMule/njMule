@@ -27,6 +27,8 @@ pub struct Switches {
     pub automatic_connections: bool,
     /// Whether the engine probes and announces the computer's public IPv6 address.
     pub ipv6: bool,
+    /// The name of an `ed3k` network of our own on this computer, in place of the public one: the tests'.
+    pub ed3k_network: Option<&'static str>,
 }
 
 /// Where the router is looked for: nowhere, on this computer's networks, or at a UPnP search address of a test, looked
@@ -59,6 +61,7 @@ impl Switches {
         default_lists: false,
         automatic_connections: true,
         ipv6: false,
+        ed3k_network: None,
     };
 
     /// The executable's: everything on, then off what the switches `NAME=VALUE` turn off. Switches the engine does

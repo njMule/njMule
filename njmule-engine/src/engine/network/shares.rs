@@ -21,6 +21,7 @@ use crate::api::log_line::Level as LogLevel;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
 use crate::api::upload_priority::UploadPriority;
+use crate::ed3k::host::News;
 use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::share_exclude::ShareExcludeFilter;
@@ -647,6 +648,7 @@ impl Network {
     }
 
     pub(super) fn shares_changed(&mut self, changes: Changes) {
+        self.tell_ed3k(News::SharesChanged);
         if !changes.sharing.is_empty() {
             if self.shared_files.hashing_count() > 0 {
                 self.shares.kad_shares_dirty = true;

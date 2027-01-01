@@ -203,6 +203,12 @@ pub struct Preferences {
     pub power_share_keywords: String,
     /// Opt-in behavioural peer scoring in the upload queue (`clientanalyzer.met`, off by default).
     pub client_analyzer: bool,
+    /// Whether the experimental `ed3k` network is joined too.
+    pub ed3k_enabled: bool,
+    /// The UDP port of `ed3k`; `0` for the number of the TCP port, or any port when it is taken.
+    pub ed3k_udp_port: u16,
+    /// Whether nodes of `ed3k` help with downloads.
+    pub ed3k_joint_downloads: bool,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -295,6 +301,9 @@ impl Default for Preferences {
             power_share_stop_copies: crate::upload::power_share::DEFAULT_STOP_COPIES,
             power_share_keywords: String::new(),
             client_analyzer: false,
+            ed3k_enabled: false,
+            ed3k_udp_port: 0,
+            ed3k_joint_downloads: true,
         }
     }
 }

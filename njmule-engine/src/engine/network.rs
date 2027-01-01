@@ -53,6 +53,8 @@ use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::download::download_manager::{self, Action, DownloadEvent, DownloadManager, KadLink, ServerLink};
 use crate::download::download_session;
 use crate::download::finished_downloads::FinishedDownloads;
+use crate::ed3k::host::{HostRequest, News};
+use crate::ed3k::session::Handle;
 use crate::engine::address_watch::{AddressWatch, Reaction};
 use crate::engine::default_lists;
 use crate::engine::ip_filter_lists;
@@ -99,6 +101,7 @@ use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeR
 use crate::search::search_manager::{
     Effect as SearchEffect, KadSearches, Scope, SearchManager, SpamRater, StartError, Timer,
 };
+use crate::search::search_parser;
 use crate::search::seen_file_index::{self, SeenFileIndex};
 use crate::search::spam_filter::{self, SpamFilter};
 use crate::search::stored_searches;
@@ -123,6 +126,7 @@ use crate::upnp::{gluetun_port_sync, port_forwarding};
 use crate::util::ipv6;
 
 mod chats;
+pub(crate) mod ed3k;
 mod filter;
 mod forwarding;
 mod kad;
@@ -165,6 +169,8 @@ pub enum DownloadChange {
     /// Asks the source for this download, when it is free to move.
     SwapSource(SocketAddr),
 }
+
+use self::ed3k::IpBlocks;
 
 /// What the API asks the network side.
 #[derive(Debug)]
@@ -305,6 +311,12 @@ pub enum Command {
     TempDir(oneshot::Sender<PathBuf>),
     /// Takes over another client's download, its part.met and data copied into our temp folder, in a category.
     AdoptDownload(PathBuf, PathBuf, u32, oneshot::Sender<io::Result<DownloadInfo>>),
+    /// What the `ed3k` node asks.
+    Ed3k(HostRequest),
+    /// The `ed3k` node started, or stopped.
+    Ed3kRuns(Option<Handle>),
+    /// Which hosts the IP filter blocks.
+    IpBlocks(oneshot::Sender<IpBlocks>),
     Stop(oneshot::Sender<()>),
 }
 
@@ -551,6 +563,8 @@ pub struct Network {
     link_events: mpsc::UnboundedSender<LinkEvent>,
     peer_events: mpsc::UnboundedSender<PeerEvent>,
     kad: KadSide,
+    // The `ed3k` node, while it runs.
+    ed3k: Option<Handle>,
     default_lists: bool,
     automatic_connections: bool,
     probe_ipv6: bool,
@@ -779,6 +793,7 @@ pub async fn start(
         link_events: links_in,
         peer_events: peers_in,
         kad: KadSide::new(kad_in),
+        ed3k: None,
         upnp: forwarding::Upnp::new(switches.upnp),
         gluetun: forwarding::Gluetun::default(),
         default_lists: switches.default_lists,
@@ -960,8 +975,7 @@ impl Network {
             }
             Command::StartSearch(query, scope, answer) => {
                 let Some(scope) = scope.or_else(|| self.automatic_scope()) else {
-                    let _ =
-                        answer.send(Err(StartError::Unavailable("Not connected to a server or to Kad.".to_owned())));
+                    let _ = answer.send(self.start_search_on_ed3k(&query));
                     return;
                 };
                 let id = self.session.id();
@@ -972,6 +986,9 @@ impl Network {
                 let started = self.searches.start(&query, scope, id, kad, |packet| session.send(packet), &mut effects);
                 if let Ok(search) = started {
                     self.known_searches.insert(search);
+                    if let Ok(expression) = search_parser::parse(&query) {
+                        self.search_on_ed3k(search, expression);
+                    }
                 }
                 // The search is told first, so that its events find it.
                 let _ = answer.send(started);
@@ -1144,6 +1161,11 @@ impl Network {
                     self.after_downloads();
                     let _ = answer.send(added);
                 }
+            }
+            Command::Ed3k(request) => self.ed3k_request(request),
+            Command::Ed3kRuns(node) => self.ed3k_runs(node),
+            Command::IpBlocks(answer) => {
+                let _ = answer.send(self.ip_blocks_for_ed3k());
             }
             Command::Downloads(answer) => {
                 let mut all = self.downloads.downloads();
@@ -1615,6 +1637,7 @@ impl Network {
         let settings = upload_settings(&preferences, self.friend_slot);
         let (files, downloads) = (&self.shared_files, &self.downloads);
         self.uploads.tick(settings, &|hash: &[u8; 16]| uploadable(files, downloads, hash), Instant::now());
+        self.count_ed3k();
         self.after_uploads();
         let ours = self.shared.our_hello();
         self.downloads.refill(preferences.max_download_kibps, &ours);
@@ -1625,6 +1648,7 @@ impl Network {
         self.publish_files();
         self.second();
         self.kad_second();
+        self.ed3k_second();
         self.since_bind_check = self.since_bind_check.saturating_add(1);
         if self.since_bind_check >= BIND_CHECK_SECONDS {
             self.since_bind_check = 0;
@@ -2439,7 +2463,11 @@ impl Network {
                     }
                     self.publish(EngineEvent::DiskSpace { directory: self.downloads.temp_dir(), enough });
                 }
+                DownloadEvent::VerifiedPart { hash, part } => {
+                    self.tell_ed3k(News::PartChecked { file: hash, part, passed: true });
+                }
                 DownloadEvent::CorruptPart { info, part } => {
+                    self.tell_ed3k(News::PartChecked { file: info.hash, part, passed: false });
                     self.user_log(
                         LogLevel::Warning,
                         format!("Part {part} of {} is corrupt: downloading it again", info.name),
@@ -3316,6 +3344,7 @@ impl Network {
             forwarding: self.upnp.answer.name().to_owned(),
             router: self.upnp.router.clone(),
             kad_port_taken: Some(self.kad.port_taken).filter(|port| *port != 0),
+            ed3k: self.ed3k.is_some(),
             hashing: self.shares_hashing_status(),
             gluetun: self.gluetun.status.clone(),
         }

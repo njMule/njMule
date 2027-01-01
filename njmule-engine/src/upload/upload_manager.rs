@@ -299,7 +299,12 @@ pub struct UploadManager {
     kad_requests: Vec<KadRequest>,
     counts: Option<Box<dyn FileCounts>>,
     comments: Comments,
+    // Whether the client with a user hash trades with us over `ed3k`, and so gets no slot here.
+    over_ed3k: OverEd3k,
 }
+
+/// Whether the client with a user hash trades with us over `ed3k`.
+pub type OverEd3k = Box<dyn Fn(&[u8; 16]) -> bool + Send>;
 
 // Our comment of a shared file, which a client asking for it hears.
 type Comments = Box<dyn Fn(&[u8; 16]) -> Option<FileComment> + Send>;
@@ -337,6 +342,7 @@ impl UploadManager {
             kad_requests: Vec::new(),
             counts: None,
             comments: Box::new(|_| None),
+            over_ed3k: Box::new(|_| false),
         }
     }
 
@@ -857,6 +863,22 @@ impl UploadManager {
         }
     }
 
+    /// Tells clients that trade with us over `ed3k`, whose upload requests are not taken here.
+    pub fn set_over_ed3k(&mut self, over_ed3k: OverEd3k) {
+        self.over_ed3k = over_ed3k;
+    }
+
+    /// Bytes uploaded over `ed3k` within the same limit.
+    pub fn sent_over_ed3k(&mut self, bytes: u64, now: Instant) {
+        if let Some(budget) = &mut self.budget {
+            *budget = budget.saturating_sub(i64::try_from(bytes).unwrap_or(i64::MAX));
+        }
+        let at = self.clock(now);
+        if let Some(meter) = &mut self.sending {
+            meter.add(bytes, at);
+        }
+    }
+
     /// One step of the queue: the budget renewed, slots fed, ended and filled.
     pub fn tick(&mut self, settings: Settings, find: Find<'_>, now: Instant) {
         let disabled_wait_times = self.settings.save_wait_time && !settings.save_wait_time;
@@ -1000,7 +1022,7 @@ impl UploadManager {
         };
         let (user_hash, ip, trusted) = (session.user_hash(), session.link().remote().ip(), session.is_trusted());
         let port = session.peer().tcp_port;
-        if self.is_banned(ip, now) {
+        if self.is_banned(ip, now) || (self.over_ed3k)(&user_hash) {
             return;
         }
         let now_unix = unix_now();

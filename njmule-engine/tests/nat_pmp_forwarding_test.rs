@@ -167,7 +167,7 @@ impl Forwardings {
         let forwarding = PortForwarding::start_with(
             routers,
             4662,
-            Some(4672),
+            &[4672],
             Arc::new(move |_, _, line| log.lock().unwrap().push(line.to_owned())),
             Arc::new(move |wait| {
                 let _ = asking.send(wait);

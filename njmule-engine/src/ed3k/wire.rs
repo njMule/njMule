@@ -11,8 +11,6 @@ use prost::Message;
 
 /// Maximum uncompressed (and compressed) frame body length (`Protocol.md` §5.1, §5.2): 1 MiB.
 pub const MAX_FRAME_BODY_LEN: usize = 1024 * 1024;
-/// Minimum uncompressed body length below which a sender should not attempt zstd compression (§5.3).
-pub const COMPRESS_THRESHOLD: usize = 64;
 
 /// Core frame type numbers (`Protocol.md` §5.1).
 pub mod frame_type {
@@ -42,6 +40,7 @@ pub mod caps {
     pub const ROUTER: u64 = 1 << 0;
     pub const RELAY: u64 = 1 << 1;
     pub const INDEX: u64 = 1 << 2;
+    pub const ED2K: u64 = 1 << 6;
 }
 
 /// Wire framing errors mapped to §4.1 `PROTOCOL` vs §5.6 `Error{MALFORMED}`.
@@ -51,12 +50,14 @@ pub enum FrameError {
     Protocol(&'static str),
     /// Body truncated, invalid zstd stream, output > 1 MiB, or invalid protobuf -> `Error{MALFORMED}`.
     Malformed(&'static str),
+    /// A zstd dictionary we do not hold -> `Error{UNSUPPORTED}`.
+    Unsupported(&'static str),
 }
 
 impl std::fmt::Display for FrameError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Protocol(msg) | Self::Malformed(msg) => f.write_str(msg),
+            Self::Protocol(msg) | Self::Malformed(msg) | Self::Unsupported(msg) => f.write_str(msg),
         }
     }
 }
@@ -84,48 +85,30 @@ pub fn encode_frame(frame_type: u64, body: &[u8]) -> Result<Vec<u8>, FrameError>
     Ok(out)
 }
 
-/// Encodes a protobuf message as an `ed3k` frame (uncompressed, or zstd-compressed if `allow_compress` is true,
-/// `body.len() >= COMPRESS_THRESHOLD`, and the compressed frame is strictly smaller).
-pub fn encode_message<M: Message>(frame_type: u64, msg: &M, allow_compress: bool) -> Result<Vec<u8>, FrameError> {
-    let raw = msg.encode_to_vec();
-    if raw.len() > MAX_FRAME_BODY_LEN {
-        return Err(FrameError::Protocol("encoded message exceeds 1 MiB limit"));
-    }
-    if allow_compress && raw.len() >= COMPRESS_THRESHOLD {
-        let compressed = zstd_compress(&raw);
-        if compressed.len() < raw.len() {
-            let tag = frame_type
-                .checked_shl(1)
-                .and_then(|v| v.checked_add(1))
-                .ok_or(FrameError::Protocol("frame type overflow"))?;
-            let mut out = Vec::with_capacity(10usize.saturating_add(compressed.len()));
-            prost::encoding::encode_varint(tag, &mut out);
-            prost::encoding::encode_varint(compressed.len() as u64, &mut out);
-            out.extend_from_slice(&compressed);
-            return Ok(out);
-        }
-    }
-    encode_frame(frame_type, &raw)
+/// Encodes a protobuf message as a frame. Never compressed, which a sender may always choose (§5.3): the pure-Rust
+/// zstd encoder writes frames with a magic number and a checksum, which the profile leaves out.
+pub fn encode_message<M: Message>(frame_type: u64, msg: &M) -> Result<Vec<u8>, FrameError> {
+    encode_frame(frame_type, &msg.encode_to_vec())
 }
 
-/// Decodes one `ed3k` frame from the start of `input`, returning `(Frame, bytes_consumed)`.
-///
-/// Enforces §5.1–§5.3 rules: varint ≤ 10 bytes, `len <= 1 MiB`, and bounded streaming zstd decompression rejecting
-/// output > 1 MiB.
+/// Decodes one frame from the start of `input`, returning it with the bytes it takes.
 pub fn decode_frame(input: &[u8]) -> Result<(Frame, usize), FrameError> {
     let (tag, after_tag) = decode_varint_strict(input)?;
-    let (len_u64, header_len) = decode_varint_strict(after_tag)?;
-    let body_len = usize::try_from(len_u64).map_err(|_| FrameError::Protocol("frame length overflow"))?;
-    if body_len > MAX_FRAME_BODY_LEN {
-        return Err(FrameError::Protocol("frame length exceeds 1 MiB limit"));
-    }
-    let header_consumed = input.len().saturating_sub(header_len.len());
-    let wire_body = header_len.get(..body_len).ok_or(FrameError::Malformed("truncated frame body"))?;
-    let total_consumed = header_consumed.saturating_add(body_len);
-    let compressed = (tag & 1) == 1;
-    let frame_type = tag >> 1;
-    let body = if compressed { zstd_decompress_bounded(wire_body, MAX_FRAME_BODY_LEN)? } else { wire_body.to_vec() };
-    Ok((Frame { frame_type, compressed, body }, total_consumed))
+    let (length, after_header) = decode_varint_strict(after_tag)?;
+    let length = usize::try_from(length)
+        .ok()
+        .filter(|length| *length <= MAX_FRAME_BODY_LEN)
+        .ok_or(FrameError::Protocol("frame length exceeds 1 MiB limit"))?;
+    let body = after_header.get(..length).ok_or(FrameError::Malformed("truncated frame body"))?;
+    let consumed = input.len().saturating_sub(after_header.len()).saturating_add(length);
+    Ok((inflate_body(tag, body.to_vec())?, consumed))
+}
+
+/// The frame of `tag` whose body arrived as `body`, decompressed when its tag says so.
+pub fn inflate_body(tag: u64, body: Vec<u8>) -> Result<Frame, FrameError> {
+    let compressed = tag & 1 == 1;
+    let body = if compressed { zstd_decompress_bounded(&body, MAX_FRAME_BODY_LEN)? } else { body };
+    Ok(Frame { frame_type: tag >> 1, compressed, body })
 }
 
 fn decode_varint_strict(mut slice: &[u8]) -> Result<(u64, &[u8]), FrameError> {
@@ -136,48 +119,72 @@ fn decode_varint_strict(mut slice: &[u8]) -> Result<(u64, &[u8]), FrameError> {
     Ok((value, slice))
 }
 
-/// Compresses `data` into a standard zstd frame using pure-Rust `ruzstd::encoding`.
-pub fn zstd_compress(data: &[u8]) -> Vec<u8> {
-    let mut out = Vec::new();
-    ruzstd::encoding::compress(data, &mut out, ruzstd::encoding::CompressionLevel::Fastest);
-    out
-}
-
-/// Decompresses a zstd frame (standard or magicless) in bounded streaming fashion, refusing any output > `max_bytes`.
+/// Decompresses exactly one magicless zstd frame of the §5.3 profile, refusing an output above `max_bytes`, a window
+/// above 1 MiB, a dictionary, and a content size or checksum that does not match.
 pub fn zstd_decompress_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, FrameError> {
-    if input.is_empty() {
-        return Err(FrameError::Malformed("empty zstd frame"));
+    const MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
+    const MAX_WINDOW: u64 = 1024 * 1024;
+    const RESERVED: u8 = 0x08;
+    const TELLS_SIZE: u8 = 0xE0;
+    let &descriptor = input.first().ok_or(FrameError::Malformed("empty zstd frame"))?;
+    if descriptor & RESERVED != 0 {
+        return Err(FrameError::Malformed("not a magicless zstd frame"));
     }
-    // `ed3k` §5.3 allows magicless zstd frames (omitting the 4-byte RFC 8878 magic 0xFD2FB528).
-    const ZSTD_MAGIC: [u8; 4] = [0x28, 0xB5, 0x2F, 0xFD];
-    let owned;
-    let src: &[u8] = if input.get(..4) == Some(ZSTD_MAGIC.as_slice()) {
-        input
-    } else {
-        let mut with_magic = Vec::with_capacity(4usize.saturating_add(input.len()));
-        with_magic.extend_from_slice(&ZSTD_MAGIC);
-        with_magic.extend_from_slice(input);
-        owned = with_magic;
-        &owned
-    };
-
-    let mut decoder =
-        ruzstd::decoding::StreamingDecoder::new(src).map_err(|_| FrameError::Malformed("bad zstd header"))?;
+    // The decoder wants the magic number, and no dictionary ID, which may be there as 0.
+    let (header, rest) = without_dictionary(input, descriptor)?;
+    let start = [MAGIC.as_slice(), &header].concat();
+    let source = start.as_slice().chain(rest);
+    let mut decoder = ruzstd::decoding::StreamingDecoder::new_with_max_window_size(source, MAX_WINDOW)
+        .map_err(|_| FrameError::Malformed("bad zstd header"))?;
+    let told = decoder.decoder.content_size();
+    if descriptor & TELLS_SIZE != 0 && told > max_bytes as u64 {
+        return Err(FrameError::Malformed("zstd content size exceeds the limit"));
+    }
     let mut out = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
-        let n = decoder.read(&mut chunk).map_err(|_| FrameError::Malformed("zstd decode error"))?;
-        if n == 0 {
+        let read = decoder.read(&mut chunk).map_err(|_| FrameError::Malformed("zstd decode error"))?;
+        if read == 0 {
             break;
         }
-        if out.len().saturating_add(n) > max_bytes {
-            return Err(FrameError::Malformed("zstd output exceeds 1 MiB limit"));
+        if out.len().saturating_add(read) > max_bytes {
+            return Err(FrameError::Malformed("zstd output exceeds the limit"));
         }
-        if let Some(slice) = chunk.get(..n) {
-            out.extend_from_slice(slice);
-        }
+        out.extend_from_slice(chunk.get(..read).unwrap_or_default());
+    }
+    let (source, state) = decoder.into_parts();
+    if !state.is_finished() || !source.into_inner().1.is_empty() {
+        return Err(FrameError::Malformed("not exactly one zstd frame"));
+    }
+    if descriptor & TELLS_SIZE != 0 && told != out.len() as u64 {
+        return Err(FrameError::Malformed("wrong zstd content size"));
+    }
+    if state.get_checksum_from_data().is_some_and(|sum| state.get_calculated_checksum() != Some(sum)) {
+        return Err(FrameError::Malformed("wrong zstd checksum"));
     }
     Ok(out)
+}
+
+// The header of a magicless frame up to its dictionary ID, which must be 0, and what follows.
+fn without_dictionary(input: &[u8], descriptor: u8) -> Result<(Vec<u8>, &[u8]), FrameError> {
+    const SINGLE_SEGMENT: u8 = 0x20;
+    const DICTIONARY: u8 = 0x03;
+    let fixed = if descriptor & SINGLE_SEGMENT == 0 { 2 } else { 1 };
+    let length = match descriptor & DICTIONARY {
+        3 => 4,
+        length => usize::from(length),
+    };
+    let short = FrameError::Malformed("bad zstd header");
+    let (header, rest) = input.split_at_checked(fixed).ok_or(short.clone())?;
+    let (id, rest) = rest.split_at_checked(length).ok_or(short)?;
+    if id.iter().any(|byte| *byte != 0) {
+        return Err(FrameError::Unsupported("zstd dictionaries are not held"));
+    }
+    let mut header = header.to_vec();
+    if let Some(first) = header.first_mut() {
+        *first = descriptor & !DICTIONARY;
+    }
+    Ok((header, rest))
 }
 
 /// Encodes a [`SocketAddr`] into the §5.4 compact endpoint representation: 6 bytes (IPv4) or 18 bytes (IPv6),
@@ -480,6 +487,58 @@ pub struct Record {
     pub file: Option<FileInfo>,
     #[prost(message, optional, tag = "3")]
     pub note: Option<Note>,
+    #[prost(message, optional, tag = "11")]
+    pub alias: Option<Alias>,
+}
+
+/// Another name of a file (`extensions/alias.md` §1).
+#[derive(Clone, PartialEq, Message)]
+pub struct Alias {
+    #[prost(string, tag = "1")]
+    pub scheme: String,
+    #[prost(bytes = "vec", tag = "2")]
+    pub id: Vec<u8>,
+    #[prost(uint32, tag = "3")]
+    pub rel: u32,
+    #[prost(bytes = "vec", tag = "4")]
+    pub root: Vec<u8>,
+    #[prost(uint64, tag = "5")]
+    pub size: u64,
+    #[prost(string, tag = "6")]
+    pub name: String,
+    #[prost(uint32, tag = "7")]
+    pub set_files: u32,
+    #[prost(uint64, tag = "8")]
+    pub set_size: u64,
+    #[prost(string, tag = "9")]
+    pub entry: String,
+    #[prost(string, tag = "10")]
+    pub password: String,
+}
+
+/// A signed list of nodes (`extensions/bootstrap.md` §2).
+#[derive(Clone, PartialEq, Message)]
+pub struct NodeFile {
+    #[prost(bytes = "vec", tag = "1")]
+    pub body: Vec<u8>,
+    #[prost(bytes = "vec", tag = "2")]
+    pub key: Vec<u8>,
+    #[prost(message, repeated, tag = "3")]
+    pub sigs: Vec<Signature>,
+}
+
+#[derive(Clone, PartialEq, Message)]
+pub struct NodeList {
+    #[prost(uint64, tag = "1")]
+    pub created: u64,
+    #[prost(bytes = "vec", tag = "2")]
+    pub nodes4: Vec<u8>,
+    #[prost(bytes = "vec", tag = "3")]
+    pub nodes6: Vec<u8>,
+    #[prost(string, tag = "4")]
+    pub comment: String,
+    #[prost(bytes = "vec", tag = "5")]
+    pub net_tag: Vec<u8>,
 }
 
 #[derive(Clone, PartialEq, Message)]

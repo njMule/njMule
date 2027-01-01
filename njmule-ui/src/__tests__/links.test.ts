@@ -9,6 +9,8 @@ describe('links', () => {
     const OTHER_HASH = 'FEDCBA9876543210FEDCBA9876543210';
     const LINK = `ed2k://|file|My%20File.iso|1048576|${HASH}|/`;
     const MAGNET = `magnet:?xt=urn:ed2k:${HASH.toLowerCase()}&xl=1048576&dn=My%20File.iso`;
+    const ROOT = 'iu5zjaxa2tyu4cclmghrbngftjlmiuaz6kax7bi3fr2o4tcb6yza';
+    const ED3K = `ed3k:file?b3=${ROOT}&sz=1048576`;
     let text = '';
     let found: FileLink[] = [];
 
@@ -57,6 +59,13 @@ describe('links', () => {
         thenTheFilesAre();
     });
 
+    it('should take an ed3k link by its eD2K hash or its root', () => {
+        givenTheText(`${ED3K}&dn=My%20File.iso&ed2k=${HASH.toLowerCase()} and ${ED3K} and ed3k:file?sz=7`);
+        whenTheLinksAreFound();
+        thenTheFilesAre('My File.iso', 'ed3k iu5zjaxa2tyu');
+        thenTheHashesAre(HASH, ROOT.toUpperCase());
+    });
+
     it('should keep the order of eD2K and magnet links', () => {
         givenTheText(`${MAGNET.replace(HASH.toLowerCase(), OTHER_HASH).replace('My%20File', 'First')}\n${LINK}`);
         whenTheLinksAreFound();
@@ -83,6 +92,10 @@ describe('links', () => {
 
     function thenTheLinksAre(...links: string[]): void {
         expect(found.map((f) => f.link)).toEqual(links);
+    }
+
+    function thenTheHashesAre(...hashes: string[]): void {
+        expect(found.map((f) => f.hash)).toEqual(hashes);
     }
 
     function thenTheFirstSizeIs(bytes: number): void {

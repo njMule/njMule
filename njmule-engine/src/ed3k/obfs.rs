@@ -240,28 +240,31 @@ pub fn unmask_datagram(net: NetworkId, obf_id: &[u8; 12], dir: Direction, datagr
     Some(UnmaskedDatagram { kind, salt, body })
 }
 
-/// Splits a QUIC handshake datagram into `pieces` (`2..=4`) fragment payloads (`msg_id || frag || slice`).
-pub fn split_handshake_fragments(body: &[u8], msg_id: u8, pieces: u8) -> Option<Vec<Vec<u8>>> {
+/// Splits a QUIC handshake datagram into `pieces` (`2..=4`) fragment payloads (`msg_id || frag || slice`) of random
+/// sizes, which blur the fixed size of QUIC's first packets (§4.4).
+pub fn split_handshake_fragments(body: &[u8], msg_id: u8, pieces: u8, rng: &mut impl Rng) -> Option<Vec<Vec<u8>>> {
     if !(2..=4).contains(&pieces) || body.len() < usize::from(pieces) {
         return None;
     }
-    let count = usize::from(pieces);
-    let base = body.len().checked_div(count)?;
-    let rem = body.len().checked_rem(count)?;
-    let mut out = Vec::with_capacity(count);
-    let mut offset = 0usize;
-    for idx in 0..count {
-        let extra = usize::from(idx < rem);
-        let len = base.saturating_add(extra);
-        let end = offset.checked_add(len)?;
-        let slice = body.get(offset..end)?;
-        let mut payload = Vec::with_capacity(2usize.saturating_add(len));
+    let mut cuts = vec![0, body.len()];
+    while cuts.len() <= usize::from(pieces) {
+        let cut = rng.random_range(1..body.len());
+        if !cuts.contains(&cut) {
+            cuts.push(cut);
+        }
+    }
+    cuts.sort_unstable();
+    let mut out = Vec::with_capacity(usize::from(pieces));
+    for (idx, piece) in (0..pieces).zip(cuts.windows(2)) {
+        let [from, to] = piece else {
+            return None;
+        };
+        let slice = body.get(*from..*to)?;
+        let mut payload = Vec::with_capacity(2usize.saturating_add(slice.len()));
         payload.push(msg_id);
-        let idx_u8 = u8::try_from(idx).ok()?;
-        payload.push((idx_u8 << 4) | (pieces & 0x0F));
+        payload.push((idx << 4) | pieces);
         payload.extend_from_slice(slice);
         out.push(payload);
-        offset = end;
     }
     Some(out)
 }

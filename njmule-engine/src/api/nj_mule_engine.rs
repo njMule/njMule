@@ -46,6 +46,8 @@ use crate::api::upload_priority::UploadPriority;
 use crate::config::app_directories::AppDirectories;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
+use crate::ed3k::links::Ed3kFileLink;
+use crate::ed3k::session::Ed3kStatus;
 use crate::engine::NotesError;
 use crate::engine::network::{ConnectError, MoreAnswer};
 use crate::files::container_sniffer::ContainerVerdict;
@@ -81,6 +83,9 @@ impl fmt::Display for AddDownloadError {
 }
 
 impl std::error::Error for AddDownloadError {}
+
+/// Why nothing can be asked of `ed3k`.
+pub const ED3K_OFF: &str = "ed3k is not enabled";
 
 pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     fn preferences(&self) -> Preferences;
@@ -484,4 +489,26 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
 
     /// Installs the version ready, now (`restart`) or when njMule exits; why not when none can be.
     fn install_update(&self, restart: bool) -> impl Future<Output = Result<UpdateStatus, String>> + Send;
+
+    /// How the `ed3k` node stands; it is off by default.
+    fn ed3k_status(&self) -> impl Future<Output = Ed3kStatus> + Send {
+        let preferences = self.preferences();
+        std::future::ready(Ed3kStatus::stopped(preferences.ed3k_enabled, &[0u8; 16], preferences.ed3k_joint_downloads))
+    }
+
+    /// Joins the `ed3k` network through a source of node lists, a node link, or `<node ID>@<address>:<port>` entries;
+    /// how many there were.
+    fn ed3k_import_nodes(&self, _input: String) -> impl Future<Output = Result<usize, String>> + Send {
+        std::future::ready(Err(ED3K_OFF.to_owned()))
+    }
+
+    /// The eD2K link of the file an `ed3k:file` link names.
+    fn ed3k_resolve(&self, _link: Ed3kFileLink) -> impl Future<Output = Result<FileLink, String>> + Send {
+        std::future::ready(Err(ED3K_OFF.to_owned()))
+    }
+
+    /// Migrates the persisted eD2K user hash to the §14.2 `ed3k`-derived hash (requires restart; resets eD2K credits).
+    fn ed3k_migrate_user_hash(&self) -> impl Future<Output = Result<String, String>> + Send {
+        std::future::ready(Err("ed3k user-hash migration is not supported by this engine".to_owned()))
+    }
 }

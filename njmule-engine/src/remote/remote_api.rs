@@ -47,6 +47,7 @@ use crate::config::schedule::Schedule;
 use crate::crypto::rsa_keys;
 use crate::download::import_parts::{self, ImportProgress};
 use crate::download::local_copy_scan;
+use crate::ed3k::links::Ed3kFileLink;
 use crate::engine::NotesError;
 use crate::engine::ip_filter_lists;
 use crate::engine::network::{ConnectError, MoreAnswer};
@@ -134,7 +135,7 @@ const SECONDS_IN_A_MINUTE: usize = 60;
 
 // What a guest of the web interface may read: the transfers, the searches made, the servers, Kad and the statistics;
 // never the settings, the log, the chats, the shared files or the files' data.
-const GUEST_READS: [&str; 21] = [
+const GUEST_READS: [&str; 22] = [
     "getApi",
     "getStatus",
     "getLimits",
@@ -153,6 +154,7 @@ const GUEST_READS: [&str; 21] = [
     "getKad",
     "listKadContacts",
     "listKadSearches",
+    "getEd3kStatus",
     "listSearches",
     "getSearchResults",
     "listCategories",
@@ -426,6 +428,12 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         )
         .route("/kad/recheck", post(recheck_kad::<E>))
         .route("/kad/bootstrap", post(bootstrap_kad::<E>))
+        .route(
+            "/ed3k",
+            get(|State(engine): State<E>| async move { Json(api_json::ed3k_status(&engine.ed3k_status().await)) }),
+        )
+        .route("/ed3k/nodes", post(import_ed3k_nodes::<E>))
+        .route("/ed3k/migrate-hash", post(migrate_ed3k_user_hash::<E>))
         .route("/kad/nodes", post(add_kad_contacts::<E>))
         .route("/servers", get(servers::<E>).post(add_server::<E>))
         .route("/servers/{address}", axum::routing::delete(remove_server::<E>))
@@ -1617,7 +1625,7 @@ async fn start_search<E: NjMuleEngine>(
     };
     let asked = body.get("scope").and_then(Value::as_str).unwrap_or("server");
     let scope = if asked.eq_ignore_ascii_case("automatic") {
-        Some(automatic_scope(&engine).await?)
+        automatic_scope(&engine).await?
     } else {
         Some(
             Scope::parse(asked)
@@ -1634,16 +1642,20 @@ async fn start_search<E: NjMuleEngine>(
     Ok((StatusCode::CREATED, Json(json!({"id": started}))).into_response())
 }
 
-// As the desktop app picks it: the network connected, Kad with both unless the server is a static or a big one.
-async fn automatic_scope<E: NjMuleEngine>(engine: &E) -> Result<Scope, ApiError> {
+// As the desktop app picks it: the network connected, Kad with both unless the server is a static or a big one. None
+// while only `ed3k` runs, which the engine then searches alone.
+async fn automatic_scope<E: NjMuleEngine>(engine: &E) -> Result<Option<Scope>, ApiError> {
     let status = engine
         .status()
         .await
         .ok_or_else(|| ApiError::new(StatusCode::SERVICE_UNAVAILABLE, "The engine is stopping."))?;
     let kad_connected = status.kad.as_ref().is_some_and(|kad| kad.connected);
     let known = engine.servers().await.len();
-    search_request::automatic(status.server.is_some(), kad_connected, status.server.as_ref(), known)
-        .ok_or_else(|| ApiError::new(StatusCode::CONFLICT, "Not connected to a server or to Kad."))
+    let scope = search_request::automatic(status.server.is_some(), kad_connected, status.server.as_ref(), known);
+    if scope.is_none() && !status.ed3k {
+        return Err(ApiError::new(StatusCode::CONFLICT, "Not connected to a server or to Kad."));
+    }
+    Ok(scope)
 }
 
 /// Tells whether a search would take an expression, before it starts.
@@ -1876,9 +1888,13 @@ async fn add_downloads<E: NjMuleEngine>(State(engine): State<E>, Body(body): Bod
     };
     let mut links = Vec::with_capacity(texts.len());
     for text in texts {
+        if let Some(link) = Ed3kFileLink::parse(text) {
+            links.push(engine.ed3k_resolve(link).await.map_err(|reason| ApiError::new(StatusCode::CONFLICT, reason))?);
+            continue;
+        }
         match Ed2kLink::try_parse(text.trim()) {
             Some(Ed2kLink::File(link)) => links.push(link),
-            _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Not an eD2K file link: {text}"))),
+            _ => return Err(ApiError::new(StatusCode::BAD_REQUEST, format!("Not an eD2K or ed3k file link: {text}"))),
         }
     }
     let category = optional_number(&body, "category")?;
@@ -3091,4 +3107,24 @@ async fn similar_files<E: NjMuleEngine>(
         })
         .collect();
     Ok(Json(Value::Array(out)))
+}
+
+async fn import_ed3k_nodes<E: NjMuleEngine>(
+    State(engine): State<E>,
+    Body(body): Body,
+) -> Result<Json<Value>, ApiError> {
+    let link = body
+        .get("link")
+        .and_then(Value::as_str)
+        .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, "link is required"))?
+        .to_owned();
+    let imported =
+        engine.ed3k_import_nodes(link).await.map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
+    Ok(Json(json!({ "imported": imported })))
+}
+
+async fn migrate_ed3k_user_hash<E: NjMuleEngine>(State(engine): State<E>) -> Result<Json<Value>, ApiError> {
+    let user_hash =
+        engine.ed3k_migrate_user_hash().await.map_err(|reason| ApiError::new(StatusCode::CONFLICT, reason))?;
+    Ok(Json(json!({ "userHash": user_hash, "restartRequired": true })))
 }

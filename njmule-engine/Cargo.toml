@@ -91,6 +91,7 @@ tracing-appender = "0.2.5"
 tracing-subscriber = "0.3.23"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 unicode-general-category = "1.1.0"
+unicode-normalization = "0.1.26"
 url = "2.5.9"
 walkdir = "2.5.0"
 webpki-root-certs = "1.0.11"

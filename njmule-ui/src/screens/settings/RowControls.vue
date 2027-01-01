@@ -49,13 +49,17 @@ const BUTTONS: Record<Action, { text: string; icon: IconName }> = {
     serverLists: { text: 'IDS_EDITLIST', icon: 'EDIT' },
     updateIpFilter: { text: 'IDS_SV_UPDATE', icon: 'REFRESH' },
     testNotifications: { text: 'IDS_TEST', icon: 'SEND' },
+    migrateEd3kHash: { text: 'nj.settings.ed3k.migrateHashButton', icon: 'SHIELD' },
 };
 
 // A button before the switch it goes with; after the field otherwise.
 const buttonFirst = computed(() => props.row.action === 'serverLists');
 
-// The IP filter's lists are fetched only while they are right.
+// The IP filter's lists are fetched only while they are right; ed3k hash migration requires ed3k enabled.
 const buttonOff = computed(() => {
+    if (props.row.action === 'migrateEd3kHash') {
+        return value('ed3k.enabled') !== 'true';
+    }
     const field = props.row.fields[0];
     if (props.row.action !== 'updateIpFilter' || field === undefined) {
         return false;

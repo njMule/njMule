@@ -423,6 +423,18 @@ async function testNotifications(): Promise<void> {
     }
 }
 
+async function migrateEd3kHash(): Promise<void> {
+    if (!globalThis.confirm(t('nj.ed3k.migrateConfirm'))) {
+        return;
+    }
+    try {
+        const res = await answer(api().POST('/ed3k/migrate-hash'));
+        message(t('nj.ed3k.migrated', res.userHash));
+    } catch (e) {
+        problem((e as Error).message);
+    }
+}
+
 function act(row: Row, action: Action): void {
     switch (action) {
         // Looks now, whatever the mode: the answer opens in its own window.
@@ -437,6 +449,9 @@ function act(row: Row, action: Action): void {
             break;
         case 'testNotifications':
             void testNotifications();
+            break;
+        case 'migrateEd3kHash':
+            void migrateEd3kHash();
             break;
     }
 }

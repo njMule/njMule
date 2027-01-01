@@ -195,10 +195,10 @@ pub struct PortForwarding {
 }
 
 impl PortForwarding {
-    /// Starts forwarding `tcp_port` and, when given, `udp_port` by a router of `routers`; `report` gets the outcome.
-    pub fn start(routers: Routers, tcp_port: u16, udp_port: Option<u16>, report: Report) -> Self {
+    /// Starts forwarding `tcp_port` and the `udp_ports` by a router of `routers`; `report` gets the outcome.
+    pub fn start(routers: Routers, tcp_port: u16, udp_ports: &[u16], report: Report) -> Self {
         let pause: Pause = Arc::new(|wait| Box::pin(tokio::time::sleep(wait)));
-        Self::start_with(routers, tcp_port, udp_port, report, pause, Arc::new(|| None))
+        Self::start_with(routers, tcp_port, udp_ports, report, pause, Arc::new(|| None))
     }
 
     /// As [`PortForwarding::start`], waiting with `pause` and opening the router's IPv6 firewall to the same ports at
@@ -206,13 +206,13 @@ impl PortForwarding {
     pub fn start_with(
         routers: Routers,
         tcp_port: u16,
-        udp_port: Option<u16>,
+        udp_ports: &[u16],
         report: Report,
         pause: Pause,
         ipv6: OurIpv6,
     ) -> Self {
         let mut wanted = vec![Mapping { protocol: Protocol::Tcp, port: tcp_port }];
-        wanted.extend(udp_port.map(|port| Mapping { protocol: Protocol::Udp, port }));
+        wanted.extend(udp_ports.iter().map(|port| Mapping { protocol: Protocol::Udp, port: *port }));
         let state = Arc::new(Mutex::new(State::default()));
         let (started, started_now) = watch::channel(false);
         let worker = Worker {

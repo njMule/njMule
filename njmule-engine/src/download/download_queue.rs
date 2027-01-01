@@ -73,6 +73,11 @@ pub enum QueueEvent {
         hash: [u8; 16],
         part: usize,
     },
+    /// A part passed its check.
+    Verified {
+        hash: [u8; 16],
+        part: usize,
+    },
     /// The sources at `ips`, IPv6 ones by their /64, were found sending corrupt data.
     CorruptSenders {
         hash: [u8; 16],
@@ -424,6 +429,24 @@ impl DownloadQueue {
         download.dirty = true;
         self.hash_set_known(hash);
         true
+    }
+
+    /// Bytes in `ranges` are another file's: those in parts no check passed are missing again.
+    pub fn discard_unchecked(&mut self, hash: &[u8; 16], ranges: &[Range<u64>]) {
+        let Some(download) = self.downloads.get_mut(hash).filter(|download| !download.finishing) else {
+            return;
+        };
+        for part in 0..download.file.part_count() {
+            if part_file::has(&download.verified, part) {
+                continue;
+            }
+            let of_part = part_file::part_range(download.file.size(), part);
+            for range in ranges {
+                download.file.lose(range.start.max(of_part.start), range.end.min(of_part.end));
+            }
+        }
+        download.dirty = true;
+        self.events.push(QueueEvent::Progress(*hash));
     }
 
     /// The hash set arrived: parts finished before it can now be checked, unless checked before a restart.
@@ -807,6 +830,7 @@ impl DownloadQueue {
         unset(&mut download.corrupted, part);
         download.since_ich.remove(&part);
         download.dirty = true;
+        self.events.push(QueueEvent::Verified { hash: *hash, part });
         self.finish_if_done(hash);
     }
 
