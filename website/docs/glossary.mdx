@@ -103,6 +103,11 @@ as in `ed2k://|file|name|size|hash|/`, optionally with an [AICH](#aich) root (`h
 (`p=`) or sources. Links can also name a server, a server list or a list of Kad nodes. See
 [eD2K links](desktop/ed2k-links.mdx).
 
+### ed3k
+
+A new file sharing network modelled on eD2K, with encrypted connections, which njMule can join too; it is
+experimental and off by default. See [ed3k network](network/ed3k.mdx).
+
 ### eMule
 
 The best-known client of eD2K and Kad, whose protocols, file formats and interface texts njMule
@@ -175,6 +180,11 @@ A list of address ranges njMule never talks to, read from `ipfilter.dat`, PeerGu
 lists and optionally updated from the web. Each range has a level, and ranges below the filter
 level (127 by default) block. Addresses under **Always allowed** are never blocked. See
 [IP filter](network/ip-filter.mdx).
+
+### Index node
+
+On [ed3k](#ed3k), a node that holds the records of many others, as an eD2K server does for its clients. The
+network works without one. See [Index nodes](network/ed3k.mdx#index-nodes).
 
 ## K
 
@@ -291,6 +301,11 @@ the [credits](#credits) each client has there. While you wait the source shows *
 [Downloads stay "Waiting"](troubleshooting.mdx#downloads-stay-waiting).
 
 ## R
+
+### Relay
+
+On [ed3k](#ed3k), a node others can reach that tells one behind a router who wants to connect to it, so that both
+open their routers at once. It carries no files. See [Behind a router](network/ed3k.mdx#behind-a-router).
 
 ### Release priority
 
