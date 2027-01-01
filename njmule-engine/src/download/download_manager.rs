@@ -29,6 +29,7 @@ use crate::download::download_queue::{self, DownloadQueue, QueueEvent};
 use crate::download::download_session::{Budget, Context, DownloadSession, Note, Outcome, State};
 use crate::download::endgame_trim;
 use crate::download::fruitless_ledger::{FruitlessSessionLedger, Verdict};
+use crate::download::import_parts::PartTaken;
 use crate::download::known_sources::{self, Candidate, Standing};
 use crate::ed3k::host::{BlockSpan, Wanted};
 use crate::ed3k::identity::parse_ed2k_user_hash_hint;
@@ -914,8 +915,12 @@ impl DownloadManager {
     }
 
     /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
-    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> bool {
-        self.entries.contains_key(hash) && self.queue.import_verified_part(hash, part, data)
+    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> PartTaken {
+        if self.entries.contains_key(hash) {
+            self.queue.import_verified_part(hash, part, data)
+        } else {
+            PartTaken::Refused
+        }
     }
 
     /// Tells clients that trade with us over `ed3k`, which are then left alone here.

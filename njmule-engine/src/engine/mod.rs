@@ -78,6 +78,7 @@ use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
 use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_mode::UpdateMode;
+use crate::download::import_parts::PartTaken;
 use crate::ed3k::host::Host;
 use crate::ed3k::identity::{NODE_KEY_FILE, NodeKey};
 use crate::ed3k::links::Ed3kFileLink;
@@ -1361,8 +1362,8 @@ impl Engine {
     }
 
     /// Writes a locally verified part into an incomplete download.
-    pub async fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> bool {
-        self.ask(|reply| Command::ImportPart(hash, part, data, reply)).await.unwrap_or(false)
+    pub async fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> PartTaken {
+        self.ask(|reply| Command::ImportPart(hash, part, data, reply)).await.unwrap_or(PartTaken::Refused)
     }
 
     /// The comments the sources of a download gave on it.
@@ -1945,7 +1946,12 @@ impl NjMuleEngine for Engine {
         Engine::supply_download_hash_set(self, hash, hashes)
     }
 
-    fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> impl Future<Output = bool> + Send {
+    fn import_download_part(
+        &self,
+        hash: [u8; 16],
+        part: usize,
+        data: Vec<u8>,
+    ) -> impl Future<Output = PartTaken> + Send {
         Engine::import_download_part(self, hash, part, data)
     }
 

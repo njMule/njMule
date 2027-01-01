@@ -2900,10 +2900,7 @@ async fn import_download_parts<E: NjMuleEngine>(
                 g.imported_parts = p.imported_parts;
                 g.imported_bytes = p.imported_bytes;
             },
-            |verified| {
-                let ok = handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data));
-                if ok { Ok(()) } else { Err("download no longer accepts imported parts".to_owned()) }
-            },
+            |verified| handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data)),
         );
         // Before the state is locked: a request for it would hold up a thread the engine may need to answer.
         if let Ok(report) = &outcome
@@ -3008,12 +3005,7 @@ async fn scan_local_copies<E: NjMuleEngine>(
                     &cancel,
                     |_| {},
                     |verified| {
-                        let ok = handle.block_on(engine_task.import_download_part(
-                            target.hash,
-                            verified.part,
-                            verified.data,
-                        ));
-                        if ok { Ok(()) } else { Err("skipped".to_owned()) }
+                        handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data))
                     },
                 ) {
                     total_scanned_parts = total_scanned_parts.saturating_add(report.scanned_parts);

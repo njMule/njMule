@@ -55,6 +55,7 @@ use crate::download::download_manager::{
 };
 use crate::download::download_session;
 use crate::download::finished_downloads::FinishedDownloads;
+use crate::download::import_parts::PartTaken;
 use crate::ed3k::host::{HostRequest, News};
 use crate::ed3k::session::Handle;
 use crate::engine::address_watch::{AddressWatch, Reaction};
@@ -245,7 +246,7 @@ pub enum Command {
     SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<u64>>),
     ImportPartsTargets(oneshot::Sender<Vec<crate::download::import_parts::ImportPartsTarget>>),
     SupplyHashSet([u8; 16], Vec<[u8; 16]>, oneshot::Sender<bool>),
-    ImportPart([u8; 16], usize, Vec<u8>, oneshot::Sender<bool>),
+    ImportPart([u8; 16], usize, Vec<u8>, oneshot::Sender<PartTaken>),
     PeerComments([u8; 16], oneshot::Sender<Vec<PeerComment>>),
     /// Downloads and uploads in detail, for diagnosing tests.
     Describe(oneshot::Sender<String>),

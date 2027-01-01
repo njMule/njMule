@@ -6,7 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot } from 'reka-ui';
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue';
 import { ApiError, answer, api, type Schemas } from '../api/client';
-import { filesHere } from '../files';
+import { filesHere, linesOf } from '../files';
 import { size } from '../format';
 import { t } from '../i18n';
 import type { Platform } from '../platform';
@@ -15,7 +15,7 @@ import DialogHeader from '../ui/DialogHeader.vue';
 import Icon from '../ui/Icon.vue';
 
 // Imports verified parts from a local file for one incomplete download, or runs a size-first
-// LocalCopyScan over a local folder, showing live progress with cancellation support.
+// LocalCopyScan over local folders, showing live progress with cancellation support.
 
 const props = defineProps<{
     mode: 'file' | 'folder';
@@ -33,7 +33,9 @@ const starting = ref(false);
 let pollTimer: ReturnType<typeof setInterval> | null = null;
 
 const running = computed(() => status.value?.running === true);
-const canStart = computed(() => !starting.value && !running.value && pathText.value.trim() !== '');
+// The folders typed, one per line; a single file otherwise.
+const paths = computed(() => linesOf(pathText.value));
+const canStart = computed(() => !starting.value && !running.value && paths.value.length > 0);
 
 function stopPolling(): void {
     if (pollTimer !== null) {
@@ -94,8 +96,8 @@ async function pickPath(): Promise<void> {
     try {
         if (props.mode === 'folder') {
             const chosen = await props.platform.chooseFolder(t('nj.importParts.scanFolderTitle'));
-            if (chosen) {
-                pathText.value = chosen;
+            if (chosen && !paths.value.includes(chosen)) {
+                pathText.value = [...paths.value, chosen].join('\n');
             }
         } else {
             const chosen = await props.platform.chooseFiles(t('nj.importParts.importFileTitle'));
@@ -115,19 +117,18 @@ async function start(): Promise<void> {
     starting.value = true;
     errorText.value = '';
     try {
-        const trimmed = pathText.value.trim();
         let snap: ImportStatus;
         if (props.mode === 'file' && props.download) {
             snap = await answer(
                 api().POST('/downloads/{hash}/import-parts', {
                     params: { path: { hash: props.download.hash } },
-                    body: { path: trimmed },
+                    body: { path: pathText.value.trim() },
                 }),
             );
         } else {
             snap = await answer(
                 api().POST('/downloads/scan-local', {
-                    body: { paths: [trimmed] },
+                    body: { paths: paths.value },
                 }),
             );
         }
@@ -168,19 +169,31 @@ async function cancel(): Promise<void> {
                 <p v-if="mode === 'file' && download" class="muted ellipsis" dir="auto">{{ download.name }}</p>
                 <p class="muted small">
                     {{ mode === 'file' ? t('nj.importParts.fileHint') : t('nj.importParts.folderHint') }}
+                    <template v-if="mode === 'folder'">{{ t('nj.importParts.onePerLine') }}</template>
                 </p>
                 <div class="path-row">
                     <label for="import-parts-path" class="sr-only">
                         {{ mode === 'file' ? t('nj.importParts.fileLabel') : t('nj.importParts.folderLabel') }}
                     </label>
+                    <textarea
+                        v-if="mode === 'folder'"
+                        id="import-parts-path"
+                        v-model="pathText"
+                        class="field area grow"
+                        rows="3"
+                        dir="ltr"
+                        :disabled="running"
+                        :placeholder="t('nj.importParts.folderLabel')"
+                    />
                     <input
+                        v-else
                         id="import-parts-path"
                         v-model="pathText"
                         class="field grow"
                         type="text"
                         dir="ltr"
                         :disabled="running"
-                        :placeholder="mode === 'file' ? t('nj.importParts.fileLabel') : t('nj.importParts.folderLabel')"
+                        :placeholder="t('nj.importParts.fileLabel')"
                         @keydown.enter.prevent="start"
                     />
                     <button
@@ -257,6 +270,12 @@ async function cancel(): Promise<void> {
 .grow {
     flex: 1;
     min-width: 0;
+}
+
+.area {
+    height: auto;
+    padding: 6px 8px;
+    resize: vertical;
 }
 
 .error-line {

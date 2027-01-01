@@ -85,6 +85,12 @@ export function isMediaFile(name: string): boolean {
     return MEDIA_EXTENSIONS.has(name.slice(dot + 1).toLowerCase());
 }
 
+/** The paths of {@code text}, one per line, without blanks around them, empty lines and repetitions. */
+export function linesOf(text: string): string[] {
+    const lines = text.split(/\r?\n/).map((line) => line.trim());
+    return [...new Set(lines.filter((line) => line !== ''))];
+}
+
 /** Mints a short-lived HTTP stream preview URL for a download or shared file and copies it to the clipboard. */
 export async function copyStreamLink(kind: 'downloads' | 'shared', hash: string): Promise<void> {
     try {

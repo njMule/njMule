@@ -48,7 +48,7 @@ use njmule_engine::api::upload_priority::UploadPriority;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
 use njmule_engine::config::schedule::{Rule, Schedule};
-use njmule_engine::download::import_parts::ImportPartsTarget;
+use njmule_engine::download::import_parts::{ImportPartsTarget, PartTaken};
 use njmule_engine::engine::NotesError;
 use njmule_engine::engine::network::{ConnectError, MoreAnswer};
 use njmule_engine::files::part_file::PartMap;
@@ -73,6 +73,8 @@ pub struct Fake {
     pub pausing: Option<[u8; 16]>,
     pub data: Option<PathBuf>,
     pub preview_target: Option<PreviewTarget>,
+    /// The parts a download got by itself since an import began.
+    pub parts_there: Vec<usize>,
     /// The addresses of the names it can look up, by `name:port`.
     pub names: HashMap<String, SocketAddr>,
     /// How many bytes of the download are on the disk, from its start on.
@@ -450,8 +452,8 @@ impl NjMuleEngine for FakeEngine {
         true
     }
 
-    async fn import_download_part(&self, _hash: [u8; 16], _part: usize, _data: Vec<u8>) -> bool {
-        true
+    async fn import_download_part(&self, _hash: [u8; 16], part: usize, _data: Vec<u8>) -> PartTaken {
+        if self.with(|fake| fake.parts_there.contains(&part)) { PartTaken::AlreadyThere } else { PartTaken::Written }
     }
 
     async fn start_search(&self, query: String, scope: Option<Scope>) -> Result<u64, StartError> {

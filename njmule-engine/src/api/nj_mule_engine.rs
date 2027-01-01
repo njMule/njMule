@@ -46,6 +46,7 @@ use crate::api::upload_priority::UploadPriority;
 use crate::config::app_directories::AppDirectories;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
+use crate::download::import_parts::PartTaken;
 use crate::ed3k::links::Ed3kFileLink;
 use crate::ed3k::session::Ed3kStatus;
 use crate::engine::NotesError;
@@ -374,8 +375,13 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     }
 
     /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
-    fn import_download_part(&self, _hash: [u8; 16], _part: usize, _data: Vec<u8>) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    fn import_download_part(
+        &self,
+        _hash: [u8; 16],
+        _part: usize,
+        _data: Vec<u8>,
+    ) -> impl Future<Output = PartTaken> + Send {
+        std::future::ready(PartTaken::Refused)
     }
 
     /// The comments the sources of a download gave on it.

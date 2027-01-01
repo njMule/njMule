@@ -7,6 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
@@ -19,7 +20,7 @@ use md4::{Digest, Md4};
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
-use njmule_engine::download::import_parts::{self, ImportPartsTarget};
+use njmule_engine::download::import_parts::{self, ImportPartsReport, ImportPartsTarget, PartTaken};
 use njmule_engine::download::local_copy_scan;
 use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
@@ -80,7 +81,7 @@ fn should_import_matching_parts_and_support_cancellation_and_size_first_local_co
         |_| {},
         |part| {
             imported.push((part.part, part.data.len()));
-            Ok(())
+            PartTaken::Written
         },
     )
     .unwrap();
@@ -90,7 +91,8 @@ fn should_import_matching_parts_and_support_cancellation_and_size_first_local_co
     assert_eq!(imported, vec![(0, payload.len())]);
 
     // Wrong-content file skips the mismatched part without importing anything.
-    let bad_report = import_parts::scan_matching_parts(&wrong_content, &target, &cancel, |_| {}, |_| Ok(())).unwrap();
+    let bad_report =
+        import_parts::scan_matching_parts(&wrong_content, &target, &cancel, |_| {}, |_| PartTaken::Written).unwrap();
     assert_eq!(bad_report.imported_parts, 0);
     assert_eq!(bad_report.skipped_parts, 1);
 
@@ -99,7 +101,7 @@ fn should_import_matching_parts_and_support_cancellation_and_size_first_local_co
     let cancelled_scan = local_copy_scan::scan_folders(&[copy_dir], std::slice::from_ref(&target), &cancel, |_| {});
     assert!(cancelled_scan.cancelled);
     let cancelled_import =
-        import_parts::scan_matching_parts(&exact_copy, &target, &cancel, |_| {}, |_| Ok(())).unwrap();
+        import_parts::scan_matching_parts(&exact_copy, &target, &cancel, |_| {}, |_| PartTaken::Written).unwrap();
     assert!(cancelled_import.cancelled);
     assert_eq!(cancelled_import.imported_parts, 0);
 }
@@ -280,7 +282,9 @@ fn should_cover_multipart_hashset_discovery_partial_matches_and_edge_cases() {
         part_hashes: Vec::new(),
         missing_parts: vec![0],
     };
-    assert!(import_parts::scan_matching_parts(&empty_file, &dummy_target, &cancel, |_| {}, |_| Ok(())).is_err());
+    assert!(
+        import_parts::scan_matching_parts(&empty_file, &dummy_target, &cancel, |_| {}, |_| PartTaken::Written).is_err()
+    );
 
     // Build a two-part file (PARTSIZE + 2048 bytes).
     let part_len = ed2k::PARTSIZE as usize;
@@ -316,8 +320,14 @@ fn should_cover_multipart_hashset_discovery_partial_matches_and_edge_cases() {
         part_hashes: Vec::new(),
         missing_parts: vec![0, 1],
     };
-    assert!(import_parts::scan_matching_parts(&short_copy, &no_hashset_target, &cancel, |_| {}, |_| Ok(())).is_err());
-    assert!(import_parts::scan_matching_parts(&partial_copy, &no_hashset_target, &cancel, |_| {}, |_| Ok(())).is_err());
+    assert!(
+        import_parts::scan_matching_parts(&short_copy, &no_hashset_target, &cancel, |_| {}, |_| PartTaken::Written)
+            .is_err()
+    );
+    assert!(
+        import_parts::scan_matching_parts(&partial_copy, &no_hashset_target, &cancel, |_| {}, |_| PartTaken::Written)
+            .is_err()
+    );
 
     // 2. Same-size exact copy recovers the hash set and imports both parts.
     let mut parts_got = Vec::new();
@@ -328,7 +338,7 @@ fn should_cover_multipart_hashset_discovery_partial_matches_and_edge_cases() {
         |_| {},
         |p| {
             parts_got.push(p.part);
-            Ok(())
+            PartTaken::Written
         },
     )
     .unwrap();
@@ -345,7 +355,7 @@ fn should_cover_multipart_hashset_discovery_partial_matches_and_edge_cases() {
         missing_parts: vec![0, 1, 5],
     };
     let short_report =
-        import_parts::scan_matching_parts(&short_copy, &with_hashset, &cancel, |_| {}, |_| Ok(())).unwrap();
+        import_parts::scan_matching_parts(&short_copy, &with_hashset, &cancel, |_| {}, |_| PartTaken::Written).unwrap();
     assert_eq!(short_report.imported_parts, 0);
     assert_eq!(short_report.skipped_parts, 3);
 
@@ -474,4 +484,57 @@ async fn should_tell_the_status_of_an_import_while_the_engine_takes_its_hash_set
 
     test.then_the_import_is_told_to_run();
     test.then_the_import_ends_with_both_parts().await;
+}
+
+// A download of three parts, and a whole copy of it.
+fn given_a_copy_of_three_parts(folder: &TempDir) -> (ImportPartsTarget, PathBuf) {
+    let part = usize::try_from(ed2k::PARTSIZE).unwrap();
+    let data: Vec<u8> = (0..part * 2 + 1000).map(|i| u8::try_from(i / part + 1).unwrap()).collect();
+    let copy = folder.path().join("copy.bin");
+    fs::write(&copy, &data).unwrap();
+    let part_hashes: Vec<[u8; 16]> = data.chunks(part).map(ed2k::md4).collect();
+    let target = ImportPartsTarget {
+        hash: [7; 16],
+        name: "target.bin".to_owned(),
+        size: data.len() as u64,
+        part_hashes,
+        missing_parts: vec![0, 1, 2],
+    };
+    (target, copy)
+}
+
+fn when_the_copy_is_imported(
+    target: &ImportPartsTarget,
+    copy: &Path,
+    take: impl Fn(usize) -> PartTaken,
+) -> Result<ImportPartsReport, String> {
+    import_parts::scan_matching_parts(copy, target, &AtomicBool::new(false), |_| {}, |offered| take(offered.part))
+}
+
+#[test]
+fn should_go_on_past_a_part_the_download_got_meanwhile() {
+    let folder = TempDir::new().unwrap();
+    let (target, copy) = given_a_copy_of_three_parts(&folder);
+
+    let report =
+        when_the_copy_is_imported(
+            &target,
+            &copy,
+            |part| {
+                if part == 1 { PartTaken::AlreadyThere } else { PartTaken::Written }
+            },
+        )
+        .unwrap();
+
+    assert_eq!((report.scanned_parts, report.imported_parts, report.skipped_parts), (3, 2, 1));
+}
+
+#[test]
+fn should_end_once_the_download_takes_no_more_parts() {
+    let folder = TempDir::new().unwrap();
+    let (target, copy) = given_a_copy_of_three_parts(&folder);
+
+    let ended = when_the_copy_is_imported(&target, &copy, |_| PartTaken::Refused);
+
+    assert!(ended.unwrap_err().contains("takes no more parts"));
 }

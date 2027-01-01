@@ -22,6 +22,7 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::api::download_info::DownloadPriority;
 use crate::api::ed2k_link::{self, FileLink};
 use crate::download::corruption_black_box::CorruptionBlackBox;
+use crate::download::import_parts::PartTaken;
 use crate::files::hash::ed2k;
 use crate::files::part_file::{self, KnownSource, PartFile, Status};
 use crate::files::part_file_storage::{DiskClosed, DiskDone, Done, FinishFailure, PartFileStorage};
@@ -386,23 +387,23 @@ impl DownloadQueue {
 
     /// Writes a locally verified part's bytes into any still-missing gaps of `part` even when the
     /// download is paused/stopped, then triggers normal part verification and completion.
-    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> bool {
+    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> PartTaken {
         let Some(download) = self.downloads.get_mut(hash) else {
-            return false;
+            return PartTaken::Refused;
         };
         if download.finishing || download.file.is_complete() || download.space_short.load(Ordering::Relaxed) {
-            return false;
+            return PartTaken::Refused;
         }
         let Some(start) = u64::try_from(part).ok().and_then(|p| p.checked_mul(ed2k::PARTSIZE)) else {
-            return false;
+            return PartTaken::Refused;
         };
         let end = start.saturating_add(u64::try_from(data.len()).unwrap_or(u64::MAX));
         if end > download.file.size() {
-            return false;
+            return PartTaken::Refused;
         }
         let gaps = download.file.missing_between(start, end);
         if gaps.is_empty() {
-            return false;
+            return PartTaken::AlreadyThere;
         }
         for gap in gaps {
             let from = usize::try_from(gap.start.saturating_sub(start)).unwrap_or(usize::MAX);
@@ -414,7 +415,7 @@ impl DownloadQueue {
             download.storage.write(gap.start, slice.to_vec(), None);
         }
         download.dirty = true;
-        true
+        PartTaken::Written
     }
 
     /// Supplies a locally discovered part hash set (e.g. from `LocalCopyScan`) and kicks off
