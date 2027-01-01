@@ -398,6 +398,60 @@ fn should_not_start_without_its_web_interface_password_file() {
 }
 
 #[test]
+fn should_start_the_web_interface_and_set_api_token_from_environment_variables() {
+    let mut lab = Lab::new();
+    let port = free_port::free_port();
+    let dir = lab.dir_str();
+    let port_str = port.to_string();
+    let custom_token = "env_e2e_api_token_0123456789abcdef_XYZ";
+    let container_env = [
+        ("NJMULE_CONFIG_DIR", dir.as_str()),
+        ("NJMULE_WEBUI_PASSWORD", "env secret password"),
+        ("NJMULE_WEBUI_PORT", port_str.as_str()),
+        ("NJMULE_WEBUI_LAN", "false"),
+        ("NJMULE_WEBUI_API", "true"),
+        ("NJMULE_WEBUI_HOST", "njmule.example.com"),
+        ("NJMULE_WEBUI_PROXY", "10.10.1.1"),
+        ("NJMULE_WEBUI_API_TOKEN", custom_token),
+        ("NJMULE_LOG_LEVEL", "DEBUG"),
+    ];
+
+    lab.given_an_instance_started_with_control_and_env(&[], &container_env);
+    lab.given_the_instance_has_printed(&format!("Web interface on port {port}, with the remote-control API"));
+
+    // Simulates `docker exec njmule njmule --api-token` inheriting every container env var.
+    lab.when_run_with_env(&["--api-token"], &container_env);
+
+    lab.then_the_exit_code_is(EXIT_OK);
+    lab.then_the_output_contains(&[custom_token]);
+
+    lab.when_the_instance_is_stopped();
+
+    lab.then_the_exit_code_is(EXIT_OK);
+    lab.then_the_web_interface_password_is("env secret password");
+    lab.then_the_web_interface_file_does_not_contain("env secret password");
+    let saved = WebUiSettings::load(&lab.dir.path().join("config"));
+    assert_eq!(saved.port, port);
+    assert!(!saved.lan);
+    assert!(saved.api);
+    assert_eq!(saved.hosts, vec!["njmule.example.com"]);
+    assert_eq!(saved.proxies, vec!["10.10.1.1"]);
+}
+
+#[test]
+fn should_ignore_webui_environment_variables_on_subcommands() {
+    let mut lab = Lab::new();
+    let dir = lab.dir_str();
+    let container_env =
+        [("NJMULE_CONFIG_DIR", dir.as_str()), ("NJMULE_INSTALL_KIND", "docker"), ("NJMULE_WEBUI_LAN", "true")];
+
+    lab.when_run_with_env(&["--api-token"], &container_env);
+
+    lab.then_the_exit_code_is(EXIT_OK);
+    lab.then_the_file_does_not_exist("config/webui.properties");
+}
+
+#[test]
 fn should_tell_why_it_cannot_look_for_a_new_version() {
     let mut lab = Lab::new();
     lab.given_a_profile_without_networks();
@@ -598,12 +652,19 @@ struct Running {
 
 impl Running {
     fn spawn(args: &[&str], control: bool) -> Self {
+        Self::spawn_with_env(args, control, &[])
+    }
+
+    fn spawn_with_env(args: &[&str], control: bool, envs: &[(&str, &str)]) -> Self {
         let mut cmd = Command::new(bin());
         cmd.args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if control {
             cmd.env("NJMULE_CONTROL_ENDPOINT", "1");
         } else {
             cmd.env_remove("NJMULE_CONTROL_ENDPOINT");
+        }
+        for &(key, value) in envs {
+            cmd.env(key, value);
         }
         let mut child = cmd.spawn().unwrap();
         let stdin = child.stdin.take();
@@ -692,6 +753,10 @@ impl Lab {
         self.running = Some(Running::spawn(args, true));
     }
 
+    fn given_an_instance_started_with_control_and_env(&mut self, args: &[&str], envs: &[(&str, &str)]) {
+        self.running = Some(Running::spawn_with_env(args, true, envs));
+    }
+
     fn given_an_instance_started_without_control(&mut self, args: &[&str]) {
         self.running = Some(Running::spawn(args, false));
     }
@@ -735,7 +800,16 @@ impl Lab {
     }
 
     fn when_run_with(&mut self, args: &[&str]) {
-        let output = Command::new(bin()).args(args).env_remove("NJMULE_CONTROL_ENDPOINT").output().unwrap();
+        self.when_run_with_env(args, &[]);
+    }
+
+    fn when_run_with_env(&mut self, args: &[&str], envs: &[(&str, &str)]) {
+        let mut cmd = Command::new(bin());
+        cmd.args(args).env_remove("NJMULE_CONTROL_ENDPOINT");
+        for &(key, value) in envs {
+            cmd.env(key, value);
+        }
+        let output = cmd.output().unwrap();
         self.exit_code = output.status.code().unwrap_or(-1);
         self.out = String::from_utf8_lossy(&output.stdout).into_owned();
         self.err = String::from_utf8_lossy(&output.stderr).into_owned();

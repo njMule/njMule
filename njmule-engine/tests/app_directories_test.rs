@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use njmule_engine::config::app_directories::{self, AppDirectories, PORTABLE_MARKER};
+use njmule_engine::config::app_directories::{self, AppDirectories, CONFIG_DIR_VARIABLE, PORTABLE_MARKER};
 use njmule_engine::config::os_family::OsFamily;
 use tempfile::TempDir;
 
@@ -226,6 +226,36 @@ fn should_put_everything_below_an_override_root() {
     assert_in_home(&system, &dirs.config, "custom/config");
     assert_in_home(&system, &dirs.downloads, "custom/incoming");
     assert!(!dirs.portable);
+}
+
+#[test]
+fn should_honour_njmule_config_dir_when_no_cli_override_is_given() {
+    let system = System::new().with_variable_in_home(CONFIG_DIR_VARIABLE, "from-env");
+
+    let dirs = system.resolved(OsFamily::Linux);
+
+    assert_in_home(&system, &dirs.config, "from-env/config");
+    assert_in_home(&system, &dirs.downloads, "from-env/incoming");
+    assert!(!dirs.portable);
+}
+
+#[test]
+fn should_prefer_cli_override_root_over_njmule_config_dir() {
+    let mut system = System::new().with_variable_in_home(CONFIG_DIR_VARIABLE, "from-env");
+    system.override_root = Some(system.in_home("from-cli"));
+
+    let dirs = system.resolved(OsFamily::Linux);
+
+    assert_in_home(&system, &dirs.config, "from-cli/config");
+}
+
+#[test]
+fn should_ignore_empty_njmule_config_dir() {
+    let system = System::new().with_variable(CONFIG_DIR_VARIABLE, "   ");
+
+    let dirs = system.resolved(OsFamily::Linux);
+
+    assert_in_home(&system, &dirs.config, ".config/njmule");
 }
 
 #[test]

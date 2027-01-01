@@ -144,15 +144,9 @@ services:
         image: ghcr.io/njmule/njmule:latest
         restart: unless-stopped
         stop_grace_period: 30s
-        # Replaces the image's own arguments: the password file comes first again.
-        command:
-            - --webui-password-file
-            - /run/secrets/njmule_webui_password
-            - --webui-lan
-            - --webui-host
-            - njmule.example.com
-            - --webui-proxy
-            - 172.30.0.2
+        environment:
+            - NJMULE_WEBUI_HOST=njmule.example.com
+            - NJMULE_WEBUI_PROXY=172.30.0.2
         ports: ["4662:4662/tcp", "4672:4672/udp"]
         volumes:
             - njmule:/njmule
@@ -178,9 +172,9 @@ secrets:
         file: ./webui_password.txt
 ```
 
-Traefik passes the `Host` header on and adds the client to `X-Forwarded-For`. The image starts
-with `--webui-password-file` at every start, and a browser cannot change the web interface's
-settings, so the host name and the proxy are given in `command`, each time.
+Traefik passes the `Host` header on and adds the client to `X-Forwarded-For`. Because a browser
+cannot change the web interface's settings, the host name and trusted proxy are declared in
+`environment:` (or via `--webui-host` and `--webui-proxy` in `command:`).
 
 </TabItem>
 </Tabs>
@@ -193,11 +187,10 @@ When the proxy runs on the host and njMule in a container with its port publishe
 ```bash
 docker run -d --name njmule --restart unless-stopped --stop-timeout 30 \
     -p 4662:4662/tcp -p 4672:4672/udp -p 127.0.0.1:4711:4711/tcp \
+    -e NJMULE_WEBUI_HOST=njmule.example.com -e NJMULE_WEBUI_PROXY=172.17.0.1 \
     -v njmule:/njmule -v ~/njmule/incoming:/njmule/incoming \
     -v ~/njmule/webui_password:/run/secrets/njmule_webui_password:ro \
-    ghcr.io/njmule/njmule \
-    --webui-password-file /run/secrets/njmule_webui_password --webui-lan \
-    --webui-host njmule.example.com --webui-proxy 172.17.0.1
+    ghcr.io/njmule/njmule
 ```
 
 Publishing the port on `127.0.0.1` only keeps other computers from reaching it past the proxy.

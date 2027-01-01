@@ -222,28 +222,29 @@ pub fn read(file: &Path) -> Result<Zeroizing<String>, UsageError> {
     read_kind(file, "web interface password")
 }
 
-// The guest's password may not be the web interface's, whose holder would log in as a guest otherwise.
-fn guest_hash(setup: &WebUiSetup, admin: &str, old: &WebUiSettings) -> Result<String, UsageError> {
-    if setup.no_guest {
-        return Ok(String::new());
-    }
-    let Some(file) = setup.guest_password_file.as_deref() else {
-        return Ok(old.guest_password_hash.clone());
-    };
-    let guest = read_kind(file, "web interface guest password")?;
-    if !admin.is_empty() && passwords::matches(&guest, admin) {
-        return Err(UsageError(format!(
-            "The guest password in {} is the web interface password: choose another one.",
-            file.display()
-        )));
-    }
-    let hash = passwords::hash(&guest);
-    tracing::info!("Web interface guest password set from {}", file.display());
-    Ok(hash)
+/// Reads the first line of `file` as a web interface guest password.
+pub fn read_guest(file: &Path) -> Result<Zeroizing<String>, UsageError> {
+    read_kind(file, "web interface guest password")
 }
 
-// The first line of the file, without its line ending or a byte order mark, `kind` naming the password in messages.
-fn read_kind(file: &Path, kind: &str) -> Result<Zeroizing<String>, UsageError> {
+/// Checks that a password coming from `source` (an environment variable, for example) is a single line of at least
+/// [`passwords::MIN_LENGTH`] characters, without echoing the password in any error.
+pub fn validate_password(password: &str, source: &str) -> Result<(), UsageError> {
+    if password.contains(['\n', '\r']) {
+        return Err(UsageError(format!("The password in {source} must be a single line.")));
+    }
+    if password.chars().count() < passwords::MIN_LENGTH {
+        return Err(UsageError(format!(
+            "The password in {source} needs at least {} characters.",
+            passwords::MIN_LENGTH
+        )));
+    }
+    Ok(())
+}
+
+/// Reads the first line of a small UTF-8 secret file (at most [`MAX_FILE_BYTES`] bytes), stripping any UTF-8 BOM and
+/// trailing line ending. `kind` names the secret in error messages without echoing its value.
+pub fn read_first_line(file: &Path, kind: &str) -> Result<Zeroizing<String>, UsageError> {
     let handle = File::open(file).map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => UsageError(format!("The {kind} file {} does not exist.", file.display())),
         io::ErrorKind::PermissionDenied => {
@@ -268,6 +269,32 @@ fn read_kind(file: &Path, kind: &str) -> Result<Zeroizing<String>, UsageError> {
     );
     let without_bom = text.strip_prefix('\u{FEFF}').unwrap_or(text.as_str());
     let line = without_bom.split(['\n', '\r']).next().unwrap_or("");
+    Ok(Zeroizing::new(line.to_owned()))
+}
+
+// The guest's password may not be the web interface's, whose holder would log in as a guest otherwise.
+fn guest_hash(setup: &WebUiSetup, admin: &str, old: &WebUiSettings) -> Result<String, UsageError> {
+    if setup.no_guest {
+        return Ok(String::new());
+    }
+    let Some(file) = setup.guest_password_file.as_deref() else {
+        return Ok(old.guest_password_hash.clone());
+    };
+    let guest = read_guest(file)?;
+    if !admin.is_empty() && passwords::matches(&guest, admin) {
+        return Err(UsageError(format!(
+            "The guest password in {} is the web interface password: choose another one.",
+            file.display()
+        )));
+    }
+    let hash = passwords::hash(&guest);
+    tracing::info!("Web interface guest password set from {}", file.display());
+    Ok(hash)
+}
+
+// The first line of the file, without its line ending or a byte order mark, `kind` naming the password in messages.
+fn read_kind(file: &Path, kind: &str) -> Result<Zeroizing<String>, UsageError> {
+    let line = read_first_line(file, kind)?;
     if line.chars().count() < passwords::MIN_LENGTH {
         return Err(UsageError(format!(
             "The password in {} needs at least {} characters.",
@@ -275,5 +302,5 @@ fn read_kind(file: &Path, kind: &str) -> Result<Zeroizing<String>, UsageError> {
             passwords::MIN_LENGTH
         )));
     }
-    Ok(Zeroizing::new(line.to_owned()))
+    Ok(line)
 }

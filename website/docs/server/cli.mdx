@@ -234,11 +234,22 @@ njMule refuses, with a usage error, options that would be silently ignored toget
 
 | Variable | What it does |
 |---|---|
-| `NJMULE_API_TOKEN` | The API token of the other njMule, for `--remote-url` (with `--remote`, `--mcp-bridge`, or `njmule-gui --remote-url`, before the token of a connection it remembers) |
+| `NJMULE_CONFIG_DIR` | Keeps all profile data below this folder instead of the system locations (overridden by `--config-dir`; set to `/njmule` by the Docker image) |
+| `NJMULE_API_TOKEN` | Client side: the API token of the other njMule, for `--remote-url` (with `--remote`, `--mcp-bridge`, or `njmule-gui --remote-url`, before the token of a connection it remembers) |
+| `NJMULE_WEBUI_PASSWORD_FILE`, `NJMULE_WEBUI_PASSWORD` | Server side (when running the engine): set the web interface password from the first line of a file (recommended) or directly (min 8 characters); in Docker, falls back to `/run/secrets/njmule_webui_password` |
+| `NJMULE_WEBUI_GUEST_PASSWORD_FILE`, `NJMULE_WEBUI_GUEST_PASSWORD`, `NJMULE_WEBUI_NO_GUEST` | Server side: set the guest password from a file (in Docker, falls back to `/run/secrets/njmule_webui_guest_password` if present) or directly, or disable guest access (`true`) |
+| `NJMULE_WEBUI_PORT`, `NJMULE_WEBUI_LAN`, `NJMULE_WEBUI_API` | Server side: override the web interface port (`1`–`65535`), LAN binding (`true`/`false`), and remote-control API (`true`/`false`) |
+| `NJMULE_WEBUI_HOST`, `NJMULE_WEBUI_PROXY` | Server side: comma-separated allowed host names and trusted reverse proxies (addresses, CIDRs or ranges) |
+| `NJMULE_WEBUI_API_TOKEN_FILE`, `NJMULE_WEBUI_API_TOKEN` | Server side: write a pre-configured API token (`32`–`128` characters of `A-Z`, `a-z`, `0-9`, `-`, `_`) into `api-token` on start (in Docker, falls back to `/run/secrets/njmule_api_token` if present) |
+| `NJMULE_LOG_LEVEL` | Overrides the log level (`ERROR`, `WARN`, `INFO`, `DEBUG` or `TRACE`) when `--log-level` is not passed |
 | `NJMULE_GLUETUN_URL`, `NJMULE_GLUETUN_API_KEY`, `NJMULE_GLUETUN_API_KEY_FILE` | Override the Gluetun control server URL and `X-API-Key` when [Gluetun VPN port sync](../getting-started/install-docker.mdx#gluetun-vpn-port-sync) is enabled (falls back to `/run/secrets/njmule_gluetun_api_key`) |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_STATE_HOME`, `XDG_CACHE_HOME` | Linux: where the configuration, data, logs and cache go, when set to an absolute path (`njmule` is the folder inside each) |
 | `XDG_DOWNLOAD_DIR` | Linux: the folder in which the completed downloads' folder `njMule` is made; otherwise the one of `~/.config/user-dirs.dirs`, else `~/Downloads` |
 | `NJMULE_INSTALL_KIND` | Set by the Docker image (`docker`), so that the update check tells to pull a new image; leave it alone |
+
+Server-side `NJMULE_WEBUI_*` variables apply only when running the engine (never to `--remote`,
+`--exit`, `--api-token`, `--hash` or one-shot commands), and command-line flags always take
+precedence over environment variables. Empty values are treated as unset.
 
 See [Where njMule keeps its files](../data/locations.mdx) for the folders on each system.
 

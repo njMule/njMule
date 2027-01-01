@@ -77,9 +77,13 @@ WORKDIR /njmule
 ENV HOME=/njmule
 # The update check tells that a new image is pulled, never that njMule replaces itself.
 ENV NJMULE_INSTALL_KIND=docker
+# Keep all profile data under /njmule so `docker exec njmule njmule --remote ...` works without --config-dir.
+ENV NJMULE_CONFIG_DIR=/njmule
+# Listen on every container address by default; set NJMULE_WEBUI_LAN=false to bind loopback only.
+# When no password option is given, njMule reads /run/secrets/njmule_webui_password automatically.
+ENV NJMULE_WEBUI_LAN=true
 # eD2K TCP, client UDP (eD2K and Kad), web interface.
 EXPOSE 4662/tcp 4672/udp 4711/tcp
 # One volume for everything; temp and incoming may be mounted on their own below it.
 VOLUME ["/njmule"]
-ENTRYPOINT ["/usr/local/bin/njmule", "--config-dir", "/njmule"]
-CMD ["--webui-password-file", "/run/secrets/njmule_webui_password", "--webui-lan"]
+ENTRYPOINT ["/usr/local/bin/njmule"]

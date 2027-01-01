@@ -24,7 +24,7 @@ use njmule_engine::app::mcp_bridge;
 use njmule_engine::app::remote_control::{self, RemoteControl, RemoteError};
 use njmule_engine::app::update_report::UpdateReport;
 use njmule_engine::app::web_ui_password::{self, PasswordError, TerminalPasswords};
-use njmule_engine::app::{network_commands, profile_removal, restore_links, updating, windows_service};
+use njmule_engine::app::{network_commands, profile_removal, restore_links, run_env, updating, windows_service};
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
@@ -220,23 +220,45 @@ fn run_action(cli: &LaunchOptions, raw_args: &[String]) -> ExitCode {
         }
     }
     println!("{}", nj_mule_info::startup_notice("njmule --warranty", "njmule --license"));
-    // A password file (a Docker secret, say) is the password of every start.
-    match web_ui_password::set_from_file(cli, &dirs.config) {
-        Ok(_) => {}
-        Err(PasswordError::Usage(e)) => {
-            eprintln!("{e}");
-            return ExitCode::from(EXIT_USAGE);
+    // One-shot commands (--search, --download, --hello, --import-emule) do not serve the web interface, so container
+    // NJMULE_WEBUI_* variables must not interfere with them (e.g. via `docker exec`).
+    let cli_log_level = if cli.network.is_one_shot() {
+        match web_ui_password::set_from_file(cli, &dirs.config) {
+            Ok(_) => {}
+            Err(PasswordError::Usage(e)) => {
+                eprintln!("{e}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+            Err(PasswordError::Io(e)) => {
+                eprintln!("Cannot set the web interface password: {e}");
+                return ExitCode::FAILURE;
+            }
         }
-        Err(PasswordError::Io(e)) => {
-            eprintln!("Cannot set the web interface password: {e}");
-            return ExitCode::FAILURE;
+        match run_env::log_level_current(cli.log_level.as_deref()) {
+            Ok(level) => level,
+            Err(e) => {
+                eprintln!("{e}");
+                return ExitCode::from(EXIT_USAGE);
+            }
         }
-    }
+    } else {
+        match run_env::apply_current(cli, &dirs.config) {
+            Ok(overrides) => overrides.log_level,
+            Err(PasswordError::Usage(e)) => {
+                eprintln!("{e}");
+                return ExitCode::from(EXIT_USAGE);
+            }
+            Err(PasswordError::Io(e)) => {
+                eprintln!("Cannot set the web interface settings: {e}");
+                return ExitCode::FAILURE;
+            }
+        }
+    };
     if let Err(e) = dirs.create_all() {
         eprintln!("Cannot start {}: {e}", nj_mule_info::NAME);
         return ExitCode::FAILURE;
     }
-    let log_filter = log_to(&dirs, parse_log_level(cli.log_level.as_deref().unwrap_or("INFO")));
+    let log_filter = log_to(&dirs, parse_log_level(cli_log_level.as_deref().unwrap_or("INFO")));
     let start_arguments = cli.config_dir.as_ref().map_or_else(Vec::new, |dir| {
         let absolute = std::path::absolute(dir).unwrap_or_else(|_| dir.clone());
         vec!["--config-dir".to_owned(), absolute.to_string_lossy().into_owned()]
@@ -248,7 +270,7 @@ fn run_action(cli: &LaunchOptions, raw_args: &[String]) -> ExitCode {
             cli.network.clone(),
             cli.links.clone(),
             start_arguments,
-            cli.log_level.clone(),
+            cli_log_level,
             log_filter,
         ))
     });

@@ -107,9 +107,8 @@ line.
 Give names without a port or a scheme; an international name goes in its ASCII form (`xn--…`).
 
 :::note
-When njMule is started with `--webui-password-file` at every start, as the Docker image is, the
-host names of the command line replace the listed ones at each start: give them with
-`--webui-host` there.
+When njMule is started with `NJMULE_WEBUI_HOST` or `--webui-host` (as in Docker), those host names
+replace the listed ones at each start.
 :::
 
 The [remote-control API](../server/remote-control.mdx), when you turn it on, needs no host name:

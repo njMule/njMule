@@ -3183,7 +3183,7 @@ components:
             properties:
               token:
                 type: string
-                pattern: "^[A-Za-z0-9_-]{43}$"
+                pattern: "^[A-Za-z0-9_-]{32,128}$"
     Error:
       description: |
         Any other failure: 401 without the right token (with `WWW-Authenticate: Bearer`), 404 for an

@@ -13,6 +13,8 @@ use std::path::{Path, PathBuf};
 use crate::config::os_family::OsFamily;
 
 pub const PORTABLE_MARKER: &str = "portable.flag";
+/// Environment variable overriding the profile root directory (lower precedence than `--config-dir`).
+pub const CONFIG_DIR_VARIABLE: &str = "NJMULE_CONFIG_DIR";
 
 const APP_DIR: &str = "njMule";
 const XDG_DIR: &str = "njmule";
@@ -77,6 +79,15 @@ impl AppDirectories {
     ) -> io::Result<Self> {
         if let Some(root) = override_root {
             return Self::under_root(root);
+        }
+        if let Some(root) = env.get(CONFIG_DIR_VARIABLE).map(|value| value.trim()).filter(|value| !value.is_empty()) {
+            if root.contains('\0') {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("Invalid directory for {CONFIG_DIR_VARIABLE}"),
+                ));
+            }
+            return Self::under_root(Path::new(root));
         }
         if let Some(folder) = executable_dir.filter(|folder| folder.join(PORTABLE_MARKER).is_file()) {
             return Ok(Self::below(&std::path::absolute(folder.join("data"))?, true));

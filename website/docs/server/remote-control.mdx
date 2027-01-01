@@ -31,17 +31,20 @@ desktop app.
 
 ## The API token
 
-Callers prove themselves with a token, a random string of 43 characters kept in the file
-`api-token` of the configuration folder (readable by its owner only on Linux and macOS). njMule
-makes it when the API starts, or when you ask for it:
+Callers prove themselves with a token kept in the file `api-token` of the configuration folder
+(readable by its owner only on Linux and macOS). By default njMule generates a random 43-character
+token when the API starts, or when you ask for it:
 
 ```bash
 njmule --api-token        # prints it, making one if there is none
 njmule --new-api-token    # replaces it: whoever holds the old one is refused from now on
 ```
 
-The desktop app on njMule's computer has **Copy the API token** and **New API token** under the
-switch. A new token applies at once, without a restart.
+For declarative deployments (such as Docker Compose with Sonarr/Radarr or MCP), you can also
+pre-configure a token of 32 to 128 URL-safe ASCII characters (`A-Z`, `a-z`, `0-9`, `-`, `_`) at
+every start via `NJMULE_WEBUI_API_TOKEN_FILE` (recommended, or `/run/secrets/njmule_api_token` in
+Docker) or `NJMULE_WEBUI_API_TOKEN`. The desktop app on njMule's computer has **Copy the API
+token** and **New API token** under the switch; a new token applies at once, without a restart.
 
 :::warning
 The token gives full control of njMule, without the limits of a [guest](../web/guest.mdx). Keep it
@@ -97,10 +100,10 @@ there*. Both end with exit code 1.
 
 ### In Docker
 
-Add `--webui-api` to the container's arguments, then run the command inside the container:
+Set `NJMULE_WEBUI_API=true` (or pass `--webui-api`), then run the command inside the container:
 
 ```bash
-docker exec njmule njmule --config-dir /njmule --remote status
+docker exec njmule njmule --remote status
 ```
 
 ## From another computer
