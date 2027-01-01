@@ -116,6 +116,12 @@ All notable changes to this project are documented here. The format follows
     selection with already-known indicators, and optional category creation named after the
     collection.
 
+### Fixed
+
+- IP filter lists of up to 100 MiB are taken, also once unpacked, instead of 50 MiB, which the list of
+  `upd.emule-security.org` has outgrown; a list is now read line by line, so that one made of line
+  breaks no longer takes many times its size in memory (#500).
+
 ## [0.10.0] - 2026-12-30
 
 ### Added

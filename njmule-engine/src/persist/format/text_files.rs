@@ -30,9 +30,14 @@ pub struct SharedFile {
 
 const UTF16LE_BOM: [u8; 2] = [0xFF, 0xFE];
 
-/// The lines of a text file, without line ends (`\n`, `\r` or `\r\n`), decoding a UTF-16LE or UTF-8 BOM.
+/// The lines of a text file, decoded as [`decode`] does and split as [`split_lines`] does.
 pub fn lines(data: &[u8]) -> Vec<String> {
-    let text = match data.strip_prefix(&UTF16LE_BOM) {
+    split_lines(&decode(data)).map(str::to_owned).collect()
+}
+
+/// The text of a file, decoding a UTF-16LE or UTF-8 BOM.
+pub fn decode(data: &[u8]) -> String {
+    match data.strip_prefix(&UTF16LE_BOM) {
         Some(utf16) => {
             let (units, odd) = utf16.as_chunks::<2>();
             let mut text =
@@ -43,23 +48,24 @@ pub fn lines(data: &[u8]) -> Vec<String> {
             text
         }
         None => ed2k_strings::decode(data),
-    };
-    let mut lines = Vec::new();
-    let mut rest = text.as_str();
-    while !rest.is_empty() {
-        match rest.find(['\r', '\n']) {
-            Some(end) => {
-                let (line, terminated) = rest.split_at(end);
-                lines.push(line.to_owned());
-                rest = terminated.strip_prefix("\r\n").or_else(|| terminated.get(1..)).unwrap_or_default();
-            }
-            None => {
-                lines.push(rest.to_owned());
-                rest = "";
-            }
-        }
     }
-    lines
+}
+
+/// The lines of `text` one at a time, without line ends (`\n`, `\r` or `\r\n`): kept all at once, the lines of a large
+/// file of line breaks would take many times its size.
+pub fn split_lines(text: &str) -> impl Iterator<Item = &str> {
+    let mut rest = text;
+    std::iter::from_fn(move || {
+        if rest.is_empty() {
+            return None;
+        }
+        let Some(end) = rest.find(['\r', '\n']) else {
+            return Some(std::mem::take(&mut rest));
+        };
+        let (line, terminated) = rest.split_at(end);
+        rest = terminated.strip_prefix("\r\n").or_else(|| terminated.get(1..)).unwrap_or_default();
+        Some(line)
+    })
 }
 
 /// UTF-16LE with a BOM and CRLF line ends.

@@ -3,9 +3,10 @@
 
 //! Fetches a list (server.met, nodes.dat, an IP filter) from the web at the user's request: http or https only, at most
 //! three redirects, each checked again and never from https to http, never to a loopback, private, link-local or
-//! multicast address, at most 50 MiB and 90 seconds in all; a gzip or zip body is unpacked within the same limit. The
-//! proxy of the preferences is used. The host is looked up here to check its addresses, also when a proxy then connects
-//! to it. A [`WebLists::download`] of a file streams to disk instead, within the length it is expected to have.
+//! multicast address, at most 50 MiB (100 MiB for an IP filter) and 90 seconds in all; a gzip or zip body is unpacked
+//! within the same limit. The proxy of the preferences is used. The host is looked up here to check its addresses, also
+//! when a proxy then connects to it. A [`WebLists::download`] of a file streams to disk instead, within the length it is
+//! expected to have.
 
 use std::io::{self, Cursor, Read};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
@@ -21,7 +22,10 @@ use crate::net::doh_resolver;
 use crate::net::http_route;
 use crate::net::routes::Routes;
 
+/// The most a list may hold, as it comes and unpacked: a small archive may unpack to more than the memory there is.
 pub const MAX_SIZE: u64 = 50 * 1024 * 1024;
+/// The same for a list of lines: the IP filters in use are past 50 MiB.
+pub const MAX_TEXT_SIZE: u64 = 100 * 1024 * 1024;
 
 const MAX_REDIRECTS: u32 = 3;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(90);
@@ -60,13 +64,15 @@ impl WebLists {
         self.fetch_body(uri, false).await
     }
 
-    /// As [`WebLists::fetch`], for a list of lines (an IP filter): a plain body that ends with the connection, not at a
-    /// length given first, must end with a line break, as a list cut short would lose its last lines unseen.
+    /// As [`WebLists::fetch`], for a list of lines (an IP filter), which may hold [`MAX_TEXT_SIZE`]: a plain body that
+    /// ends with the connection, not at a length given first, must end with a line break, as a list cut short would lose
+    /// its last lines unseen.
     pub async fn fetch_text(&self, uri: &str) -> io::Result<Vec<u8>> {
         self.fetch_body(uri, true).await
     }
 
     async fn fetch_body(&self, uri: &str, lines: bool) -> io::Result<Vec<u8>> {
+        let limit = if lines { MAX_TEXT_SIZE } else { MAX_SIZE };
         let deadline = Instant::now().checked_add(self.timeout).unwrap_or_else(Instant::now);
         let first = address(uri)?;
         let mut current = first.clone();
@@ -87,11 +93,11 @@ impl WebLists {
                 return Err(io::Error::other(format!("HTTP {} from {}", status.as_u16(), host(&current))));
             }
             let ends_with_connection = ends_with_connection(&response);
-            let data = body_within(response, deadline).await?;
+            let data = body_within(response, deadline, limit).await?;
             if lines && !is_packed(&data) && ends_with_connection && !ends_with_line_break(&data) {
                 return Err(io::Error::other(format!("the list from {} was cut short", host(&current))));
             }
-            return unpack(data);
+            return unpack(data, limit);
         }
         Err(io::Error::other("too many redirects"))
     }
@@ -265,11 +271,11 @@ fn failure(e: &reqwest::Error) -> io::Error {
 }
 
 // The body, within the time left and the size allowed.
-async fn body_within(mut response: Response, deadline: Instant) -> io::Result<Vec<u8>> {
+async fn body_within(mut response: Response, deadline: Instant, limit: u64) -> io::Result<Vec<u8>> {
     let mut body = Vec::new();
     while let Some(chunk) = within(deadline, response.chunk()).await?.map_err(|e| failure(&e))? {
-        if u64::try_from(body.len().saturating_add(chunk.len())).unwrap_or(u64::MAX) > MAX_SIZE {
-            return Err(too_large());
+        if u64::try_from(body.len().saturating_add(chunk.len())).unwrap_or(u64::MAX) > limit {
+            return Err(too_large(limit));
         }
         body.extend_from_slice(&chunk);
     }
@@ -370,23 +376,23 @@ fn ends_with_line_break(data: &[u8]) -> bool {
     data.last().is_none_or(|&last| last == b'\n' || last == b'\r')
 }
 
-fn unpack(body: Vec<u8>) -> io::Result<Vec<u8>> {
+fn unpack(body: Vec<u8>, limit: u64) -> io::Result<Vec<u8>> {
     if is_gzip(&body) {
-        return read_at_most(flate2::read::MultiGzDecoder::new(body.as_slice()), MAX_SIZE);
+        return read_at_most(flate2::read::MultiGzDecoder::new(body.as_slice()), limit, limit);
     }
     if !is_zip(&body) {
         return Ok(body);
     }
     let mut archive = zip::ZipArchive::new(Cursor::new(body)).map_err(io::Error::other)?;
     let mut first = None;
-    let mut left = MAX_SIZE;
+    let mut left = limit;
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(io::Error::other)?;
         if entry.is_dir() {
             continue;
         }
         let name = entry.name().map_err(io::Error::other)?.rsplit('/').next().unwrap_or_default().to_lowercase();
-        let data = read_at_most(entry, left)?;
+        let data = read_at_most(entry, left, limit)?;
         left = left.saturating_sub(u64::try_from(data.len()).unwrap_or(u64::MAX));
         if LIST_NAMES.contains(&name.as_str()) {
             return Ok(data);
@@ -396,16 +402,16 @@ fn unpack(body: Vec<u8>) -> io::Result<Vec<u8>> {
     first.ok_or_else(|| io::Error::other("an empty zip archive"))
 }
 
-// One byte past the limit tells a larger list from one that fills it exactly.
-fn read_at_most(input: impl Read, limit: u64) -> io::Result<Vec<u8>> {
+// What is `left` of the `limit`: one byte past it tells a larger list from one that fills it exactly.
+fn read_at_most(input: impl Read, left: u64, limit: u64) -> io::Result<Vec<u8>> {
     let mut data = Vec::new();
-    input.take(limit.saturating_add(1)).read_to_end(&mut data)?;
-    if u64::try_from(data.len()).unwrap_or(u64::MAX) > limit {
-        return Err(too_large());
+    input.take(left.saturating_add(1)).read_to_end(&mut data)?;
+    if u64::try_from(data.len()).unwrap_or(u64::MAX) > left {
+        return Err(too_large(limit));
     }
     Ok(data)
 }
 
-fn too_large() -> io::Error {
-    io::Error::other(format!("the list is larger than {} MiB", MAX_SIZE / (1024 * 1024)))
+fn too_large(limit: u64) -> io::Error {
+    io::Error::other(format!("the list is larger than {} MiB", limit / (1024 * 1024)))
 }

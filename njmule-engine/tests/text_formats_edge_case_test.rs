@@ -149,6 +149,61 @@ fn should_read_ip_filter_lines_in_their_many_spellings() {
 }
 
 #[test]
+fn should_read_an_ip_filter_whatever_its_line_ends_and_encoding() {
+    for line_end in ["\n", "\r", "\r\n", "\n\n\r\n"] {
+        for encoding in [Encoding::Utf8, Encoding::Utf8WithMark, Encoding::Utf16, Encoding::Ansi] {
+            let mut test = FilterFile::default();
+            test.given_the_lines(
+                &["# caf\u{e9}", "1.2.3.0 - 1.2.3.255 , 50 , Caf\u{e9}", "4.0.0.0 - 4.0.0.9 , 7 , last"],
+                line_end,
+                encoding,
+            );
+
+            test.when_it_is_read();
+
+            test.then_the_ranges_are(&[
+                range(ip(1, 2, 3, 0), ip(1, 2, 3, 255), 50, "Caf\u{e9}"),
+                range(ip(4, 0, 0, 0), ip(4, 0, 0, 9), 7, "last"),
+            ]);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Encoding {
+    Utf8,
+    Utf8WithMark,
+    Utf16,
+    Ansi,
+}
+
+#[derive(Default)]
+struct FilterFile {
+    data: Vec<u8>,
+    ranges: Vec<Range>,
+}
+
+impl FilterFile {
+    fn given_the_lines(&mut self, lines: &[&str], line_end: &str, encoding: Encoding) {
+        let text = lines.join(line_end);
+        self.data = match encoding {
+            Encoding::Utf8 => text.into_bytes(),
+            Encoding::Utf8WithMark => format!("\u{feff}{text}").into_bytes(),
+            Encoding::Utf16 => format!("\u{feff}{text}").encode_utf16().flat_map(u16::to_le_bytes).collect(),
+            Encoding::Ansi => text.chars().map(|c| u8::try_from(c).unwrap()).collect(),
+        };
+    }
+
+    fn when_it_is_read(&mut self) {
+        self.ranges = ip_filter_dat::read(&self.data, "ipfilter.dat");
+    }
+
+    fn then_the_ranges_are(&self, expected: &[Range]) {
+        assert_eq!(self.ranges, expected);
+    }
+}
+
+#[test]
 fn should_read_a_peer_guardian_text_list_with_colons_in_the_description() {
     let file = "Some: evil: corp:1.2.3.0-1.2.3.255\n";
 

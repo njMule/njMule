@@ -27,6 +27,7 @@ const TWO_LINES: &[u8] = b"1.2.3.4 - 1.2.3.5 , 100 , one\n2.2.3.4 - 2.2.3.5 , 10
 const NO_BREAK: &[u8] = b"1.2.3.4 - 1.2.3.5 , 100 , one";
 const CARRIAGE_RETURN: &[u8] = b"1.2.3.4 - 1.2.3.5 , 100 , one\r";
 const ANY_TIME: Duration = Duration::from_secs(90);
+const MEBIBYTE: u64 = 1024 * 1024;
 
 fn cut() -> &'static [u8] {
     &TWO_LINES[..40]
@@ -548,6 +549,86 @@ async fn should_refuse_a_gzip_bomb() {
     server.respond("/bomb.gz", response(200, "", &gzipped_zeros(web_lists::MAX_SIZE + 1024 * 1024)));
 
     failed_with(any_address().fetch(&server.uri("/bomb.gz")).await, "larger than");
+}
+
+#[tokio::test]
+async fn should_take_an_ip_filter_larger_than_the_other_lists_may_be() {
+    for form in [Form::Plain, Form::Gzip, Form::Zip] {
+        let mut test = LargeList::start();
+        test.given_a_list_of(web_lists::MAX_SIZE + MEBIBYTE, form);
+
+        test.when_it_is_fetched_as_an_ip_filter().await;
+
+        test.then_it_holds(web_lists::MAX_SIZE + MEBIBYTE);
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_an_ip_filter_larger_than_its_own_limit() {
+    for form in [Form::Plain, Form::Gzip, Form::Zip] {
+        let mut test = LargeList::start();
+        test.given_a_list_of(web_lists::MAX_TEXT_SIZE + 1, form);
+
+        test.when_it_is_fetched_as_an_ip_filter().await;
+
+        test.then_it_is_refused_as_larger_than("100 MiB");
+    }
+}
+
+#[tokio::test]
+async fn should_refuse_another_list_as_large_as_an_ip_filter_may_be() {
+    for form in [Form::Plain, Form::Gzip, Form::Zip] {
+        let mut test = LargeList::start();
+        test.given_a_list_of(web_lists::MAX_SIZE + 1, form);
+
+        test.when_it_is_fetched_as_another_list().await;
+
+        test.then_it_is_refused_as_larger_than("50 MiB");
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Form {
+    Plain,
+    Gzip,
+    Zip,
+}
+
+struct LargeList {
+    server: Server,
+    outcome: std::io::Result<Vec<u8>>,
+}
+
+impl LargeList {
+    fn start() -> Self {
+        Self { server: Server::start(), outcome: Ok(Vec::new()) }
+    }
+
+    fn given_a_list_of(&mut self, size: u64, form: Form) {
+        let body = match form {
+            Form::Plain => vec![0; usize::try_from(size).unwrap()],
+            Form::Gzip => gzipped_zeros(size),
+            Form::Zip => zip(&[("guarding.p2p", &vec![0; usize::try_from(size).unwrap()])]),
+        };
+        self.server.respond("/list", response(200, "", &body));
+    }
+
+    async fn when_it_is_fetched_as_an_ip_filter(&mut self) {
+        self.outcome = any_address().fetch_text(&self.server.uri("/list")).await;
+    }
+
+    async fn when_it_is_fetched_as_another_list(&mut self) {
+        self.outcome = any_address().fetch(&self.server.uri("/list")).await;
+    }
+
+    fn then_it_holds(&self, size: u64) {
+        assert_eq!(self.outcome.as_ref().unwrap().len() as u64, size);
+    }
+
+    fn then_it_is_refused_as_larger_than(&self, limit: &str) {
+        let failure = self.outcome.as_ref().err().unwrap().to_string();
+        assert!(failure.ends_with(&format!("larger than {limit}")), "{failure}");
+    }
 }
 
 #[test]
