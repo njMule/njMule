@@ -35,6 +35,27 @@ fn should_still_filter_a_spammer_coming_back_from_another_port() {
 }
 
 #[test]
+fn should_tell_who_sends_spam_each_time() {
+    let mut test = Chats::new();
+    test.given_the_chat_filter(ChatFilter::new(false, &[], true));
+    test.given_a_message_from(SPAMMER, 4001, "cheap stuff at http://spam.example");
+
+    test.when_a_message_comes_from(SPAMMER, 4002, "hello there");
+
+    test.then_spam_came_from(&[SPAMMER, SPAMMER]);
+}
+
+#[test]
+fn should_take_no_client_for_a_spammer_when_only_friends_may_write() {
+    let mut test = Chats::new();
+    test.given_the_chat_filter(ChatFilter::new(true, &[], true));
+
+    test.when_a_message_comes_from(SPAMMER, 4001, "cheap stuff at http://spam.example");
+
+    test.then_spam_came_from(&[]);
+}
+
+#[test]
 fn should_let_a_link_from_a_friend_through_while_the_spammer_is_filtered() {
     let mut test = Chats::new();
     test.given_the_chat_filter(ChatFilter::new(false, &[], true));
@@ -105,6 +126,7 @@ struct Chats {
     ours: HashMap<SocketAddr, LinkId>,
     next_link: LinkId,
     sent: HashMap<LinkId, Vec<Packet>>,
+    spammers: Vec<([u8; 16], bool)>,
     received: Vec<String>,
     failed: Vec<SocketAddr>,
 }
@@ -119,6 +141,7 @@ impl Chats {
             ours: HashMap::new(),
             next_link: 10,
             sent: HashMap::new(),
+            spammers: Vec::new(),
             received: Vec::new(),
             failed: Vec::new(),
         }
@@ -200,6 +223,10 @@ impl Chats {
         assert_eq!(self.received, texts);
     }
 
+    fn then_spam_came_from(&self, clients: &[[u8; 16]]) {
+        assert_eq!(self.spammers.iter().map(|(user_hash, _)| *user_hash).collect::<Vec<_>>(), clients);
+    }
+
     fn then_there_are_conversations(&mut self, count: usize) {
         assert_eq!(self.messaging.conversations(), count);
     }
@@ -244,6 +271,7 @@ impl Chats {
             match event {
                 ChatEvent::Received(_, text) => self.received.push(text),
                 ChatEvent::Failed(to, _) => self.failed.push(to),
+                ChatEvent::Spam { user_hash, proven } => self.spammers.push((user_hash, proven)),
                 ChatEvent::Captcha(..) | ChatEvent::CaptchaResult(..) => {}
             }
         }

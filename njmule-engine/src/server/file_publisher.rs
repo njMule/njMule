@@ -6,13 +6,14 @@
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use crate::api::search_result::Media;
 use crate::files::file_types;
 use crate::files::hash::ed2k;
 use crate::persist::format::server_met::Server;
 use crate::protocol::ed2k::file_entry::FileEntry;
 use crate::protocol::ed2k::server_messages::{self, IdChange};
 use crate::protocol::packet::{Packet, packing};
-use crate::protocol::tag::{Tag, TagName, file_tag};
+use crate::protocol::tag::{Tag, TagName, file_tag, media_tags};
 
 /// Files offered at once at most.
 pub const BATCH: usize = 200;
@@ -32,6 +33,7 @@ pub struct Offer {
     pub name: String,
     pub size: u64,
     pub complete: bool,
+    pub media: Media,
 }
 
 #[derive(Debug, Default)]
@@ -148,5 +150,7 @@ fn entry(offer: &Offer, id: &IdChange, listen_port: u16) -> FileEntry {
         };
         tags.push(tag);
     }
+    let (new_tags, compression) = (id.has(server_messages::TCP_NEWTAGS), id.has(server_messages::TCP_COMPRESSION));
+    tags.extend(media_tags::for_server(&offer.media, new_tags, compression));
     FileEntry { hash: offer.hash, client_id, port, tags }
 }

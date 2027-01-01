@@ -21,7 +21,7 @@ pub const FOLDER: &str = "backups";
 
 const PREFIX: &str = "njmule-config-";
 const SUFFIX: &str = ".zip";
-const LEFT_OUT: [&str; 8] = [
+const LEFT_OUT: [&str; 9] = [
     "njmule.lock",
     "handoff",
     "known2_64.met",
@@ -30,6 +30,7 @@ const LEFT_OUT: [&str; 8] = [
     "notes_index.dat",
     "load_index.dat",
     "upload_wait_times.dat",
+    "uploadqueue.met",
 ];
 
 /// Writes a copy of the files of `config` made `at` into `folder` and removes the oldest copies beyond `keep`; returns

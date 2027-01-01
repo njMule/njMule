@@ -34,6 +34,11 @@ pub enum ChatEvent {
     CaptchaResult(Correspondent, bool),
     /// Messages to the client listening at the address could not be sent.
     Failed(SocketAddr, String),
+    /// A client sent spam, which is not shown.
+    Spam {
+        user_hash: [u8; 16],
+        proven: bool,
+    },
 }
 
 /// What the network is to do for the conversations.
@@ -284,8 +289,12 @@ impl Messaging {
                 return;
             };
             let friend = proven && (judge.friends)(&peer.user_hash);
-            if !judge.filter.shows(self.filter_state(&peer.user_hash), friend, &text) {
+            let state = self.filter_state(&peer.user_hash);
+            if !judge.filter.shows(state, friend, &text) {
                 tracing::debug!("Filtered a message from {address}");
+                if state.is_spammer() {
+                    self.events.push(ChatEvent::Spam { user_hash: peer.user_hash, proven });
+                }
                 return;
             }
             ChatEvent::Received(from, text)

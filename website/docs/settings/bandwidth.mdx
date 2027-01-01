@@ -81,3 +81,14 @@ clients are waiting.
 | **Max. PowerShare upload slots (%)** | `75` | Maximum share of open upload slots PowerShare may occupy while normal peers wait (10–95%, always keeping at least one normal slot free). Key `upload.powerShareSlotPercent`. Also in the web interface. |
 | **Stop Auto PowerShare after copies** | `3` | Deactivates automatic PowerShare for a file once this many complete copies have been uploaded (0–100; `0` = no limit). Key `upload.powerShareStopCopies`. Also in the web interface. |
 | **Auto PowerShare keywords** | empty | Optional comma- or pipe-separated words: when set, automatic PowerShare activates only for files whose name matches at least one keyword. Key `upload.powerShareKeywords`. Also in the web interface. |
+
+**Auto** needs to know how many clients, you among them, have a file whole. While somebody waits for
+the file, njMule takes the highest of these, as they count the same clients:
+
+- what the clients that ask you for it know;
+- what the eD2K server counts, asked by the file's hash;
+- how many clients Kad finds, less those that have only a part of the file.
+
+Server and Kad are asked about one file a minute, the one most clients wait for first, and about the
+same file every 12 hours at most. A search of yours always goes first. Until somebody tells, the file
+is not PowerShared; the first count then decides at once.

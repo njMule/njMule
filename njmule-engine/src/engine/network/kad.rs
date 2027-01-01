@@ -23,6 +23,7 @@ use crate::api::kad_contact_info::KadContactInfo;
 use crate::api::kad_info::{Buddy, KadInfo};
 use crate::api::kad_note::KadNote;
 use crate::api::kad_search_info::KadSearchInfo;
+use crate::api::search_result::Media;
 use crate::config::bind_interface::Binding;
 use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::config::preferences::Preferences;
@@ -157,6 +158,24 @@ impl KadSide {
 
     pub(super) fn public_ip(&self) -> u32 {
         self.running.as_ref().map_or(0, |running| running.node.public_ip())
+    }
+
+    pub(super) fn is_connected(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| running.node.is_connected())
+    }
+
+    /// The computer slept, or its network changed: what was not answered meanwhile tells nothing of the other nodes.
+    pub(super) fn network_changed(&mut self) {
+        if let Some(running) = &mut self.running {
+            running.node.reset_network_watch();
+        }
+    }
+
+    /// Looks for the clients that have `file`, which come as [`KadEvent::Sources`].
+    pub(super) fn find_sources(&mut self, file: [u8; 16], size: u64) {
+        if let Some(running) = &mut self.running {
+            running.node.find_sources(file, size);
+        }
     }
 
     /// The client UDP port; 0 while Kad does not run.
@@ -1156,7 +1175,10 @@ impl Network {
                     );
                     self.search_effects(effects);
                 }
-                KadEvent::Sources { file, sources } => self.kad_sources_found(&file, &sources),
+                KadEvent::Sources { file, sources } => {
+                    self.kad_counted(&file, sources.iter().map(|source| source.user_hash));
+                    self.kad_sources_found(&file, &sources);
+                }
                 KadEvent::Notes { file, notes } => self.kad.notes.found(&file, notes),
                 KadEvent::NotesEnded { file } => {
                     let filter = self.comment_filter();
@@ -1259,7 +1281,13 @@ impl Network {
             .downloads()
             .into_iter()
             .filter(|d| self.downloads.find(&d.hash).is_some_and(|dl| dl.verified_parts().iter().any(|&v| v)))
-            .map(|d| kad_publisher::Shared { hash: d.hash, name: d.name, size: d.size, complete: false })
+            .map(|d| kad_publisher::Shared {
+                hash: d.hash,
+                name: d.name,
+                size: d.size,
+                complete: false,
+                media: Media::default(),
+            })
             .collect();
         let files = &self.shared_files;
         self.kad.shared_cache.snapshot(
@@ -1271,6 +1299,7 @@ impl Network {
                         name: file.name.clone(),
                         size: file.size,
                         complete: true,
+                        media: files.contents(&file.hash).unwrap_or_default().media,
                     })
                     .collect()
             },

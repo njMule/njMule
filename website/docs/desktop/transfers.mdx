@@ -30,7 +30,7 @@ The summary under the title tells how many downloads run and the total download 
   the clipboard are in it. See [eD2K links](./ed2k-links.mdx#the-add-downloads-dialog).
 - Press **Collection** (top right) to open an `.emulecollection` file, inspect its author signature
   and file list, and queue the selected entries (optionally creating a category named after the
-  collection).
+  collection). Or drop the file onto the window: several ones open one after the other.
 - Press <kbd>Ctrl</kbd>+<kbd>V</kbd> on the screen, outside its fields: the eD2K file links on the
   clipboard become downloads at once, in the category shown.
 - Download a result of a [search](./search.mdx).
@@ -212,7 +212,9 @@ until its sources tell what they have.
 - **Details**: **Status**, **Size**, **Completed**, **Parts**, **Datarate**, **Sources**,
   **Transferring**, **Priority**, **Category**, **Remaining** and, for recognised audio/video
   downloads, extracted **Media info** (container, duration, bitrate, codecs, resolution, channels,
-  sample rate and basic tags), then the file's **Hash** with a **Copy** button.
+  sample rate and basic tags), then the file's **Hash** with a **Copy** button. **Your files with
+  similar names** lists the other downloads and shared files named much like it, perhaps the same one
+  in another version.
 - **Source Names**: the names the sources give the file, with how many sources give each, the most
   given first. See [renaming a download](#renaming-a-download).
 - **Comments**: the comments and ratings the sources give the file, with **Comments...** to write
@@ -220,7 +222,10 @@ until its sources tell what they have.
 - **Archive**: gap-aware listing of entries inside partial or complete ZIP, TAR / `.tar.gz`, RAR
   (v4/v5), 7z and ISO 9660 downloads, with **Partial** and **Encrypted** badges and a
   **Recover copy** action that writes intact entries into a separate `<name>-rec.<ext>` file in the
-  incoming folder without modifying the `.part` file.
+  incoming folder without modifying the `.part` file. While the part of the file with the list is
+  missing, a note tells so and the list is read again every 15 seconds; with **Prioritize missing
+  bytes when seeking HTTP preview** on, that part is downloaded first. An archive that encrypts the
+  names of its files too is told apart.
 
 ### Renaming a download
 

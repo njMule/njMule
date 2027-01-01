@@ -48,6 +48,12 @@ const VERDICT_KEYS: Partial<Record<ContainerVerdict, string>> = {
     fake: 'nj.confidence.container.fake',
 };
 
+/** What to tell of a file that holds something else than its name tells; null for any other. */
+export function verdictWarning(verdict: ContainerVerdict, translate: (key: string) => string): string | null {
+    const key = verdict === 'fake' || verdict === 'mislabelled' ? VERDICT_KEYS[verdict] : undefined;
+    return key === undefined ? null : translate(key);
+}
+
 /** Whether a confidence level represents a warning that should be highlighted. */
 export function isFlagged(confidence: Confidence | undefined): boolean {
     return (

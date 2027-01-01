@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::SystemTime;
 
+use crate::api::search_result::Media;
 use crate::files::container_sniffer::{self, DetectedContainer, SNIFF_PREFIX};
 
 /// Hard cap on total bytes read from disk while inspecting a single media file (2 MiB).
@@ -41,6 +42,19 @@ pub struct MediaInfo {
 impl MediaInfo {
     fn with_container(container: DetectedContainer) -> Self {
         Self { container: container.name().to_owned(), ..Self::default() }
+    }
+
+    /// The details other clients search by: of a film its picture counts.
+    pub fn published(&self) -> Media {
+        let text = |value: &Option<String>| value.clone().unwrap_or_default();
+        Media::new(
+            &text(&self.artist),
+            &text(&self.album),
+            &text(&self.title),
+            self.duration_secs.unwrap_or(0),
+            self.bitrate_kbps.unwrap_or(0),
+            self.video_codec.as_ref().or(self.audio_codec.as_ref()).map_or("", String::as_str),
+        )
     }
 
     fn fill_average_bitrate(&mut self, file_size: u64) {

@@ -103,6 +103,8 @@ const SETTINGS_FILE: &str = "desktop.json";
 const CLIPBOARD_EVERY: Duration = Duration::from_secs(1);
 /// The start of an eD2K file link.
 const FILE_LINK: &str = "ed2k://|file|";
+/// How the name of a collection of links ends.
+const COLLECTION: &str = ".emulecollection";
 /// The same with its separators escaped, as browsers write it.
 const ESCAPED_FILE_LINK: &str = "ed2k://%7cfile%7c";
 /// The start of a magnet link, and what names an eD2K file in one.
@@ -484,14 +486,17 @@ fn set_app_user_model_id() {
     }
 }
 
-/// The eD2K and magnet links among the words of a command line, as the engine's command line takes them.
-fn links(args: &[String]) -> Vec<String> {
+/// The eD2K and magnet links among the words of a command line given in `folder`, as the engine's command line takes
+/// them, and the whole paths of the collections among them.
+fn links(args: &[String], folder: &Path) -> Vec<String> {
     args.iter()
-        .filter(|a| {
+        .filter_map(|a| {
             let word = a.to_ascii_lowercase();
-            word.starts_with("ed2k://") || word.starts_with(MAGNET_LINK)
+            if word.starts_with("ed2k://") || word.starts_with(MAGNET_LINK) {
+                return Some(a.clone());
+            }
+            (word.ends_with(COLLECTION) && !a.starts_with('-')).then(|| folder.join(a).display().to_string())
         })
-        .cloned()
         .collect()
 }
 
@@ -1356,11 +1361,16 @@ fn tray_state(
     glance: serde_json::Value,
     state_line: Option<String>,
     progress: Option<u64>,
+    progress_state: Option<String>,
 ) {
     if let Some(window) = app.get_webview_window("main") {
         let bar = match progress {
             Some(pct) => tauri::window::ProgressBarState {
-                status: Some(tauri::window::ProgressBarStatus::Normal),
+                status: Some(match progress_state.as_deref() {
+                    Some("paused") => tauri::window::ProgressBarStatus::Paused,
+                    Some("error") => tauri::window::ProgressBarStatus::Error,
+                    _ => tauri::window::ProgressBarStatus::Normal,
+                }),
                 progress: Some(pct.min(100)),
             },
             None => {
@@ -1506,8 +1516,8 @@ fn single_window(builder: tauri::Builder<Wry>, local: bool) -> tauri::Builder<Wr
         return builder;
     }
     builder
-        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
-            hand_over(app, links(&args));
+        .plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            hand_over(app, links(&args, Path::new(&cwd)));
             show_window(app);
         }))
         .plugin(tauri_plugin_deep_link::init())
@@ -1538,7 +1548,7 @@ fn main() {
     let options = engine_options(&args);
     let engine = Arc::new(Engine::default());
     if remote.is_none() {
-        engine.links.lock().unwrap().extend(links(&args));
+        engine.links.lock().unwrap().extend(links(&args, &std::env::current_dir().unwrap_or_default()));
     }
     if let Some(url) = &remote {
         allow_api(context.config_mut(), url);
@@ -1769,8 +1779,15 @@ mod tests {
 
     #[test]
     fn should_take_the_ed2k_and_magnet_links_of_a_command_line() {
-        let found = links(&words(&["njmule-gui", "--minimized", LINK, MAGNET, "notes.txt"]));
+        let found = links(&words(&["njmule-gui", "--minimized", LINK, MAGNET, "notes.txt"]), Path::new("here"));
         assert_eq!(found, words(&[LINK, MAGNET]));
+    }
+
+    #[test]
+    fn should_take_the_collections_of_a_command_line_by_their_whole_path() {
+        let folder = std::env::temp_dir();
+        let found = links(&words(&["njmule-gui", "Songs.eMuleCollection", "--x.emulecollection"]), &folder);
+        assert_eq!(found, [folder.join("Songs.eMuleCollection").display().to_string()]);
     }
 
     #[test]

@@ -97,6 +97,7 @@ pub struct Fake {
     pub server_country: Option<String>,
     // The folders shared, with their subfolders.
     pub shared: Vec<PathBuf>,
+    pub files: Vec<SharedFileInfo>,
     // Individual files shared outside shared folders.
     pub shared_files_single: Vec<PathBuf>,
     pub setup_pending: bool,
@@ -499,7 +500,7 @@ impl NjMuleEngine for FakeEngine {
     }
 
     async fn shared_files(&self) -> Vec<SharedFileInfo> {
-        Vec::new()
+        self.with(|fake| fake.files.clone())
     }
 
     async fn rename_shared_file(&self, hash: [u8; 16], name: String) -> Result<bool, String> {

@@ -7,6 +7,7 @@ use std::path::PathBuf;
 
 use crate::api::ed2k_link::FileLink;
 use crate::api::upload_priority::UploadPriority;
+use crate::files::container_sniffer::ContainerVerdict;
 use crate::upload::power_share::PowerShareFileMode;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,6 +20,8 @@ pub struct SharedFileInfo {
     pub power_share: PowerShareFileMode,
     pub power_share_active: bool,
     pub complete_sources: Option<u32>,
+    /// Whether what the file holds fits its name.
+    pub container_verdict: ContainerVerdict,
     pub statistics: Statistics,
     /// Shared on its own rather than through an incoming or shared folder.
     pub individual: bool,

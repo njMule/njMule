@@ -9,6 +9,7 @@ pub mod countries;
 pub mod default_lists;
 pub mod event_command_runner;
 pub mod event_replay;
+pub mod heartbeat;
 mod import_target;
 pub(crate) mod instance_lock;
 pub mod ip_filter_lists;
@@ -115,6 +116,8 @@ use crate::update::updates::{self, Listener as UpdateListener, Updates};
 const EVENT_BACKLOG: usize = 1024;
 /// The comments version announced in the hello.
 const COMMENTS_VERSION: u32 = 1;
+/// The version of the requests for files announced in the hello.
+const EXTENDED_REQUESTS: u32 = 2;
 /// The way of proving user hashes announced in the hello.
 const SECURE_IDENT: u32 = 3;
 /// How often a copy of the configuration is written while njMule runs.
@@ -298,6 +301,7 @@ impl Shared {
             | hello::MISC1_UNICODE
             | COMMENTS_VERSION << 4
             | hello::MISC1_DATA_COMPRESSION
+            | EXTENDED_REQUESTS << hello::MISC1_EXTENDED_REQUESTS_SHIFT
             | SECURE_IDENT << 16;
         // Clients do not ask for files that nobody may see.
         if preferences.shared_files_visibility == SharedFilesVisibility::Nobody {

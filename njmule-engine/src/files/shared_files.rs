@@ -17,9 +17,11 @@ use indexmap::{IndexMap, IndexSet};
 use walkdir::WalkDir;
 
 use crate::api::ed2k_link::FileLink;
+use crate::api::search_result::Media;
 use crate::api::shared_directory::{self, SharedDirectory};
 use crate::api::shared_file_info::Statistics;
 use crate::api::upload_priority::UploadPriority;
+use crate::files::container_sniffer::ContainerVerdict;
 use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::aich_tree::AichTree;
 use crate::files::hash::file_hasher::{self, FileHashes};
@@ -30,7 +32,7 @@ use crate::persist::atomic_files;
 use crate::persist::format::known_met::{self, KnownFile};
 use crate::persist::format::known2_met;
 use crate::persist::format::text_files;
-use crate::protocol::tag::{Tag, TagName, file_tag, tags};
+use crate::protocol::tag::{Tag, TagName, file_tag, media_tags, tags};
 use crate::security::path_sanitizer;
 
 pub const KNOWN_FILE_NAME: &str = "known.met";
@@ -130,6 +132,13 @@ impl SharedFile {
     fn key(&self) -> Key {
         (self.name.clone(), self.size, self.mtime)
     }
+}
+
+/// What a shared file holds, as read from the file itself: whether that fits its name, and its media details.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Contents {
+    pub verdict: ContainerVerdict,
+    pub media: Media,
 }
 
 /// A finished download: its hash and part hashes, which its download checked, and the AICH hash of its link or
@@ -275,6 +284,12 @@ pub enum Sharing {
     Shared(SharedFile),
     Unshared(SharedFile),
 }
+
+// The verdicts as they are kept, by their place, and the version of what reads the files, in steps that leave room for
+// them.
+const VERDICTS: [ContainerVerdict; 4] =
+    [ContainerVerdict::Unknown, ContainerVerdict::Matches, ContainerVerdict::Mislabelled, ContainerVerdict::Fake];
+const CONTENTS_VERSION: u64 = 0x10;
 
 /// What a file looked like right after it was hashed, checked off the engine's task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1433,6 +1448,34 @@ impl SharedFiles {
         true
     }
 
+    /// What the file shared with `hash` holds; none while it was not read, by this version at least.
+    pub fn contents(&self, hash: &[u8; 16]) -> Option<Contents> {
+        let record = self.record_of(hash)?;
+        let read = record.tags.iter().find_map(|tag| match tag {
+            Tag::Int { name, value } if *name == contents_tag() => Some(*value),
+            _ => None,
+        })?;
+        let verdict = VERDICTS.get(usize::try_from(read.checked_sub(CONTENTS_VERSION)?).ok()?)?;
+        Some(Contents { verdict: *verdict, media: media_tags::read(&record.tags) })
+    }
+
+    /// Keeps in `known.met` what the file shared with `hash` holds; false for a file not shared.
+    pub fn set_contents(&mut self, hash: &[u8; 16], contents: &Contents) -> bool {
+        let Some(file) = self.files.get(hash) else {
+            return false;
+        };
+        let key = file.key();
+        let mut record = self.known.get(&key).cloned().unwrap_or_else(|| file.record());
+        let code = VERDICTS.iter().position(|verdict| *verdict == contents.verdict).unwrap_or(0);
+        let value = CONTENTS_VERSION.saturating_add(u64::try_from(code).unwrap_or(0));
+        record.tags.retain(|tag| *tag.name() != contents_tag() && !media_tags::is_one(tag));
+        record.tags.extend(media_tags::of(&contents.media));
+        record.tags.push(Tag::Int { name: contents_tag(), value });
+        self.insert_known(key, record);
+        self.unsaved = true;
+        true
+    }
+
     fn record_of(&self, hash: &[u8; 16]) -> Option<&KnownFile> {
         self.files.get(hash).and_then(|file| self.known.get(&file.key()))
     }
@@ -1661,9 +1704,10 @@ fn with_aich(mut known: KnownFile, aich: Option<[u8; 20]>) -> KnownFile {
     known
 }
 
-// The record of a renamed file: its name and date change, its other tags stay.
+// The record of a renamed file: its name and date change, and whether it holds what that tells is read again; its other
+// tags stay.
 fn with_name(mut known: KnownFile, file: &SharedFile) -> KnownFile {
-    known.tags.retain(|tag| *tag.name() != TagName::id(file_tag::FILENAME));
+    known.tags.retain(|tag| *tag.name() != TagName::id(file_tag::FILENAME) && *tag.name() != contents_tag());
     known.tags.push(Tag::String { name: TagName::id(file_tag::FILENAME), value: file.name.clone() });
     known.mtime = file.mtime;
     known
@@ -1676,6 +1720,11 @@ fn with_totals(known: &mut KnownFile, statistics: &Statistics) {
     set_int(known, file_tag::ATACCEPTED, statistics.total_accepted.min(low));
     set_int(known, file_tag::ATTRANSFERRED, statistics.total_transferred & low);
     set_int(known, file_tag::ATTRANSFERREDHI, statistics.total_transferred >> 32);
+}
+
+// Our own tag, which other clients keep or skip: the version of what reads the files, more with each verdict.
+fn contents_tag() -> TagName {
+    TagName::of_bytes(b"njMule contents")
 }
 
 fn set_int(known: &mut KnownFile, id: u8, value: u64) {

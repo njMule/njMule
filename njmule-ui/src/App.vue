@@ -48,13 +48,15 @@ import { toggleDark } from './theme';
 import { message, problem, success, whileHidden } from './toasts';
 import { addLinks } from './transfers-actions';
 import { showAbout } from './about';
+import { collectionGiven, collectionOpen, isCollection, openCollections } from './collections';
 import AboutDialog from './dialogs/AboutDialog.vue';
+import CollectionViewDialog from './dialogs/CollectionViewDialog.vue';
 import UpdateDialog from './dialogs/UpdateDialog.vue';
 import { checkNow, followUpdates } from './updates';
 import { watchClipboard } from './clipboard';
 import { completedCount, downloads, rates } from './model/engine';
 import { desktopSettings, readDesktopSettings, setDesktopOption } from './desktop-options';
-import { completedOf, glanceOf, stateLine, tooltipOf } from './tray';
+import { completedOf, glanceOf, stateLine, taskbarOf, tooltipOf } from './tray';
 
 // The window's content: the sidebar of places, the top bar with the screen's title, the field to search or paste links,
 // the rates and the networks, the current screen, the status strip, and messages floating over it all.
@@ -181,10 +183,11 @@ function resize(): void {
     width.value = window.innerWidth;
 }
 
-// eD2K links dragged from a page or a text onto the window become downloads. What is dragged can be read only once
-// dropped, so any text is let in; a field takes it as fields do.
+// eD2K links dragged from a page or a text onto the window become downloads, and a collection opens. What is dragged
+// can be read only once dropped, so any text or file is let in; a field takes it as fields do.
 function dragOver(e: DragEvent): void {
-    if (e.dataTransfer?.types.includes('text/plain') || e.dataTransfer?.types.includes('text/uri-list')) {
+    const types = e.dataTransfer?.types ?? [];
+    if (['text/plain', 'text/uri-list', 'Files'].some((type) => types.includes(type))) {
         e.preventDefault();
     }
 }
@@ -195,6 +198,13 @@ function drop(e: DragEvent): void {
     }
     // Never the page's own way with a link dropped, which would leave njMule for that address.
     e.preventDefault();
+    const collections = [...(e.dataTransfer?.files ?? [])].filter((file) => isCollection(file.name));
+    if (collections.length > 0) {
+        if (!guest) {
+            openCollections(collections);
+        }
+        return;
+    }
     const text = e.dataTransfer?.getData('text/plain') || e.dataTransfer?.getData('text/uri-list') || '';
     if (!guest && fileLinks(text).length > 0) {
         void addLinks(text);
@@ -380,24 +390,17 @@ function quitByKey(): void {
 const miniMuleCompleted = computed(() =>
     completedOf(downloads.value, completedCount.value, preferences.value['download.autoClearCompleted'] === 'true'),
 );
-const taskbarProgress = computed<number | undefined>(() => {
-    const active = downloads.value.filter((d) => d.status === 'downloading' && d.size > 0);
-    if (active.length === 0) {
-        return undefined;
-    }
-    const total = active.reduce((sum, d) => sum + d.size, 0);
-    const done = active.reduce((sum, d) => sum + Math.min(d.completed, d.size), 0);
-    return total > 0 ? Math.min(100, Math.round((done * 100) / total)) : undefined;
-});
+const taskbar = computed(() => taskbarOf(downloads.value));
 watch(
-    [connection, status, () => words.value.up, miniMuleCompleted, rates, taskbarProgress],
+    [connection, status, () => words.value.up, miniMuleCompleted, rates, taskbar],
     () => {
         const glance = glanceOf(connection.value, words.value.up, status.value, miniMuleCompleted.value, rates.value);
         props.platform.trayState({
             tooltip: tooltipOf(glance, t, rate),
             glance,
             stateLine: stateLine(glance, t, rate),
-            progress: taskbarProgress.value,
+            progress: taskbar.value?.progress,
+            progressState: taskbar.value?.state,
         });
     },
     { immediate: true },
@@ -554,6 +557,7 @@ onUnmounted(() => {
             <AskDialog />
             <FolderDialog />
             <AboutDialog />
+            <CollectionViewDialog v-model:open="collectionOpen" :given="collectionGiven" />
             <UpdateDialog :platform="platform" :can-open-folders="canOpenFolders" />
             <RemoteDialog v-model:open="remoteOpen" :platform="platform" />
         </div>

@@ -713,6 +713,7 @@ pub struct SharedFileJson<'a> {
     power_share: &'static str,
     power_share_active: bool,
     complete_sources: Option<u32>,
+    container_verdict: &'static str,
     link: String,
     individual: bool,
     unshareable: bool,
@@ -741,6 +742,7 @@ pub fn shared_file_json(file: &SharedFileInfo) -> SharedFileJson<'_> {
         power_share: file.power_share.name(),
         power_share_active: file.power_share_active,
         complete_sources: file.complete_sources,
+        container_verdict: file.container_verdict.name(),
         link: file.link().to_uri(),
         individual: file.individual,
         unshareable: file.unshareable,
@@ -766,6 +768,7 @@ pub fn shared_file(file: &SharedFileInfo) -> Value {
         "powerShare": file.power_share.name(),
         "powerShareActive": file.power_share_active,
         "completeSources": file.complete_sources,
+        "containerVerdict": file.container_verdict.name(),
         "link": file.link().to_uri(),
         "individual": file.individual,
         "unshareable": file.unshareable,
@@ -938,6 +941,8 @@ pub fn archive_listing(listing: &ArchiveListing) -> Value {
         "partial": listing.partial,
         "truncated": listing.truncated,
         "note": listing.note,
+        "needs": listing.needs.iter().map(|(start, end)| json!({ "start": start, "end": end })).collect::<Vec<_>>(),
+        "headersEncrypted": listing.headers_encrypted,
         "entries": entries,
     })
 }

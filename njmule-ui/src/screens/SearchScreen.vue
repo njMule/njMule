@@ -88,11 +88,13 @@ import {
     type Search,
 } from '../search';
 import { isSearchExpression, MAX_EXPRESSION } from '../search-syntax';
+import { useSimilar } from '../similar';
 import { problem } from '../toasts';
 import DataTable, { type ColumnMeta } from '../ui/DataTable.vue';
 import FileIcon from '../ui/FileIcon.vue';
 import Icon from '../ui/Icon.vue';
 import Segments from '../ui/Segments.vue';
+import SimilarFiles from '../ui/SimilarFiles.vue';
 import Tip from '../ui/Tip.vue';
 import DotSelect from './transfers/DotSelect.vue';
 
@@ -137,6 +139,7 @@ const past = ref(history());
 // An import from eMule may have started an empty history since this place was last shown.
 onActivated(() => (past.value = history()));
 const filtersTrigger = ref<InstanceType<typeof PopoverTrigger> | null>(null);
+const similarTrigger = ref<InstanceType<typeof PopoverTrigger> | null>(null);
 // The button of the filters tells how many ask for something, as "Filters (2)".
 const filtersLabel = computed(() => {
     const used = filterCount(filters.value);
@@ -241,6 +244,7 @@ const chosen = computed(() => {
         return row === undefined ? [] : [row.result];
     });
 });
+const similar = useSimilar(() => (chosen.value.length === 1 ? chosen.value[0]! : null));
 const running = computed(() => searches.value.filter((s) => s.running).length);
 
 // What a result is to us in words, on a chip of its tone with an icon of its own: the colour is never the only cue.
@@ -1482,6 +1486,32 @@ onUnmounted(() => {
                     >· {{ size(chosen[0]!.size) }} · {{ t('IDS_DL_SOURCES') }}: {{ chosen[0]!.sources }}</span
                 >
                 <span class="spacer" />
+                <PopoverRoot>
+                    <Tip :text="t('nj.similar.title')">
+                        <PopoverTrigger
+                            ref="similarTrigger"
+                            type="button"
+                            class="button"
+                            :disabled="similar.length === 0"
+                            :aria-label="`${t('nj.similar.title')}: ${similar.length}`"
+                        >
+                            <Icon name="FILE" />{{ similar.length }}
+                        </PopoverTrigger>
+                    </Tip>
+                    <PopoverPortal>
+                        <PopoverContent
+                            class="menu similar-popover"
+                            align="end"
+                            :side-offset="2"
+                            :reference="similarTrigger?.$el"
+                            :aria-label="t('nj.similar.title')"
+                        >
+                            <strong>{{ t('nj.similar.title') }}</strong>
+                            <SimilarFiles :files="similar" />
+                            <PopoverArrow class="popover-arrow" />
+                        </PopoverContent>
+                    </PopoverPortal>
+                </PopoverRoot>
                 <button v-if="!guest" class="button" :disabled="!canDownload" @click="download(chosen)">
                     <Icon name="DOWNLOAD" />{{ t('IDS_DOWNLOAD') }}
                 </button>
@@ -1581,6 +1611,14 @@ onUnmounted(() => {
     flex-direction: column;
     gap: 10px;
     width: 440px;
+    padding: 16px;
+}
+
+:deep(.similar-popover) {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: min(440px, calc(100vw - 32px));
     padding: 16px;
 }
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import type { Connection, Download, RateSample, Status } from './model/engine';
+import type { ProgressState } from './platform';
 
 // njMule at a glance for the notification area: the icon's tooltip, its menu and MiniMule. The window tells it the
 // shell at each change; the small windows show it as they open, and MiniMule every second while it is open.
@@ -37,6 +38,29 @@ export function completedOf(
         return sessionCompleted;
     }
     return downloads.filter((d) => d.status === 'complete').length;
+}
+
+/**
+ * What the taskbar shows of the downloads not complete: how far they are in percent, as running ones while any runs,
+ * else as paused; in error while one is, a full disk included. Null without any.
+ */
+export function taskbarOf(
+    downloads: readonly Pick<Download, 'status' | 'size' | 'completed'>[],
+): { progress: number; state: ProgressState } | null {
+    const wanted = downloads.filter((d) => d.status !== 'complete' && d.size > 0);
+    const running = wanted.filter((d) => d.status === 'downloading');
+    const failed = wanted.some((d) => d.status === 'error' || d.status === 'no_space');
+    // A stopped download was set aside: with nothing else left, the taskbar shows nothing.
+    const counted = running.length > 0 ? running : wanted.filter((d) => d.status !== 'stopped');
+    if (counted.length === 0) {
+        return null;
+    }
+    const total = counted.reduce((sum, d) => sum + d.size, 0);
+    const done = counted.reduce((sum, d) => sum + Math.min(d.completed, d.size), 0);
+    return {
+        progress: Math.min(100, Math.round((done * 100) / total)),
+        state: failed ? 'error' : running.length > 0 ? 'running' : 'paused',
+    };
 }
 
 /** The glance of the engine's state: {@code online} on either network, the rates kept so far. */

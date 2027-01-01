@@ -53,6 +53,7 @@ use crate::protocol::packet::opcodes::{client, client_udp};
 use crate::protocol::packet::protocol;
 use crate::security::path_sanitizer;
 use crate::server::server_list;
+use crate::upload::client_analyzer::SourceStandings;
 use crate::util::rate_meter::RateMeter;
 use crate::util::{instants, ipv4, ipv6, white_space};
 
@@ -94,6 +95,9 @@ pub const MEETING_WAIT: Duration = Duration::from_secs(210);
 pub const KAD_CALLBACK_GAP: Duration = Duration::from_secs(3 * 60);
 /// Sessions starting at once at most.
 pub const MAX_STARTING: usize = 8;
+// A download with fewer sources is rare: what a source sends of it counts more in its score.
+const RARE_SOURCES: usize = 25;
+
 /// How long the sources at an address that sent corrupt data are kept out.
 pub const CORRUPT_BAN: Duration = Duration::from_secs(2 * 60 * 60);
 /// The sources that served each download are kept for the next run this often, and when the downloads close.
@@ -243,6 +247,29 @@ pub enum Action {
     BuddyOffered { link: LinkId, offer: exchange::BuddyOffer },
 }
 
+/// How a source behaved, for its score in our upload queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Behaviour {
+    /// It was asked for other sources of a file with many, or told some.
+    SourcesAsked,
+    SourcesTold,
+    /// It gave a slot and ended it without sending anything.
+    FailedDownload,
+    /// It told over UDP that it does not have the file, of which it had told us parts.
+    LostFile([u8; 16]),
+}
+
+/// Bytes a source sent, to be credited to it when it is trusted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Credited {
+    pub link: LinkId,
+    pub user_hash: [u8; 16],
+    pub transferred: u64,
+    /// Whether it has the whole file, and whether few clients have any of it.
+    pub complete: bool,
+    pub rare: bool,
+}
+
 /// What the downloads tell the front ends.
 #[derive(Debug)]
 pub enum DownloadEvent {
@@ -261,7 +288,10 @@ pub enum DownloadEvent {
     },
     Removed([u8; 16]),
     /// The source at the address sent corrupt data: its sources were dropped, and none is taken there for a while.
-    CorruptSender(IpAddr),
+    CorruptSender {
+        ip: IpAddr,
+        user_hashes: Vec<[u8; 16]>,
+    },
     /// The temp disk has dropped below (false), or come back above (true), the free space downloads need.
     DiskSpace(bool),
     /// `part` of the download failed its check and is downloaded again.
@@ -461,7 +491,8 @@ pub struct DownloadManager {
     // Download rate budget shared by the sessions.
     budget: Budget,
     // Wire bytes received from sessions with a known peer hash, for the credits to count when trusted.
-    credited: Vec<(LinkId, [u8; 16], u64)>,
+    credited: Vec<Credited>,
+    behaviours: Vec<([u8; 16], Behaviour)>,
     // Per-user-hash cooldown ledger for peers whose download slots deliver less than a block.
     fruitless: FruitlessSessionLedger,
     // Whether the client with a user hash trades with us over `ed3k`, and so needs no connection here.
@@ -525,6 +556,7 @@ impl DownloadManager {
             epoch: now,
             budget: Budget::default(),
             credited: Vec::new(),
+            behaviours: Vec::new(),
             fruitless: FruitlessSessionLedger::new(),
             over_ed3k: Box::new(|_| false),
         })
@@ -554,8 +586,37 @@ impl DownloadManager {
     }
 
     /// Wire bytes received on each session's link from its peer, to be credited when the peer is trusted.
-    pub fn take_credited(&mut self) -> Vec<(LinkId, [u8; 16], u64)> {
+    pub fn take_credited(&mut self) -> Vec<Credited> {
         std::mem::take(&mut self.credited)
+    }
+
+    /// How sources behaved since the last call, by their user hash.
+    pub fn take_behaviours(&mut self) -> Vec<([u8; 16], Behaviour)> {
+        std::mem::take(&mut self.behaviours)
+    }
+
+    /// What the sources whose parts we know have for the running downloads, by their user hash.
+    pub fn standings(&self) -> SourceStandings {
+        let mut standings = SourceStandings::new();
+        for (hash, entry) in &self.entries {
+            let Some(download) = self.queue.get(hash).filter(|d| d.is_active()) else {
+                continue;
+            };
+            for (address, source) in &entry.sources {
+                let Some(user_hash) = self.clients.get(address).and_then(known_hash) else {
+                    continue;
+                };
+                let Some(parts) = &source.parts else {
+                    continue;
+                };
+                let standing = standings.entry(user_hash).or_default();
+                standing.needed |= needed(&download.file, parts);
+                if has_all(parts) {
+                    standing.complete.push(*hash);
+                }
+            }
+        }
+        standings
     }
 
     /// Adds a download, or the link's sources to the existing one of the same file. A new download goes in the first
@@ -1008,8 +1069,9 @@ impl DownloadManager {
         self.corrupt_senders.insert(sender, instants::later((self.clock)(), CORRUPT_BAN));
         let at: Vec<SocketAddr> =
             self.clients.keys().filter(|address| ipv6::network(address.ip()) == sender).copied().collect();
+        let user_hashes = at.iter().filter_map(|address| self.clients.get(address)?.user_hash).collect();
         self.drop_sources(&at, "it sent corrupt data", ours);
-        self.events.push(DownloadEvent::CorruptSender(ip));
+        self.events.push(DownloadEvent::CorruptSender { ip, user_hashes });
     }
 
     /// The sources of every download, as the list of downloading clients shows them.
@@ -1206,6 +1268,12 @@ impl DownloadManager {
         let rank = match packet.opcode() {
             client_udp::FILENOTFOUND => {
                 tracing::debug!("{address} no longer has the file");
+                let had = self.source(&hash, &address).and_then(|source| source.parts.as_ref());
+                if had.is_some_and(|parts| parts.contains(&true))
+                    && let Some(user_hash) = self.clients.get(&address).and_then(known_hash)
+                {
+                    self.behaviours.push((user_hash, Behaviour::LostFile(hash)));
+                }
                 self.detach(&hash, &address, ours);
                 self.settle(ours);
                 return;
@@ -2088,7 +2156,15 @@ impl DownloadManager {
                 if let Some(session) = self.clients.get(&address).and_then(|client| client.session.as_ref())
                     && let (Some(link), Some(peer_hash)) = (session.link(), session.peer_hash())
                 {
-                    self.credited.push((link.id(), peer_hash, transferred));
+                    let entry = self.entries.get(&hash);
+                    let parts = entry.and_then(|entry| entry.sources.get(&address)?.parts.as_ref());
+                    self.credited.push(Credited {
+                        link: link.id(),
+                        user_hash: peer_hash,
+                        transferred,
+                        complete: parts.is_some_and(|parts| has_all(parts)),
+                        rare: entry.is_some_and(|entry| entry.sources.len() < RARE_SOURCES),
+                    });
                 }
             }
             Note::PartsKnown => {
@@ -2124,6 +2200,7 @@ impl DownloadManager {
             Note::Commented(comment) => self.commented(&hash, address, comment),
             Note::SourcesWanted { extended } => {
                 if self.may_sources_be_asked(&hash, &address) {
+                    self.behaves_with_sources(&hash, &address, Behaviour::SourcesAsked);
                     self.with_session(&address, ours, |session, _| session.ask_sources(extended));
                 }
             }
@@ -2132,6 +2209,7 @@ impl DownloadManager {
                 if let (Some(offer), Some(link)) = (answer.offer, link.map(LinkHandle::id)) {
                     self.actions.push(Action::BuddyOffered { link, offer });
                 }
+                self.behaves_with_sources(&answer.file, &address, Behaviour::SourcesTold);
                 self.sources_found(&address, &answer, ours);
             }
             Note::NothingHere { has_file } => match self.another(&address, has_file, ours) {
@@ -2143,11 +2221,7 @@ impl DownloadManager {
     }
 
     fn slot_ended(&mut self, address: &SocketAddr, payload: u64, by_peer: bool) {
-        let peer_hash = self
-            .clients
-            .get(address)
-            .and_then(|c| c.session.as_ref().and_then(DownloadSession::peer_hash).or(c.user_hash));
-        let Some(peer_hash) = peer_hash else {
+        let Some(peer_hash) = self.clients.get(address).and_then(known_hash) else {
             return;
         };
         if payload >= ed2k::EMBLOCKSIZE {
@@ -2157,6 +2231,7 @@ impl DownloadManager {
         if !by_peer {
             return;
         }
+        self.behaviours.push((peer_hash, Behaviour::FailedDownload));
         let now = (self.clock)();
         let verdict = self.fruitless.note_fruitless_session(peer_hash, now);
         let hold = self.fruitless.held_back_for(&peer_hash, now);
@@ -2167,6 +2242,15 @@ impl DownloadManager {
             && let Some(client) = self.clients.get_mut(address)
         {
             client.next_ask = client.next_ask.max(instants::later(now, hold));
+        }
+    }
+
+    // Of a file with few sources a client may well have none to tell: only the others count.
+    fn behaves_with_sources(&mut self, hash: &[u8; 16], address: &SocketAddr, behaviour: Behaviour) {
+        if self.entries.get(hash).is_some_and(|entry| entry.sources.len() >= RARE_SOURCES)
+            && let Some(user_hash) = self.clients.get(address).and_then(known_hash)
+        {
+            self.behaviours.push((user_hash, behaviour));
         }
     }
 
@@ -3362,6 +3446,15 @@ fn earliest_ask(client: &Client, now: Instant) -> Instant {
 
 fn is_starting(session: &DownloadSession) -> bool {
     matches!(session.state(), State::Connecting | State::Greeting | State::Requesting)
+}
+
+// Who a client is, as its session or an earlier one told.
+fn known_hash(client: &Client) -> Option<[u8; 16]> {
+    client.session.as_ref().and_then(DownloadSession::peer_hash).or(client.user_hash)
+}
+
+fn has_all(parts: &[bool]) -> bool {
+    !parts.is_empty() && parts.iter().all(|has| *has)
 }
 
 fn needed(file: &PartFile, parts: &[bool]) -> bool {

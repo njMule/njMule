@@ -5,8 +5,8 @@
 //! binary v1/v2 formats), compatible with standard eD2K collections.
 
 use std::collections::HashSet;
-use std::io;
 use std::path::Path;
+use std::{fs, io};
 
 use md5::{Digest, Md5};
 
@@ -79,6 +79,9 @@ impl CollectionFile {
     }
 }
 
+/// The largest collection file read.
+pub const MAX_FILE_BYTES: usize = 8 << 20;
+
 /// Parsed or newly created `.emulecollection`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Collection {
@@ -125,6 +128,16 @@ pub fn author_key_hash(public_key_der: &[u8]) -> String {
 
 impl Collection {
     /// Parses a binary (v1/v2) or text `.emulecollection` payload.
+    /// Reads the collection of a file, up to [`MAX_FILE_BYTES`].
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let size = fs::metadata(path).map_err(|e| e.to_string())?.len();
+        if size > MAX_FILE_BYTES as u64 {
+            return Err(format!("it is larger than {} MiB", MAX_FILE_BYTES >> 20));
+        }
+        let bytes = fs::read(path).map_err(|e| e.to_string())?;
+        Self::parse(&bytes, &path.file_stem().unwrap_or_default().to_string_lossy())
+    }
+
     pub fn parse(bytes: &[u8], fallback_name: &str) -> Result<Self, String> {
         if let Some(binary) = try_parse_binary(bytes)? {
             if binary.files.is_empty() {

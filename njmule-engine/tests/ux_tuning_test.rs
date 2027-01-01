@@ -1,32 +1,30 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Tests for `similar_names` (trigram Dice + containment), `GET /api/v1/files/similar`,
-//! `send_buffer_sizer` (`SO_SNDBUF` up to 8 MiB via `socket2`), and `HeartbeatWatchdog`.
+//! Tests for `similar_names` (trigram Dice + containment) and `GET /api/v1/files/similar`.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
 use std::fs;
-use std::time::{Duration, Instant};
 
+use axum::Router;
 use axum::body::Body;
-use axum::http::{Method, Request, StatusCode};
+use axum::http::{Request, StatusCode};
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
 use njmule_engine::engine::Engine;
 use njmule_engine::engine::switches::Switches;
 use njmule_engine::files::similar_names::{self, Candidate, CandidateSource};
-use njmule_engine::net::send_buffer_sizer::{
-    self, DEFAULT_STALL_THRESHOLD, HeartbeatWatchdog, MAX_SEND_BUFFER, MIN_SEND_BUFFER, SendBufferSizer,
-};
 use njmule_engine::persist::preferences_codec;
 use njmule_engine::remote::remote_api::{self, Caller};
 use serde_json::Value;
 use tempfile::TempDir;
-use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 use tower::ServiceExt;
+
+use crate::api_samples;
+use crate::fake_engine::FakeEngine;
 
 #[test]
 fn should_rank_similar_file_names_with_trigram_dice_and_containment() {
@@ -66,39 +64,6 @@ fn should_rank_similar_file_names_with_trigram_dice_and_containment() {
 }
 
 #[tokio::test]
-async fn should_tune_send_buffer_on_live_tcp_socket_and_detect_heartbeat_stalls() {
-    assert_eq!(send_buffer_sizer::target_send_buffer(0), MIN_SEND_BUFFER);
-    assert_eq!(send_buffer_sizer::target_send_buffer(2_000_000), 1024 * 1024);
-    assert_eq!(send_buffer_sizer::target_send_buffer(100_000_000), MAX_SEND_BUFFER);
-
-    let mut sizer = SendBufferSizer::new();
-    assert_eq!(sizer.current(), MIN_SEND_BUFFER);
-    assert_eq!(sizer.update(50_000), None);
-    let raised = sizer.update(4_000_000);
-    assert_eq!(raised, Some(2 * 1024 * 1024));
-    assert_eq!(sizer.update(1_000_000), None); // never shrinks unnecessarily
-
-    // Apply SO_SNDBUF on a real loopback TcpStream via socket2::SockRef.
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let accept_task = tokio::spawn(async move { listener.accept().await });
-    let client = TcpStream::connect(addr).await.unwrap();
-    let _server = accept_task.await.unwrap().unwrap();
-    let applied = send_buffer_sizer::apply_send_buffer(&client, 512 * 1024).unwrap();
-    assert!(applied >= MIN_SEND_BUFFER);
-
-    // HeartbeatWatchdog detects gaps >= threshold without disrupting healthy ticks.
-    let t0 = Instant::now();
-    let mut wd = HeartbeatWatchdog::new(DEFAULT_STALL_THRESHOLD, t0);
-    assert_eq!(wd.beat(t0 + Duration::from_secs(1)), None);
-    assert_eq!(wd.stalls(), 0);
-    let stall = wd.beat(t0 + Duration::from_secs(7));
-    assert_eq!(stall, Some(Duration::from_secs(6)));
-    assert_eq!(wd.stalls(), 1);
-    assert_eq!(wd.max_gap(), Duration::from_secs(6));
-}
-
-#[tokio::test]
 async fn should_serve_similar_files_over_rest_api() {
     let temp = TempDir::new().unwrap();
     let dirs = AppDirectories::under_root(temp.path()).unwrap();
@@ -122,20 +87,35 @@ async fn should_serve_similar_files_over_rest_api() {
     let (_stop, closing) = watch::channel(false);
     let app = remote_api::router(engine.clone(), None, closing, None, None);
 
-    let mut req = Request::builder()
-        .method(Method::GET)
-        .uri("/files/similar?name=Debian+12+Bookworm&limit=5")
-        .body(Body::empty())
-        .unwrap();
-    req.extensions_mut().insert(Caller::Guest);
-    let res = app.clone().oneshot(req).await.unwrap();
-    assert_eq!(res.status(), StatusCode::OK);
-    let body: Value =
-        serde_json::from_slice(&axum::body::to_bytes(res.into_body(), 1024 * 1024).await.unwrap()).unwrap();
-    let arr = body.as_array().unwrap();
+    let arr = similar_to(&app, "Debian+12+Bookworm", Caller::Guest).await;
     assert_eq!(arr.len(), 1);
     assert_eq!(arr[0]["name"], "Debian_12_Bookworm_netinst.iso");
     assert_eq!(arr[0]["source"], "download");
 
     engine.stop().await;
+}
+
+#[tokio::test]
+async fn should_tell_a_guest_no_shared_file_named_like_another() {
+    let temp = TempDir::new().unwrap();
+    let fake = FakeEngine::new(temp.path());
+    fake.with(|fake| fake.files = vec![api_samples::shared()]);
+    let (_stop, closing) = watch::channel(false);
+    let app = remote_api::router(fake, None, closing, None, None);
+    let name = api_samples::shared().name.replace(' ', "+");
+
+    let to_admin = similar_to(&app, &name, Caller::Admin).await;
+    let to_guest = similar_to(&app, &name, Caller::Guest).await;
+
+    assert_eq!(to_admin[0]["source"], "shared");
+    assert!(to_guest.is_empty());
+}
+
+async fn similar_to(app: &Router, name: &str, caller: Caller) -> Vec<Value> {
+    let mut request =
+        Request::builder().uri(format!("/files/similar?name={name}&limit=5")).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(caller);
+    let answer = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(answer.status(), StatusCode::OK);
+    serde_json::from_slice(&axum::body::to_bytes(answer.into_body(), 1024 * 1024).await.unwrap()).unwrap()
 }

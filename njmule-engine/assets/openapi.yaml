@@ -1341,6 +1341,7 @@ paths:
       operationId: findSimilarFiles
       tags: [downloads]
       summary: Finds shared files and downloads with names similar to a query using trigram Dice + containment.
+      description: A guest of the web interface gets the downloads alone.
       parameters:
         - name: name
           in: query
@@ -3913,7 +3914,7 @@ components:
       description: Per-file PowerShare override (`default` follows the global preference).
     SharedFile:
       type: object
-      required: [hash, name, size, path, priority, powerShare, powerShareActive, link, individual, unshareable, statistics]
+      required: [hash, name, size, path, priority, powerShare, powerShareActive, containerVerdict, link, individual, unshareable, statistics]
       properties:
         hash:
           $ref: "#/components/schemas/Hash"
@@ -3935,6 +3936,8 @@ components:
           type: [integer, "null"]
           minimum: 0
           description: Estimated number of complete sources on the network, when known.
+        containerVerdict:
+          $ref: "#/components/schemas/ContainerVerdict"
         link:
           type: string
         individual:
@@ -5180,8 +5183,29 @@ components:
           type: boolean
     ArchiveListing:
       type: object
-      required: [kind, partial, truncated, entries]
+      required: [kind, partial, truncated, entries, needs, headersEncrypted]
       properties:
+        needs:
+          description: |
+            The missing byte ranges that stand in the way of a whole listing. With `download.seeking` on, asking for the
+            listing has the first one downloaded before the rest of the file.
+          type: array
+          items:
+            type: object
+            required: [start, end]
+            properties:
+              start:
+                type: integer
+                format: int64
+                minimum: 0
+              end:
+                description: The first byte after the range.
+                type: integer
+                format: int64
+                minimum: 0
+        headersEncrypted:
+          description: Whether the archive hides the names of its files too.
+          type: boolean
         kind:
           $ref: "#/components/schemas/ArchiveKind"
         partial:

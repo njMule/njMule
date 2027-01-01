@@ -520,7 +520,7 @@ impl Manager {
                 lab.events
                     .iter()
                     .filter_map(|event| match event {
-                        DownloadEvent::CorruptSender(ip) => Some(*ip),
+                        DownloadEvent::CorruptSender { ip, .. } => Some(*ip),
                         _ => None,
                     })
                     .collect()

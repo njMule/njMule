@@ -7,6 +7,7 @@
 //! trailing directory is still missing), TAR and `.tar.gz`/`.tgz` (via `tar` + `flate2`),
 //! RAR v4/v5, 7z (signature + uncompressed or single-LZMA headers), and ISO 9660.
 
+use std::cell::RefCell;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
@@ -21,13 +22,14 @@ const MAX_7Z_HEADER_BYTES: usize = 4 * 1024 * 1024;
 const MAX_ISO_DEPTH: usize = 16;
 
 /// Recognised archive container kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum ArchiveKind {
     Zip,
     Tar,
     Rar,
     SevenZip,
     Iso,
+    #[default]
     Unknown,
 }
 
@@ -70,13 +72,18 @@ pub struct ArchiveEntry {
 }
 
 /// Result of inspecting an archive file (complete or partial `.part`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ArchiveListing {
     pub kind: ArchiveKind,
     pub entries: Vec<ArchiveEntry>,
     pub partial: bool,
     pub truncated: bool,
     pub note: Option<String>,
+    /// The missing ranges `[start, end)` that stand in the way of a whole listing, in the order they were met: what comes
+    /// after one is known only once it is there.
+    pub needs: Vec<(u64, u64)>,
+    /// Whether the archive hides the names of its files too.
+    pub headers_encrypted: bool,
 }
 
 /// Normalized sorted list of missing byte intervals `[start, end)` inside a file of `file_size`.
@@ -84,6 +91,8 @@ pub struct ArchiveListing {
 pub struct GapMap {
     file_size: u64,
     missing: Vec<(u64, u64)>,
+    // Where a listing looked for the contents of the archive in vain.
+    needed: RefCell<Vec<(u64, u64)>>,
 }
 
 impl GapMap {
@@ -107,7 +116,22 @@ impl GapMap {
                 merged.push((s, e));
             }
         }
-        Self { file_size, missing: merged }
+        Self { file_size, missing: merged, needed: RefCell::default() }
+    }
+
+    /// As [`Self::is_present`], for the bytes that tell what the archive holds: what is missing of them is needed.
+    fn has_index(&self, start: u64, len: u64) -> bool {
+        let present = self.is_present(start, len);
+        if !present {
+            self.need(start, len);
+        }
+        present
+    }
+
+    fn need(&self, start: u64, len: u64) {
+        let end = start.saturating_add(len).min(self.file_size);
+        let missing = self.missing.iter().map(|&(s, e)| (s.max(start), e.min(end))).filter(|(s, e)| s < e);
+        self.needed.borrow_mut().extend(missing);
     }
 
     pub fn file_size(&self) -> u64 {
@@ -177,6 +201,7 @@ impl GapMap {
 pub fn detect_kind(file: &mut File, gaps: &GapMap, name_hint: &str) -> ArchiveKind {
     let mut head = [0u8; 512];
     let head_len = usize::try_from(gaps.contiguous_from(0).min(512)).unwrap_or(0);
+    gaps.need(0, 512);
     if head_len >= 4
         && file.seek(SeekFrom::Start(0)).is_ok()
         && let Some(buf) = head.get_mut(..head_len)
@@ -243,7 +268,7 @@ pub fn inspect_archive(
     let gaps = GapMap::new(effective_size, missing);
     let kind = detect_kind(&mut file, &gaps, name_hint);
 
-    let listing = match kind {
+    let mut listing = match kind {
         ArchiveKind::Zip => inspect_zip(&mut file, &gaps),
         ArchiveKind::Tar => inspect_tar(&mut file, &gaps, name_hint),
         ArchiveKind::Rar => inspect_rar(&mut file, &gaps),
@@ -255,8 +280,11 @@ pub fn inspect_archive(
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("File is not a recognised archive format.".to_owned()),
+            ..ArchiveListing::default()
         },
     };
+    listing.needs = gaps.needed.take();
+    listing.needs.dedup();
     Ok(listing)
 }
 
@@ -264,7 +292,8 @@ fn inspect_zip(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     // Try full Central Directory first when the tail of the file is present.
     let tail_check = gaps.file_size().min(65_557);
     let tail_start = gaps.file_size().saturating_sub(tail_check);
-    if gaps.is_present(tail_start, tail_check)
+    if gaps.has_index(tail_start, tail_check)
+        && central_directory(file, gaps, tail_start).is_none_or(|(start, len)| gaps.has_index(start, len))
         && file.seek(SeekFrom::Start(0)).is_ok()
         && let Ok(mut archive) = zip::ZipArchive::new(&mut *file)
     {
@@ -292,11 +321,30 @@ fn inspect_zip(file: &mut File, gaps: &GapMap) -> ArchiveListing {
                 });
             }
         }
-        return ArchiveListing { kind: ArchiveKind::Zip, entries, partial: !gaps.is_complete(), truncated, note: None };
+        return ArchiveListing {
+            kind: ArchiveKind::Zip,
+            entries,
+            partial: !gaps.is_complete(),
+            truncated,
+            note: None,
+            ..ArchiveListing::default()
+        };
     }
 
     // Fallback: gap-aware Local File Header scan across downloaded ranges.
     scan_zip_local_headers(file, gaps)
+}
+
+// Where the directory of the archive is, as the record in its last bytes tells; none for one that is not told there, as
+// beyond 4 GB.
+fn central_directory(file: &mut File, gaps: &GapMap, tail_start: u64) -> Option<(u64, u64)> {
+    let mut tail = vec![0u8; usize::try_from(gaps.file_size().saturating_sub(tail_start)).ok()?];
+    file.seek(SeekFrom::Start(tail_start)).ok()?;
+    file.read_exact(&mut tail).ok()?;
+    let record = tail.windows(22).rposition(|bytes| bytes.starts_with(b"PK\x05\x06"))?;
+    let record = tail.get(record..)?;
+    let (len, start) = (u64::from(read_u32_le(record, 12)), u64::from(read_u32_le(record, 16)));
+    (start.saturating_add(len) <= gaps.file_size()).then_some((start, len))
 }
 
 /// Public helper shared with archive recovery: scans downloaded ranges for ZIP Local File Headers.
@@ -376,7 +424,7 @@ pub(crate) fn scan_zip_local_headers(file: &mut File, gaps: &GapMap) -> ArchiveL
                 .to_owned(),
         )
     };
-    ArchiveListing { kind: ArchiveKind::Zip, entries, partial: true, truncated, note }
+    ArchiveListing { kind: ArchiveKind::Zip, entries, partial: true, truncated, note, ..ArchiveListing::default() }
 }
 
 /// Reader wrapper that stops cleanly with EOF at the first missing gap.
@@ -402,6 +450,7 @@ impl Read for GapStopReader<'_> {
         let avail = self.gaps.contiguous_from(self.pos);
         if avail == 0 {
             self.hit_gap = true;
+            self.gaps.need(self.pos, 512);
             return Ok(0);
         }
         let to_read = usize::try_from(avail).unwrap_or(buf.len()).min(buf.len());
@@ -429,6 +478,7 @@ fn inspect_tar(file: &mut File, gaps: &GapMap, name_hint: &str) -> ArchiveListin
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("Could not seek archive.".to_owned()),
+            ..ArchiveListing::default()
         };
     };
 
@@ -485,17 +535,18 @@ fn list_tar_stream<R: Read>(reader: R, file_partial: bool, gzipped: bool) -> Arc
     } else {
         None
     };
-    ArchiveListing { kind: ArchiveKind::Tar, entries, partial, truncated, note }
+    ArchiveListing { kind: ArchiveKind::Tar, entries, partial, truncated, note, ..ArchiveListing::default() }
 }
 
 fn inspect_rar(file: &mut File, gaps: &GapMap) -> ArchiveListing {
-    if !gaps.is_present(0, 8) || file.seek(SeekFrom::Start(0)).is_err() {
+    if !gaps.has_index(0, 8) || file.seek(SeekFrom::Start(0)).is_err() {
         return ArchiveListing {
             kind: ArchiveKind::Rar,
             entries: Vec::new(),
             partial: true,
             truncated: false,
             note: Some("RAR signature header is not yet downloaded.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     let Ok(sig) = read_exact_array::<8>(file) else {
@@ -505,6 +556,7 @@ fn inspect_rar(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: true,
             truncated: false,
             note: Some("Could not read RAR signature.".to_owned()),
+            ..ArchiveListing::default()
         };
     };
     if sig.starts_with(b"Rar!\x1A\x07\x01\x00") {
@@ -518,6 +570,7 @@ fn inspect_rar(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("Unrecognised RAR signature.".to_owned()),
+            ..ArchiveListing::default()
         }
     }
 }
@@ -527,13 +580,14 @@ fn inspect_rar4(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     let mut pos = 7u64;
     let mut partial = !gaps.is_complete();
     let mut truncated = false;
+    let mut headers_encrypted = false;
 
     while pos.saturating_add(7) <= gaps.file_size() {
         if entries.len() >= MAX_ENTRIES {
             truncated = true;
             break;
         }
-        if !gaps.is_present(pos, 7) {
+        if !gaps.has_index(pos, 7) {
             partial = true;
             break;
         }
@@ -546,8 +600,13 @@ fn inspect_rar4(file: &mut File, gaps: &GapMap) -> ArchiveListing {
         let head_type = base[2];
         let flags = read_u16_le(&base, 3);
         let head_size = u64::from(read_u16_le(&base, 5));
-        if head_size < 7 || !gaps.is_present(pos, head_size) {
+        if head_size < 7 || !gaps.has_index(pos, head_size) {
             partial = true;
+            break;
+        }
+        // The main header of an archive whose other headers are encrypted.
+        if head_type == 0x73 && flags & 0x0080 != 0 {
+            headers_encrypted = true;
             break;
         }
 
@@ -612,7 +671,15 @@ fn inspect_rar4(file: &mut File, gaps: &GapMap) -> ArchiveListing {
         pos = pos.saturating_add(step);
     }
 
-    ArchiveListing { kind: ArchiveKind::Rar, entries, partial, truncated, note: None }
+    ArchiveListing {
+        headers_encrypted,
+        kind: ArchiveKind::Rar,
+        entries,
+        partial,
+        truncated,
+        note: None,
+        ..ArchiveListing::default()
+    }
 }
 
 fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
@@ -629,6 +696,7 @@ fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
         }
         let avail = gaps.contiguous_from(pos);
         if avail < 6 {
+            gaps.need(pos, 64);
             partial = true;
             break;
         }
@@ -645,7 +713,7 @@ fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             break;
         };
         let total_header = 4u64.saturating_add(size_bytes as u64).saturating_add(header_size);
-        if header_size == 0 || header_size > 1024 * 1024 || !gaps.is_present(pos, total_header) {
+        if header_size == 0 || header_size > 1024 * 1024 || !gaps.has_index(pos, total_header) {
             partial = true;
             break;
         }
@@ -723,17 +791,26 @@ fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     }
 
     let note = archive_encrypted.then(|| "RAR5 archive headers are encrypted.".to_owned());
-    ArchiveListing { kind: ArchiveKind::Rar, entries, partial, truncated, note }
+    ArchiveListing {
+        headers_encrypted: archive_encrypted,
+        kind: ArchiveKind::Rar,
+        entries,
+        partial,
+        truncated,
+        note,
+        ..ArchiveListing::default()
+    }
 }
 
 fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
-    if !gaps.is_present(0, 32) || file.seek(SeekFrom::Start(0)).is_err() {
+    if !gaps.has_index(0, 32) || file.seek(SeekFrom::Start(0)).is_err() {
         return ArchiveListing {
             kind: ArchiveKind::SevenZip,
             entries: Vec::new(),
             partial: true,
             truncated: false,
             note: Some("7z signature header is not yet downloaded.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     let Ok(sig) = read_exact_array::<32>(file) else {
@@ -743,18 +820,20 @@ fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: true,
             truncated: false,
             note: Some("Could not read 7z signature header.".to_owned()),
+            ..ArchiveListing::default()
         };
     };
     let next_offset = read_u64_le(&sig, 12);
     let next_size = read_u64_le(&sig, 20);
     let header_pos = 32u64.saturating_add(next_offset);
-    if next_size == 0 || !gaps.is_present(header_pos, next_size) {
+    if next_size == 0 || !gaps.has_index(header_pos, next_size) {
         return ArchiveListing {
             kind: ArchiveKind::SevenZip,
             entries: Vec::new(),
             partial: true,
             truncated: false,
             note: Some("7z metadata header at the end of the archive is not yet downloaded.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     if next_size > MAX_7Z_HEADER_BYTES as u64 {
@@ -764,6 +843,7 @@ fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("7z metadata header exceeds inspection limit.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     if file.seek(SeekFrom::Start(header_pos)).is_err() {
@@ -773,6 +853,7 @@ fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("Could not seek to 7z header.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     let hlen = usize::try_from(next_size).unwrap_or(0);
@@ -784,16 +865,20 @@ fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("Could not read 7z metadata header.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     match header.first().copied() {
         Some(0x01) => parse_7z_raw_header(&header, gaps),
         Some(0x17) => ArchiveListing {
+            // A packed header names its methods in clear: AES among them hides the names.
+            headers_encrypted: header.windows(4).any(|id| id == [0x06, 0xF1, 0x07, 0x01]),
             kind: ArchiveKind::SevenZip,
             entries: Vec::new(),
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("7z metadata header is compressed or encrypted.".to_owned()),
+            ..ArchiveListing::default()
         },
         _ => ArchiveListing {
             kind: ArchiveKind::SevenZip,
@@ -801,6 +886,7 @@ fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("Unrecognised 7z header block.".to_owned()),
+            ..ArchiveListing::default()
         },
     }
 }
@@ -873,7 +959,14 @@ fn parse_7z_raw_header(header: &[u8], gaps: &GapMap) -> ArchiveListing {
             break;
         }
     }
-    ArchiveListing { kind: ArchiveKind::SevenZip, entries, partial: !gaps.is_complete(), truncated, note: None }
+    ArchiveListing {
+        kind: ArchiveKind::SevenZip,
+        entries,
+        partial: !gaps.is_complete(),
+        truncated,
+        note: None,
+        ..ArchiveListing::default()
+    }
 }
 
 fn find_7z_files_info(header: &[u8], start: usize) -> Option<usize> {
@@ -931,13 +1024,14 @@ fn decode_utf16le_strings(bytes: &[u8], max_items: usize) -> Vec<String> {
 fn inspect_iso(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     const SECTOR: u64 = 2048;
     const PVD_OFFSET: u64 = 16 * SECTOR;
-    if !gaps.is_present(PVD_OFFSET, SECTOR) || file.seek(SeekFrom::Start(PVD_OFFSET)).is_err() {
+    if !gaps.has_index(PVD_OFFSET, SECTOR) || file.seek(SeekFrom::Start(PVD_OFFSET)).is_err() {
         return ArchiveListing {
             kind: ArchiveKind::Iso,
             entries: Vec::new(),
             partial: true,
             truncated: false,
             note: Some("ISO 9660 volume descriptor is not yet downloaded.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     let Ok(pvd) = read_exact_array::<2048>(file) else {
@@ -947,6 +1041,7 @@ fn inspect_iso(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: true,
             truncated: false,
             note: Some("Could not read ISO 9660 volume descriptor.".to_owned()),
+            ..ArchiveListing::default()
         };
     };
     if pvd.first() != Some(&1) || pvd.get(1..6) != Some(b"CD001") {
@@ -956,6 +1051,7 @@ fn inspect_iso(file: &mut File, gaps: &GapMap) -> ArchiveListing {
             partial: !gaps.is_complete(),
             truncated: false,
             note: Some("Invalid ISO 9660 Primary Volume Descriptor.".to_owned()),
+            ..ArchiveListing::default()
         };
     }
     let block_size = u64::from(read_u16_le(&pvd, 128)).max(SECTOR);
@@ -967,7 +1063,7 @@ fn inspect_iso(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     let mut truncated = false;
     walk_iso_dir(file, gaps, block_size, root_extent, root_len, "", 0, &mut entries, &mut partial, &mut truncated);
 
-    ArchiveListing { kind: ArchiveKind::Iso, entries, partial, truncated, note: None }
+    ArchiveListing { kind: ArchiveKind::Iso, entries, partial, truncated, note: None, ..ArchiveListing::default() }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -987,7 +1083,7 @@ fn walk_iso_dir(
         return;
     }
     let dir_offset = extent.saturating_mul(block_size);
-    if !gaps.is_present(dir_offset, dir_len) || file.seek(SeekFrom::Start(dir_offset)).is_err() {
+    if !gaps.has_index(dir_offset, dir_len) || file.seek(SeekFrom::Start(dir_offset)).is_err() {
         *partial = true;
         return;
     }

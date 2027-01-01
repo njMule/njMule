@@ -5,6 +5,11 @@ import { describe, expect, it } from 'vitest';
 import { LANGUAGES } from '../i18n';
 
 const BUNDLES = import.meta.glob<string>('../../i18n/*.properties', { query: '?raw', import: 'default', eager: true });
+const SOURCES = import.meta.glob<string>(['../**/*.{ts,vue}', '!../__tests__/**'], {
+    query: '?raw',
+    import: 'default',
+    eager: true,
+});
 const TRANSLATIONS = LANGUAGES.filter((tag) => tag !== 'en');
 
 type Text = [key: string, text: string];
@@ -53,6 +58,12 @@ describe('the translations', () => {
         thenNothingIsWrong();
     });
 
+    it('should have every text the interface names', () => {
+        givenTheEnglishTexts();
+        whenTheTextsNamedButUnknownAreSought();
+        thenNothingIsWrong();
+    });
+
     function givenTheTextsOf(tag: string): void {
         texts = textsOf(bundle(tag));
     }
@@ -88,6 +99,15 @@ describe('the translations', () => {
         wrong = texts
             .filter(([key, text]) => english.has(key) && placeholders(text) !== placeholders(english.get(key)!))
             .map(([key, text]) => `${key}=${text}`);
+    }
+
+    function whenTheTextsNamedButUnknownAreSought(): void {
+        wrong = Object.entries(SOURCES).flatMap(([file, source]) =>
+            [...source.matchAll(/['"`]((?:nj\.[\w.]*\w)|IDS_[A-Z0-9_]+)['"`]/g)]
+                .map((named) => named[1]!)
+                .filter((key) => !english.has(key))
+                .map((key) => `${file}: ${key}`),
+        );
     }
 
     function thenNothingIsWrong(): void {

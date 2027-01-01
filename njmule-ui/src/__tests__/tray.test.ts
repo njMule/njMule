@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import type { Connection, Download, RateSample, Status } from '../model/engine';
-import { completedOf, glanceOf, stateKey, stateLine, tooltipOf, type Glance } from '../tray';
+import { completedOf, glanceOf, stateKey, stateLine, taskbarOf, tooltipOf, type Glance } from '../tray';
 
 const words = (key: string) => `<${key}>`;
 const rate = (bytesPerSecond: number) => `${bytesPerSecond} B/s`;
@@ -130,5 +130,51 @@ describe('njMule at a glance for the notification area', () => {
 
     function thenMiniMuleShowsCompleted(expected: number): void {
         expect(shownCompleted).toBe(expected);
+    }
+});
+
+describe('the downloads on the taskbar', () => {
+    type Listed = Parameters<typeof taskbarOf>[0][number];
+    let listed: Listed[] = [];
+    let taskbar: ReturnType<typeof taskbarOf> = null;
+
+    it('should show how far the running downloads are, whatever the paused ones', () => {
+        givenDownloads(['downloading', 100, 50], ['paused', 100, 0], ['complete', 100, 100]);
+        whenTheTaskbarIsDrawn();
+        thenItShows(50, 'running');
+    });
+
+    it('should show the paused downloads once none runs', () => {
+        givenDownloads(['paused', 100, 20], ['complete', 100, 100]);
+        whenTheTaskbarIsDrawn();
+        thenItShows(20, 'paused');
+    });
+
+    it.each(['error', 'no_space'] as const)('should show an error while a download is in %s', (status) => {
+        givenDownloads(['downloading', 100, 50], [status, 100, 10]);
+        whenTheTaskbarIsDrawn();
+        thenItShows(50, 'error');
+    });
+
+    it('should show nothing without a download to go on with', () => {
+        givenDownloads(['complete', 100, 100], ['stopped', 100, 10], ['downloading', 0, 0]);
+        whenTheTaskbarIsDrawn();
+        thenItShowsNothing();
+    });
+
+    function givenDownloads(...all: [Listed['status'], number, number][]): void {
+        listed = all.map(([status, size, completed]) => ({ status, size, completed }));
+    }
+
+    function whenTheTaskbarIsDrawn(): void {
+        taskbar = taskbarOf(listed);
+    }
+
+    function thenItShows(progress: number, state: string): void {
+        expect(taskbar).toEqual({ progress, state });
+    }
+
+    function thenItShowsNothing(): void {
+        expect(taskbar).toBeNull();
     }
 });

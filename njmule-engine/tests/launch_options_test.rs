@@ -485,6 +485,28 @@ fn should_refuse_the_update_with_links() {
 }
 
 #[test]
+fn should_take_the_files_of_a_collection_as_links() {
+    let mut test = Scenario::new();
+    let link = "ed2k://|file|song.mp3|1000|0123456789ABCDEF0123456789ABCDEF|/";
+    let path = test.dir.path().join("Songs.emulecollection");
+    std::fs::write(&path, format!("{link}\n{}\n", link.replace("song", "tune").replace("0123456", "1123456"))).unwrap();
+
+    test.when_the_arguments_are_parsed(&[path.to_str().unwrap()]);
+
+    test.then_the_links_are_of(&["song.mp3", "tune.mp3"]);
+}
+
+#[test]
+fn should_refuse_a_collection_that_cannot_be_read() {
+    let mut test = Scenario::new();
+    let missing = test.dir.path().join("gone.emulecollection");
+
+    test.when_the_arguments_are_parsed(&[missing.to_str().unwrap()]);
+
+    test.then_usage_error_contains("Cannot open the collection");
+}
+
+#[test]
 fn should_parse_the_installation_handed_over_with_the_processes_to_wait_for() {
     let mut test = Scenario::new();
 
@@ -882,6 +904,19 @@ impl Scenario {
 
     fn then_the_only_link_is(&self, link: &str) {
         assert_eq!(self.parsed().links, vec![Ed2kLink::parse(link).unwrap()]);
+    }
+
+    fn then_the_links_are_of(&self, names: &[&str]) {
+        let linked: Vec<&str> = self
+            .parsed()
+            .links
+            .iter()
+            .map(|link| match link {
+                Ed2kLink::File(file) => file.name.as_str(),
+                _ => "not a file",
+            })
+            .collect();
+        assert_eq!(linked, names);
     }
 
     fn then_the_links_do_not_end_the_run(&self) {

@@ -15,6 +15,7 @@ use reqwest::Url;
 use crate::api::ed2k_link::{Ed2kLink, FileLink};
 use crate::api::import_options::ImportOptions;
 use crate::config::preferences::LOG_LEVELS;
+use crate::files::collection::{self, Collection, SignatureStatus};
 use crate::remote::{trusted_proxies, web_ui_settings};
 use crate::server::server_list::Address;
 
@@ -565,9 +566,9 @@ fn command() -> Command {
         )
         .arg(
             Arg::new(ID_LINKS)
-                .value_name("ed2k link")
+                .value_name("ed2k link or collection")
                 .num_args(0..)
-                .help("add these downloads, handing them to the njMule already running with the same configuration, if any (as a browser does with a clicked link)"),
+                .help("add these downloads, or those of an .emulecollection file, handing them to the njMule already running with the same configuration, if any (as a browser does with a clicked link)"),
         )
 }
 
@@ -810,10 +811,24 @@ fn parse_file_links(values: &[String]) -> Result<Vec<FileLink>, UsageError> {
 fn parse_links(values: &[String]) -> Result<Vec<Ed2kLink>, UsageError> {
     let mut links = Vec::with_capacity(values.len());
     for value in values {
+        if collection::has_collection_extension(value) {
+            links.extend(links_of_collection(value)?);
+            continue;
+        }
         let link = Ed2kLink::parse(value).map_err(|_| UsageError(format!("Not an ed2k link: {value}")))?;
         links.push(link);
     }
     Ok(links)
+}
+
+// The files of a collection; none of one changed since its author signed it.
+fn links_of_collection(path: &str) -> Result<Vec<Ed2kLink>, UsageError> {
+    let collection =
+        Collection::open(&to_file(path)?).map_err(|e| UsageError(format!("Cannot open the collection {path}: {e}")))?;
+    if collection.signature == SignatureStatus::Invalid {
+        return Err(UsageError(format!("The signature of the collection {path} is not valid")));
+    }
+    Ok(collection.files.iter().filter_map(|file| file.to_link().ok()).map(Ed2kLink::File).collect())
 }
 
 fn to_directory(value: &str) -> Result<PathBuf, UsageError> {

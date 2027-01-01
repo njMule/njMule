@@ -62,7 +62,7 @@ async fn should_answer_a_hello_with_ours() {
     }
     expected.push(client_tag::MOD_YOUR_IP);
     assert_eq!(names, expected);
-    assert_eq!((hello.misc_options1(), hello.misc_options2()), (0x3013_0014, 0x0000_0D90));
+    assert_eq!((hello.misc_options1(), hello.misc_options2()), (0x3013_0214, 0x0000_0D90));
     engine.stop().await;
 }
 

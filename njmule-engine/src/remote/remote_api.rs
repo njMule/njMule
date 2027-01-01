@@ -1986,6 +1986,7 @@ async fn download_parts<E: NjMuleEngine>(
 /// Lists the entries inside a downloaded or partial archive without modifying the `.part` file.
 async fn download_archive<E: NjMuleEngine>(
     State(engine): State<E>,
+    caller: Option<Extension<Caller>>,
     Path(hash): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
     let parsed = file_hash(&hash)?;
@@ -2002,6 +2003,13 @@ async fn download_archive<E: NjMuleEngine>(
         .await
         .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Archive inspection failed: {e}")))?
         .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot inspect archive: {e}")))?;
+    // With download seeking on, what the listing waits for is downloaded first, as what a preview waits for; never for a
+    // guest, who only looks.
+    if let Some(&(start, end)) = listing.needs.first()
+        && caller.map(|Extension(caller)| caller) != Some(Caller::Guest)
+    {
+        engine.seek_download(parsed, start, end.saturating_sub(1)).await;
+    }
     Ok(Json(api_json::archive_listing(&listing)))
 }
 
@@ -2591,7 +2599,7 @@ async fn network_interfaces() -> Result<Response, ApiError> {
     Ok(Json(choices).into_response())
 }
 
-const MAX_COLLECTION_BYTES: usize = 8 * 1024 * 1024;
+const MAX_COLLECTION_BYTES: usize = collection::MAX_FILE_BYTES;
 
 /// Inspects an `.emulecollection` file given as Base64 bytes or an absolute path on disk.
 async fn inspect_collection(Body(body): Body) -> Result<Json<Value>, ApiError> {
@@ -3059,6 +3067,7 @@ async fn scan_local_copies<E: NjMuleEngine>(
 /// Finds shared files and downloads with names similar to `name` using trigram Dice + containment.
 async fn similar_files<E: NjMuleEngine>(
     State(engine): State<E>,
+    caller: Option<Extension<Caller>>,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let name = query
@@ -3078,7 +3087,9 @@ async fn similar_files<E: NjMuleEngine>(
         .map_or(similar_names::DEFAULT_MIN_SCORE, |p| (p.min(100) as f32) / 100.0);
     let limit = query.get("limit").and_then(|s| s.parse::<usize>().ok()).unwrap_or(similar_names::DEFAULT_LIMIT);
 
-    let shared = engine.shared_files().await;
+    // A guest sees no shared file, not even by asking for its name.
+    let guest = caller.map(|Extension(caller)| caller) == Some(Caller::Guest);
+    let shared = if guest { Vec::new() } else { engine.shared_files().await };
     let downloads = engine.downloads().await;
     let mut candidates = Vec::with_capacity(shared.len().saturating_add(downloads.len()));
     let mut seen: HashSet<[u8; 16]> = HashSet::new();

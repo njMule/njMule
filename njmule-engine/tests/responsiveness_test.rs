@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 use indexmap::IndexMap;
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::api::file_comment::FileComment;
+use njmule_engine::api::search_result::Media;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::engine::Engine;
 use njmule_engine::files::file_comments::{self, FileComments};
@@ -615,6 +616,7 @@ impl CachedKadPublishing {
                 name: (*name).to_owned(),
                 size: *size,
                 complete: *complete,
+                media: Media::default(),
             })
             .collect();
         self.snapshot = Arc::from(list);
@@ -872,7 +874,7 @@ impl KadSharedCaching {
 
     fn complete_list(&mut self) -> Vec<Shared> {
         self.builds += 1;
-        vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true }]
+        vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true, media: Media::default() }]
     }
 
     fn when_queried_repeatedly_with_unchanged_inputs(&mut self) {
@@ -881,7 +883,13 @@ impl KadSharedCaching {
             let s = self.cache.snapshot(
                 || {
                     builds += 1;
-                    vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true }]
+                    vec![Shared {
+                        hash: [1; 16],
+                        name: "a.bin".to_owned(),
+                        size: 100,
+                        complete: true,
+                        media: Media::default(),
+                    }]
                 },
                 Vec::new(),
             );
@@ -893,7 +901,13 @@ impl KadSharedCaching {
             let s = self.cache.snapshot(
                 || {
                     builds += 1;
-                    vec![Shared { hash: [1; 16], name: "a.bin".to_owned(), size: 100, complete: true }]
+                    vec![Shared {
+                        hash: [1; 16],
+                        name: "a.bin".to_owned(),
+                        size: 100,
+                        complete: true,
+                        media: Media::default(),
+                    }]
                 },
                 Vec::new(),
             );
@@ -916,7 +930,13 @@ impl KadSharedCaching {
         let with_partial = self.complete_list();
         self.after_partial = Some(self.cache.snapshot(
             || with_partial,
-            vec![Shared { hash: [2; 16], name: "part.bin".to_owned(), size: 200, complete: false }],
+            vec![Shared {
+                hash: [2; 16],
+                name: "part.bin".to_owned(),
+                size: 200,
+                complete: false,
+                media: Media::default(),
+            }],
         ));
     }
 
@@ -1002,8 +1022,13 @@ impl KadSnapshotEdgeCases {
     }
 
     fn when_unready_buddy_changes_and_notes_toggle(&mut self) {
-        let snapshot: Arc<[Shared]> =
-            Arc::from(vec![Shared { hash: [5; 16], name: "alpha beta.bin".to_owned(), size: 1000, complete: true }]);
+        let snapshot: Arc<[Shared]> = Arc::from(vec![Shared {
+            hash: [5; 16],
+            name: "alpha beta.bin".to_owned(),
+            size: 1000,
+            complete: true,
+            media: Media::default(),
+        }]);
         self.due_when_unready = self.publisher.is_due(&self.node, self.now);
         self.publisher.tick_snapshot(&mut self.node, &snapshot, None, self.now);
         self.node.ready = true;

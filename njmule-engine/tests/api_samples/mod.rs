@@ -39,6 +39,7 @@ use njmule_engine::api::update_status::{Install, Installer, Progress, UpdateStat
 use njmule_engine::api::upload_info::{BanInfo, UploadInfo, UploadState};
 use njmule_engine::api::upload_priority::UploadPriority;
 use njmule_engine::config::schedule::{DayOfWeek, Rule, Schedule};
+use njmule_engine::files::container_sniffer::ContainerVerdict;
 use njmule_engine::files::part_file::PartMap;
 use njmule_engine::server::server_list::{Address, Priority};
 use time::Time;
@@ -194,6 +195,7 @@ pub fn shared() -> SharedFileInfo {
         power_share: njmule_engine::upload::power_share::PowerShareFileMode::Default,
         power_share_active: false,
         complete_sources: None,
+        container_verdict: ContainerVerdict::Matches,
         individual: false,
         unshareable: true,
         statistics: Statistics {

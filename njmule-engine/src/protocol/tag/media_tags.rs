@@ -33,6 +33,39 @@ pub fn read(tags: &[Tag]) -> Media {
     )
 }
 
+/// The tags of `media` that servers search by, its length, bitrate and codec: under their names for servers of the old
+/// tags, and the length as text for those before compression.
+pub fn for_server(media: &Media, new_tags: bool, compression: bool) -> Vec<Tag> {
+    let searched =
+        [(file_tag::MEDIA_LENGTH, LENGTH), (file_tag::MEDIA_BITRATE, BITRATE), (file_tag::MEDIA_CODEC, CODEC)];
+    let mut tags = Vec::with_capacity(searched.len());
+    for tag in of(media) {
+        let Some((id, text)) = searched.iter().find(|(id, _)| tag.name().as_id() == Some(*id)) else {
+            continue;
+        };
+        let name = if new_tags { TagName::id(*id) } else { TagName::of_bytes(text.as_bytes()) };
+        tags.push(match tag {
+            Tag::Int { value, .. } if *id == file_tag::MEDIA_LENGTH && !compression => {
+                Tag::String { name: TagName::of_bytes(text.as_bytes()), value: clock(value) }
+            }
+            Tag::Int { value, .. } => Tag::Int { name, value },
+            Tag::String { value, .. } => Tag::String { name, value },
+            other => other,
+        });
+    }
+    tags
+}
+
+/// Whether `tag` is one of those [`of`] writes.
+pub fn is_one(tag: &Tag) -> bool {
+    tag.name().as_id().is_some_and(|id| (file_tag::MEDIA_ARTIST..=file_tag::MEDIA_CODEC).contains(&id))
+}
+
+fn clock(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 { format!("{hours}:{minutes:02}:{seconds:02}") } else { format!("{minutes}:{seconds:02}") }
+}
+
 /// The tags that carry `media`, with their numeric ids.
 pub fn of(media: &Media) -> Vec<Tag> {
     let mut tags = Vec::with_capacity(6);

@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use njmule_engine::api::file_comment::FileComment;
+use njmule_engine::api::search_result::Media;
 use njmule_engine::kad::kad_publisher::{self, KadPublisher, Node, Shared};
 use njmule_engine::protocol::kad::kad_messages::Entry;
 
@@ -84,9 +85,27 @@ struct Notes {
 impl Notes {
     fn new() -> Self {
         let shared = vec![
-            Shared { hash: MOVIE, name: "Great Movie.avi".to_owned(), size: 700_000_000, complete: true },
-            Shared { hash: SONG, name: "great song.mp3".to_owned(), size: 5_000_000, complete: true },
-            Shared { hash: PARTIAL, name: "half done.iso".to_owned(), size: 9_000_000, complete: false },
+            Shared {
+                hash: MOVIE,
+                name: "Great Movie.avi".to_owned(),
+                size: 700_000_000,
+                complete: true,
+                media: Media::default(),
+            },
+            Shared {
+                hash: SONG,
+                name: "great song.mp3".to_owned(),
+                size: 5_000_000,
+                complete: true,
+                media: Media::default(),
+            },
+            Shared {
+                hash: PARTIAL,
+                name: "half done.iso".to_owned(),
+                size: 9_000_000,
+                complete: false,
+                media: Media::default(),
+            },
         ];
         Self {
             node: NotesNode::default(),

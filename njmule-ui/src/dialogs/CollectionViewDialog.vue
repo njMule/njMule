@@ -6,6 +6,7 @@ SPDX-License-Identifier: GPL-3.0-or-later
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot } from 'reka-ui';
 import { computed, ref, watch } from 'vue';
 import { ApiError, answer, api, type Schemas } from '../api/client';
+import type { GivenCollection } from '../collections';
 import { size } from '../format';
 import { t } from '../i18n';
 import { categories, downloads, preferences, shared, type Category } from '../model/engine';
@@ -20,7 +21,7 @@ import Tip from '../ui/Tip.vue';
 // Opens an `.emulecollection` file, displays its author signature status and file entries, and lets the user queue
 // selected files for download (optionally creating a download category named after the collection).
 
-const props = defineProps<{ category?: number }>();
+const props = defineProps<{ category?: number; given?: GivenCollection | null }>();
 const open = defineModel<boolean>('open', { required: true });
 
 const BY_RULES = -1;
@@ -54,7 +55,8 @@ const total = computed(() =>
         : `${chosen.value.length} · ${size(chosen.value.reduce((sum, f) => sum + f.size, 0))}`,
 );
 
-watch(open, (now) => {
+// Opened from outside, the next one given takes the place of the one closed.
+watch([open, () => props.given], ([now]) => {
     if (!now) {
         return;
     }
@@ -68,6 +70,9 @@ watch(open, (now) => {
     collection.value = null;
     unticked.value = new Set();
     dragging.value = false;
+    if (props.given) {
+        void inspect(props.given);
+    }
 });
 
 function bytesToBase64(bytes: Uint8Array): string {
@@ -79,17 +84,15 @@ function bytesToBase64(bytes: Uint8Array): string {
     return btoa(binary);
 }
 
-async function inspectFile(file: File): Promise<void> {
+async function inspect(given: GivenCollection): Promise<void> {
     loading.value = true;
     errorText.value = '';
     try {
-        const buffer = await file.arrayBuffer();
-        const contentBase64 = bytesToBase64(new Uint8Array(buffer));
-        const parsed = await answer(
-            api().POST('/collections/inspect', {
-                body: { name: file.name, contentBase64 },
-            }),
-        );
+        const body =
+            typeof given === 'string'
+                ? { path: given }
+                : { name: given.name, contentBase64: bytesToBase64(new Uint8Array(await given.arrayBuffer())) };
+        const parsed = await answer(api().POST('/collections/inspect', { body }));
         collection.value = parsed;
         const skipped = new Set<string>();
         for (const f of parsed.files) {
@@ -111,7 +114,7 @@ function onFileChosen(event: Event): void {
     const file = input.files?.[0];
     input.value = '';
     if (file !== undefined) {
-        void inspectFile(file);
+        void inspect(file);
     }
 }
 
@@ -119,7 +122,7 @@ function onDrop(event: DragEvent): void {
     dragging.value = false;
     const file = event.dataTransfer?.files?.[0];
     if (file !== undefined) {
-        void inspectFile(file);
+        void inspect(file);
     }
 }
 
@@ -315,7 +318,7 @@ async function downloadSelected(): Promise<void> {
                     </label>
                     <label class="option">
                         <input v-model="paused" type="checkbox" />
-                        {{ t('nj.addLinks.paused') }}
+                        {{ t('IDS_ADDNEWFILESPAUSED') }}
                     </label>
                 </template>
                 <div class="dialog-actions" :class="{ 'first-action': first }">

@@ -4,7 +4,7 @@
 //! The shared files of the network: the folders read off the engine's task at the start, every ten minutes and when
 //! they change, and the files new to them hashed one after the other on a thread of their own.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc as std_mpsc;
@@ -18,15 +18,18 @@ use tokio::task::JoinHandle;
 use super::{Network, Tick};
 use crate::api::engine_status::HashingStatus;
 use crate::api::log_line::Level as LogLevel;
+use crate::api::search_result::Media;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
 use crate::api::upload_priority::UploadPriority;
 use crate::ed3k::host::News;
+use crate::files::container_sniffer;
 use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
+use crate::files::media_info;
 use crate::files::share_exclude::ShareExcludeFilter;
-use crate::files::shared_files::{self, AfterHash, Changes, Found, Listing, SavedTrees, Sharing};
-use crate::files::source_availability::SourceAvailability;
+use crate::files::shared_files::{self, AfterHash, Changes, Contents, Found, Listing, SavedTrees, Sharing};
+use crate::files::source_availability::{Lookup, SourceAvailability};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
 use crate::upload::power_share::{self, PowerShareFileMode, PowerSharePolicy, PowerShareState};
@@ -59,6 +62,9 @@ pub(super) struct SharesSide {
     next_hashing_save: Option<Instant>,
     // Whether shared files changed during an active hashing batch and Kad's cache still needs invalidation.
     kad_shares_dirty: bool,
+    // The files shared whose contents are to be read, and whether one is being read.
+    to_read: VecDeque<[u8; 16]>,
+    reading: bool,
     // The folders read, watched for changes; none where the system watches nothing.
     watch: Option<Arc<Mutex<Watch>>>,
     // The incoming and private folders of the last scan, whose change asks for another.
@@ -198,6 +204,8 @@ impl SharesSide {
             saving: None,
             next_hashing_save: None,
             kad_shares_dirty: false,
+            to_read: VecDeque::new(),
+            reading: false,
             watch,
             folders: (Vec::new(), Vec::new()),
             priorities: Arc::default(),
@@ -560,6 +568,7 @@ impl Network {
                 power_share: self.shares.power_share.mode(&file.hash),
                 power_share_active: active.contains(&file.hash),
                 complete_sources: self.shares.availability.complete_sources(&file.hash, now),
+                container_verdict: files.contents(&file.hash).unwrap_or_default().verdict,
                 statistics: files.statistics(&file.hash),
                 individual: context.is_individual(&file.path),
                 unshareable: context.is_unshareable(&file.path),
@@ -608,13 +617,7 @@ impl Network {
     /// Recomputes which shared files are actively PowerShared under the current preferences and
     /// source availability observations.
     pub(super) fn refresh_power_share(&mut self) {
-        let prefs = self.preferences();
-        let policy = PowerSharePolicy::from_raw(
-            prefs.power_share,
-            prefs.power_share_slot_percent,
-            prefs.power_share_stop_copies,
-            &prefs.power_share_keywords,
-        );
+        let policy = self.power_share_policy();
         self.uploads.set_power_share_slot_percent(policy.slot_percent);
         let now = Instant::now();
         let mut active = HashSet::new();
@@ -640,10 +643,71 @@ impl Network {
         *self.shares.power_share_active.lock().unwrap_or_else(PoisonError::into_inner) = active;
     }
 
-    /// Records a server-reported complete source count if `hash` is among our shared files.
-    pub(super) fn note_server_complete_sources(&mut self, hash: [u8; 16], complete: u32) {
+    fn power_share_policy(&self) -> PowerSharePolicy {
+        let prefs = self.preferences();
+        PowerSharePolicy::from_raw(
+            prefs.power_share,
+            prefs.power_share_slot_percent,
+            prefs.power_share_stop_copies,
+            &prefs.power_share_keywords,
+        )
+    }
+
+    /// Follows, while any file may be PowerShared, how many clients have the files asked for: as those that ask tell,
+    /// and as the networks count for the files it decides about, the one most wait for first.
+    pub(super) fn follow_availability(&mut self) {
+        let policy = self.power_share_policy();
+        if !self.shares.power_share.is_in_use(&policy) {
+            return;
+        }
+        let now = Instant::now();
+        let mut wanted = Vec::new();
+        for (hash, requesters) in self.uploads.requesters() {
+            let Some(file) = self.shared_files.get(&hash) else {
+                continue;
+            };
+            self.shares.availability.record_local(hash, requesters.complete_sources(), requesters.partial, now);
+            let sent = self.shared_files.statistics(&hash).total_transferred;
+            if self.shares.power_share.is_automatic(&hash, &file.name, file.size, sent, &policy) {
+                wanted.push((requesters.count, hash));
+            }
+        }
+        wanted.sort_unstable_by(|one, other| other.cmp(one));
+        let files: Vec<[u8; 16]> = wanted.into_iter().map(|(_, hash)| hash).collect();
+        let server = self.session.id().is_some() && self.searches.may_look_up();
+        let kad = self.kad.is_connected();
+        if let Some(lookup) = self.shares.availability.next_lookup(&files, server, kad, now) {
+            self.look_up_sources(lookup);
+        }
+        self.refresh_power_share();
+    }
+
+    fn look_up_sources(&mut self, lookup: Lookup) {
+        let Some(size) = self.shared_files.get(&lookup.file).map(|file| file.size) else {
+            return;
+        };
+        if lookup.server {
+            let mut effects = Vec::new();
+            let session = &mut self.session;
+            self.searches.look_up(lookup.file, |packet| session.send(packet), &mut effects);
+            self.search_effects(effects);
+        }
+        if lookup.kad {
+            self.kad.find_sources(lookup.file, size);
+        }
+    }
+
+    /// The server counts `total` sources of a file, `complete` of them with all of it: kept for a file we share.
+    pub(super) fn server_counted(&mut self, hash: [u8; 16], complete: u32, total: u32) {
         if self.shared_files.get(&hash).is_some() {
-            self.shares.availability.record_server(hash, complete, Instant::now());
+            self.shares.availability.record_server(hash, complete, total, Instant::now());
+        }
+    }
+
+    /// Kad found clients that have a file we share.
+    pub(super) fn kad_counted(&mut self, hash: &[u8; 16], publishers: impl Iterator<Item = [u8; 16]>) {
+        for user_hash in publishers {
+            self.shares.availability.record_kad(hash, user_hash);
         }
     }
 
@@ -663,7 +727,13 @@ impl Network {
             match sharing {
                 Sharing::Shared(file) | Sharing::Unshared(file) => self.follow_priority(&file.hash),
             }
+            if let Sharing::Shared(file) = sharing
+                && self.shared_files.contents(&file.hash).is_none()
+            {
+                self.shares.to_read.push_back(file.hash);
+            }
         }
+        self.read_next_contents();
         if !changes.sharing.is_empty() {
             self.refresh_power_share();
         }
@@ -674,6 +744,45 @@ impl Network {
         }
         if changes.rescan {
             self.shares.next_scan = self.shares.next_scan.min(later(RESCAN_DELAY));
+        }
+    }
+
+    // What the files just shared hold is read one after the other, once they are hashed: whether that fits their names,
+    // and the media details the networks are told.
+    fn read_next_contents(&mut self) {
+        if self.shares.reading || self.shared_files.hashing_count() > 0 {
+            return;
+        }
+        let Some((hash, path, name)) = std::iter::from_fn(|| self.shares.to_read.pop_front())
+            .find_map(|hash| self.shared_files.get(&hash).map(|file| (hash, file.path.clone(), file.name.clone())))
+        else {
+            return;
+        };
+        self.shares.reading = true;
+        let ticks = self.ticks.clone();
+        tokio::task::spawn_blocking(move || {
+            let read = container_sniffer::sniff_file_as(&name, &path).and_then(|sniffed| {
+                let media = media_info::extract(&path)?.unwrap_or_default().published();
+                Ok(Contents { verdict: sniffed.verdict, media })
+            });
+            let contents = read.inspect_err(|e| tracing::debug!("Cannot read what {} holds: {e}", path.display()));
+            let _ = ticks.send(Tick::ContentsRead(hash, contents.ok()));
+        });
+    }
+
+    pub(super) fn contents_read(&mut self, hash: [u8; 16], contents: Option<Contents>) {
+        self.shares.reading = false;
+        if let Some(contents) = contents
+            && self.shared_files.set_contents(&hash, &contents)
+            && contents.media != Media::default()
+        {
+            // Offered without them so far.
+            self.publisher.changed(Some(hash));
+            self.shares.kad_shares_dirty = true;
+        }
+        self.read_next_contents();
+        if !self.shares.reading && std::mem::take(&mut self.shares.kad_shares_dirty) {
+            self.kad_shares_changed();
         }
     }
 

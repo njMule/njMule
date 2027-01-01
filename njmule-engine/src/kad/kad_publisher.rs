@@ -12,11 +12,12 @@ use std::time::{Duration, Instant};
 use indexmap::IndexMap;
 
 use crate::api::file_comment::FileComment;
+use crate::api::search_result::Media;
 use crate::files::file_types;
 use crate::kad::keywords;
 use crate::kad::uint128::UInt128;
 use crate::protocol::kad::kad_messages::Entry;
-use crate::protocol::tag::{Tag, TagName, file_tag};
+use crate::protocol::tag::{Tag, TagName, file_tag, media_tags};
 
 pub const KEYWORD_EVERY: Duration = Duration::from_secs(24 * 3600);
 pub const SOURCE_EVERY: Duration = Duration::from_secs(5 * 3600);
@@ -39,6 +40,7 @@ pub struct Shared {
     pub name: String,
     pub size: u64,
     pub complete: bool,
+    pub media: Media,
 }
 
 /// What publishing needs of the node.
@@ -438,5 +440,6 @@ fn tags(file: &Shared) -> Vec<Tag> {
     if let Some(file_type) = file_types::of(&file.name) {
         tags.push(Tag::String { name: TagName::id(file_tag::FILETYPE), value: file_type.to_owned() });
     }
+    tags.extend(media_tags::of(&file.media));
     tags
 }

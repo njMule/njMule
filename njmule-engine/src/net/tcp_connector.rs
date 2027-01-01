@@ -16,6 +16,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::config::proxy_settings::{ProxySettings, ProxyType};
 use crate::net::routes::Routes;
+use crate::net::send_buffer_sizer::SizedWriter;
 use crate::net::socks5::{self, Socks5Error, Target};
 use crate::net::tcp_connection::{FrameReader, FrameWriter, Limit, TcpConnection};
 use crate::protocol::crypt::stream_obfuscation;
@@ -27,7 +28,7 @@ pub const MAX_CLIENT_PADDING: u8 = 128;
 /// One open connection: the frames it receives and the frames it sends.
 pub struct Connection {
     pub reader: FrameReader<OwnedReadHalf>,
-    pub writer: FrameWriter<OwnedWriteHalf>,
+    pub writer: FrameWriter<SizedWriter>,
     pub obfuscated: bool,
     pub remote: SocketAddr,
     /// Our address on it.
@@ -50,7 +51,6 @@ pub async fn connect_to_server(
     random: &mut (impl CryptoRng + Send),
 ) -> io::Result<Connection> {
     let stream = open(address, limit, routes).await?;
-    let _ = crate::net::send_buffer_sizer::apply_send_buffer(&stream, crate::net::send_buffer_sizer::MIN_SEND_BUFFER);
     let local = local_of(&stream);
     let (mut input, mut output) = stream.into_split();
     if !obfuscated {
@@ -59,7 +59,7 @@ pub async fn connect_to_server(
     let ciphers = within(limit, stream_obfuscation::connect_to_server(&mut input, &mut output, random)).await?;
     Ok(Connection {
         reader: FrameReader::new(input, Some(ciphers.receive)),
-        writer: FrameWriter::new(output, Some(ciphers.send)),
+        writer: FrameWriter::new(SizedWriter::new(output), Some(ciphers.send)),
         obfuscated: true,
         remote: address,
         local,
@@ -75,7 +75,6 @@ pub async fn connect_to_client(
     random: &mut (impl CryptoRng + Send),
 ) -> io::Result<Connection> {
     let stream = open(address, limit, routes).await?;
-    let _ = crate::net::send_buffer_sizer::apply_send_buffer(&stream, crate::net::send_buffer_sizer::MIN_SEND_BUFFER);
     let local = local_of(&stream);
     let (mut input, mut output) = stream.into_split();
     let Some(user_hash) = obfuscate_for else {
@@ -88,7 +87,7 @@ pub async fn connect_to_client(
     .await?;
     Ok(Connection {
         reader: FrameReader::new(input, Some(ciphers.receive)),
-        writer: FrameWriter::new(output, Some(ciphers.send)),
+        writer: FrameWriter::new(SizedWriter::new(output), Some(ciphers.send)),
         obfuscated: true,
         remote: address,
         local,
@@ -196,7 +195,7 @@ async fn http_connect(stream: &mut TcpStream, address: &str) -> io::Result<()> {
 fn plain(input: OwnedReadHalf, output: OwnedWriteHalf, remote: SocketAddr, local: Option<IpAddr>) -> Connection {
     Connection {
         reader: FrameReader::new(input, None),
-        writer: FrameWriter::new(output, None),
+        writer: FrameWriter::new(SizedWriter::new(output), None),
         obfuscated: false,
         remote,
         local,
@@ -281,7 +280,7 @@ pub async fn accept(
     .await?;
     Ok(Connection {
         reader: FrameReader::new(input, Some(ciphers.receive)),
-        writer: FrameWriter::new(output, Some(ciphers.send)),
+        writer: FrameWriter::new(SizedWriter::new(output), Some(ciphers.send)),
         obfuscated: true,
         remote,
         local,

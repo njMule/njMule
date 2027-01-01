@@ -16,7 +16,7 @@ use std::net::Ipv6Addr;
 
 use njmule_engine::files::hash::ed2k::{EMBLOCKSIZE, PARTSIZE};
 use njmule_engine::protocol::ed2k::client_messages::{
-    self, CompressedPart, FileName, FileStatus, HashSet, PartStatus, Range, RequestParts, SendingPart,
+    self, CompressedPart, FileName, FileStatus, HashSet, NameRequest, PartStatus, Range, RequestParts, SendingPart,
 };
 use njmule_engine::protocol::io::PacketWriter;
 use njmule_engine::protocol::packet::opcodes::{client, extended};
@@ -308,6 +308,30 @@ fn should_decode_a_queue_ranking_of_the_extended_protocol() {
     payload.extend([0; 10]);
 
     assert_eq!(client_messages::decode_queue_rank(&Packet::of(protocol::EMULE, 0x60, payload)), Ok(7));
+}
+
+#[test]
+fn should_read_what_a_client_tells_of_the_file_it_asks_for() {
+    let parts = PartStatus { part_count: 3, parts: vec![true, false, true] };
+    for (told, parts, complete_sources) in [
+        ("", None, None),
+        ("0000", Some(PartStatus::COMPLETE), None),
+        ("030005", Some(parts.clone()), None),
+        ("0300050900", Some(parts), Some(9)),
+    ] {
+        let payload = hex::decode(format!("{}{told}", hex::encode(FILE))).unwrap();
+
+        let decoded = NameRequest::decode(&Packet::of(protocol::EDONKEY, client::REQUESTFILENAME, payload));
+
+        assert_eq!(decoded, Ok(NameRequest { file: FILE, parts, complete_sources }), "{told}");
+    }
+}
+
+#[test]
+fn should_refuse_a_file_request_whose_parts_are_cut_short() {
+    let payload = hex::decode(format!("{}0900ff", hex::encode(FILE))).unwrap();
+
+    assert!(NameRequest::decode(&Packet::of(protocol::EDONKEY, client::REQUESTFILENAME, payload)).is_err());
 }
 
 #[test]

@@ -14,6 +14,7 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use njmule_engine::api::download_info::PreviewTarget;
 use njmule_engine::api::ed2k_link::FileLink;
 use njmule_engine::config::app_directories::AppDirectories;
 use njmule_engine::config::preferences::Preferences;
@@ -28,6 +29,9 @@ use tempfile::TempDir;
 use tokio::sync::watch;
 use tower::ServiceExt;
 use zip::write::SimpleFileOptions;
+
+use crate::api_samples;
+use crate::fake_engine::FakeEngine;
 
 fn build_sample_zip(path: &Path) -> Vec<u8> {
     let mut buf = Cursor::new(Vec::new());
@@ -244,6 +248,63 @@ fn should_list_and_recover_zip_complete_and_partial_without_modifying_part_file(
 }
 
 #[test]
+fn should_tell_which_missing_bytes_a_listing_waits_for() {
+    let dir = TempDir::new().unwrap();
+    let zip = build_sample_zip(&dir.path().join("made.zip"));
+    let iso = build_sample_iso_bytes();
+    let seven = build_sample_7z_bytes();
+    let sizes = |data: &[u8]| data.len() as u64;
+    let directory = zip.windows(4).position(|bytes| bytes == b"PK\x01\x02").unwrap() as u64;
+    for (name, data, missing, needs) in [
+        // Nothing of it yet: the first bytes tell what it is, the last ones of a ZIP what it holds.
+        ("new.zip", &zip, vec![(0, sizes(&zip))], vec![(0, 512.min(sizes(&zip))), (0, sizes(&zip))]),
+        ("cut.zip", &zip, vec![(directory, directory + 10)], vec![(directory, directory + 10)]),
+        ("whole.zip", &zip, vec![], vec![]),
+        ("new.rar", &vec![0; 4096], vec![(0, 4096)], vec![(0, 512), (0, 8)]),
+        ("image.iso", &iso, vec![(18 * 2048, sizes(&iso))], vec![]),
+        ("image.iso", &iso, vec![(17 * 2048, 18 * 2048)], vec![(17 * 2048, 18 * 2048)]),
+        ("end.7z", &seven, vec![(32, sizes(&seven))], vec![(32, sizes(&seven))]),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, data).unwrap();
+
+        let listing = archive_listing::inspect_archive(&path, name, sizes(data), &missing).unwrap();
+
+        assert_eq!(listing.needs, needs, "{name} without {missing:?}");
+    }
+}
+
+#[test]
+fn should_tell_an_archive_that_encrypts_the_names_of_its_files() {
+    let dir = TempDir::new().unwrap();
+    let (mut rar4, mut rar5) = (build_sample_rar4_bytes(), build_sample_rar5_bytes());
+    // The flag of encrypted headers in the main header of RAR 4; the encryption header in the place of it in RAR 5.
+    rar4[10] |= 0x80;
+    rar5[13] = 4;
+    // A packed header of 7z, which names the method of its encryption.
+    let mut seven = build_sample_7z_bytes();
+    let header = 32 + u64::from_le_bytes(seven[12..20].try_into().unwrap()) as usize;
+    seven[header] = 0x17;
+    seven[header + 4..header + 8].copy_from_slice(&[0x06, 0xF1, 0x07, 0x01]);
+    for (name, data, encrypted) in [
+        ("four.rar", rar4, true),
+        ("five.rar", rar5, true),
+        ("packed.7z", seven, true),
+        ("four.rar", build_sample_rar4_bytes(), false),
+        ("five.rar", build_sample_rar5_bytes(), false),
+        ("plain.7z", build_sample_7z_bytes(), false),
+    ] {
+        let path = dir.path().join(name);
+        fs::write(&path, &data).unwrap();
+
+        let listing = archive_listing::inspect_archive(&path, name, data.len() as u64, &[]).unwrap();
+
+        assert_eq!(listing.headers_encrypted, encrypted, "{name}");
+        assert_eq!(listing.entries.is_empty(), encrypted, "{name}");
+    }
+}
+
+#[test]
 fn should_list_and_recover_tar_targz_rar4_rar5_7z_and_iso() {
     let temp = TempDir::new().unwrap();
     let out_dir = temp.path().join("recovered");
@@ -327,6 +388,33 @@ fn should_list_and_recover_tar_targz_rar4_rar5_7z_and_iso() {
         archive_recovery::recover_archive(&iso_path, &out_dir, "disc.iso", iso_bytes.len() as u64, &[]).unwrap();
     assert_eq!(iso_rec.file_name, "disc-rec.iso");
     assert_eq!(iso_rec.bytes_written, iso_bytes.len() as u64);
+}
+
+#[tokio::test]
+async fn should_have_the_missing_list_of_an_archive_downloaded_first_unless_a_guest_asks() {
+    for (caller, sought) in [(Caller::Admin, vec!["seek:0-511".to_owned()]), (Caller::Guest, vec![])] {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("001.part");
+        fs::write(&path, vec![0; 5000]).unwrap();
+        let fake = FakeEngine::new(dir.path());
+        fake.with(|fake| {
+            let mut download = api_samples::download();
+            download.parts.missing = vec![(0, 5000)];
+            fake.downloads = vec![download];
+            fake.preview_target =
+                Some(PreviewTarget { path, name: "talk.zip".to_owned(), size: 5000, complete: false });
+        });
+        let (_stop, closing) = watch::channel(false);
+        let app = remote_api::router(fake.clone(), None, closing, None, None);
+        let hash = data_encoding::HEXUPPER.encode(&api_samples::download().hash);
+        let mut request = Request::builder().uri(format!("/downloads/{hash}/archive")).body(Body::empty()).unwrap();
+        request.extensions_mut().insert(caller);
+
+        let answer = app.oneshot(request).await.unwrap();
+
+        assert_eq!(answer.status(), StatusCode::OK);
+        assert_eq!(fake.with(|fake| fake.calls.clone()), sought, "{caller:?}");
+    }
 }
 
 #[tokio::test]
@@ -505,9 +593,13 @@ fn should_handle_edge_cases_in_archive_listing_and_recovery_and_api_json() {
         partial: false,
         truncated: false,
         note: None,
+        needs: vec![(100, 612)],
+        headers_encrypted: true,
     };
     let json_listing = api_json::archive_listing(&sample_listing);
     assert_eq!(json_listing["entries"][0]["crc"], "1234ABCD");
+    assert_eq!(json_listing["needs"], serde_json::json!([{ "start": 100, "end": 612 }]));
+    assert_eq!(json_listing["headersEncrypted"], true);
 
     let rec =
         archive_recovery::recover_archive(&temp.path().join("bundle_json.zip"), &out_dir, "bundle_json.zip", 0, &[]);

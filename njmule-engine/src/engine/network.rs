@@ -38,7 +38,7 @@ use crate::api::peer_info::{Identification as PeerIdentification, PeerInfo};
 use crate::api::port_test::PortTest;
 use crate::api::saved_search::SavedSearch;
 use crate::api::search_request;
-use crate::api::search_result::SearchResult;
+use crate::api::search_result::{Media, SearchResult};
 use crate::api::server_info::ServerInfo;
 use crate::api::shared_directory::SharedDirectory;
 use crate::api::shared_file_info::SharedFileInfo;
@@ -51,7 +51,7 @@ use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
 use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::download::download_manager::{
-    self, Action, DownloadEvent, DownloadManager, KadLink, LowIdSource, ServerLink,
+    self, Action, Behaviour, Credited, DownloadEvent, DownloadManager, KadLink, LowIdSource, ServerLink,
 };
 use crate::download::download_session;
 use crate::download::finished_downloads::FinishedDownloads;
@@ -59,6 +59,7 @@ use crate::ed3k::host::{HostRequest, News};
 use crate::ed3k::session::Handle;
 use crate::engine::address_watch::{AddressWatch, Reaction};
 use crate::engine::default_lists;
+use crate::engine::heartbeat::{Beat, Heartbeat};
 use crate::engine::ip_filter_lists;
 use crate::engine::keep_awake::KeepAwake;
 use crate::engine::port_check::PortCheck;
@@ -74,7 +75,7 @@ use crate::files::hash::file_hasher::FileHashes;
 use crate::files::part_file::PartFile;
 use crate::files::part_file_storage::DiskDone;
 use crate::files::share_exclude::ShareExcludeFilter;
-use crate::files::shared_files::{AfterHash, Finished, Found, Listing, SharedFiles};
+use crate::files::shared_files::{AfterHash, Contents, Finished, Found, Listing, SharedFiles};
 use crate::kad::kad_node::KadNode;
 use crate::kad::kad_socket::Incoming;
 use crate::net::relay_keeper::{Level, RelayKeeper};
@@ -102,7 +103,7 @@ use crate::protocol::packet::{Packet, frame_limits, protocol};
 use crate::protocol::tag::server_tag;
 use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{
-    Effect as SearchEffect, KadSearches, Scope, SearchManager, SpamRater, StartError, Timer,
+    Effect as SearchEffect, KadSearches, LookedUp, Scope, SearchManager, SpamRater, StartError, Timer,
 };
 use crate::search::search_parser;
 use crate::search::seen_file_index::{self, SeenFileIndex};
@@ -119,13 +120,15 @@ use crate::server::server_session::{Context, Notice, Outcome, ServerSession};
 use crate::server::server_udp::ServerUdp;
 use crate::social::friends::Friends;
 use crate::social::messaging::{self, Messaging};
-use crate::upload::client_analyzer::ClientAnalyzer;
+use crate::upload::client_analyzer::{ClientAnalyzer, SourceStandings};
 use crate::upload::credits::{self, Credits};
+use crate::upload::queue_store;
 use crate::upload::upload_manager::{self, BlockRead, UploadManager};
 use crate::upload::upload_session;
 use crate::upload::uploadable::Uploadable;
 use crate::upload::wait_times::WaitTimes;
 use crate::upnp::{gluetun_port_sync, port_forwarding};
+use crate::util::instants;
 use crate::util::ipv6;
 
 mod chats;
@@ -353,6 +356,8 @@ enum Tick {
     Search(Timer),
     Hashing(Found),
     Hashed(Found, Result<FileHashes, String>, AfterHash),
+    // What a shared file holds was read.
+    ContentsRead([u8; 16], Option<Contents>),
     // Background write of `known.met` / `known2_64.met` finished.
     SharesSaved,
     // Background write of `clients.met` finished.
@@ -385,6 +390,10 @@ enum Tick {
     Greet(LinkId),
 }
 
+/// How often the clients with a slot are saved, to be called again after a restart.
+const SLOTS_SAVE_INTERVAL: Duration = Duration::from_secs(600);
+/// How often what the uploads count of the downloads is brought up to date.
+const UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
 /// How long the client at the other end of a connection we opened through the routers may take to greet us first.
 const GREETING_AWAITED: Duration = Duration::from_secs(2);
 /// How often the network interface of the preferences is looked at: it may go, as a VPN that drops, come back, or
@@ -520,6 +529,11 @@ pub struct Network {
     // Firewalled clients met with the help of servers, and the servers that send to the client UDP port for it.
     server_nat: ServerNat,
     introducers: server_nat::Introducers,
+    next_upkeep: Instant,
+    heartbeat: Heartbeat,
+    // Whether the clients that had a slot when njMule stopped were called, and when those with one are saved next.
+    slots_recalled: bool,
+    next_slots_save: Instant,
     ticks: mpsc::UnboundedSender<Tick>,
     random: StdRng,
     callbacks: HashMap<SocketAddr, Instant>,
@@ -763,6 +777,10 @@ pub async fn start(
         server_udp_keys,
         server_nat,
         introducers: Arc::default(),
+        next_upkeep: Instant::now(),
+        heartbeat: Heartbeat::default(),
+        slots_recalled: false,
+        next_slots_save: Instant::now(),
         ticks: ticks_in,
         random,
         callbacks: HashMap::new(),
@@ -1436,13 +1454,12 @@ impl Network {
     fn known_clients(&mut self) -> Vec<KnownClient> {
         let now_unix = unix_now();
         let credits = self.uploads.credits();
-        let analyzer = self.uploads.analyzer();
         self.history
             .clients(now_seconds())
             .into_iter()
             .map(|entry| {
                 let credit = credits.get(&entry.user_hash);
-                let summary = analyzer.summary(&entry.user_hash, true, now_unix);
+                let summary = self.uploads.behaviour(&entry.user_hash, now_unix);
                 KnownClient {
                     user_hash: entry.user_hash,
                     nick: entry.nick,
@@ -1614,7 +1631,7 @@ impl Network {
                 let connected = self.session.server().map(server_list::address_of);
                 let mut effects = Vec::new();
                 let mut spam = Rater::of(&mut self.spam, &self.shared.preferences.borrow());
-                self.searches.server_results(
+                let counted = self.searches.server_results(
                     &results.files,
                     results.more,
                     &self.servers,
@@ -1622,6 +1639,9 @@ impl Network {
                     &mut spam,
                     &mut effects,
                 );
+                if let Some(LookedUp { file, sources, complete }) = counted {
+                    self.server_counted(file, complete, sources);
+                }
                 self.search_effects(effects);
             }
             Notice::FoundSources(found) => {
@@ -1650,6 +1670,16 @@ impl Network {
         self.server_nat_second();
         self.second();
         self.kad_second();
+        self.upkeep();
+        self.follow_upload_slots(Instant::now());
+        match self.heartbeat.beat(Instant::now(), SystemTime::now()) {
+            Beat::Steady => {}
+            Beat::Stalled(gap) => tracing::warn!("The engine was held up for {} s", gap.as_secs()),
+            Beat::Slept(gap) => {
+                tracing::info!("The computer stood still for {} s", gap.as_secs());
+                self.kad.network_changed();
+            }
+        }
         self.ed3k_second();
         self.since_bind_check = self.since_bind_check.saturating_add(1);
         if self.since_bind_check >= BIND_CHECK_SECONDS {
@@ -1722,6 +1752,7 @@ impl Network {
                 }
             }
             Tick::KadSaved => self.kad_saved(),
+            Tick::ContentsRead(hash, contents) => self.contents_read(hash, contents),
             Tick::Listed(listing) => self.shares_listed(listing),
             Tick::SharesChanged => self.shares_watched(),
             Tick::Met(target, opened) => self.with_server_nat(|nat, _| nat.met(target, opened)),
@@ -2077,6 +2108,7 @@ impl Network {
                         Ipv4Addr::from(server_ip)
                     ),
                 );
+                self.kad.network_changed();
                 self.kad_recheck_firewall();
                 self.reachability.reset();
             }
@@ -2113,6 +2145,7 @@ impl Network {
     async fn rebind(&mut self, now: Binding) {
         self.binding = now.clone();
         self.reachability.reset();
+        self.kad.network_changed();
         self.with_session(|session, ctx| session.disconnect(ctx));
         let (accepting, udp) = self.close_sockets();
         let kad_socket = self.take_kad_socket().await;
@@ -2251,7 +2284,7 @@ impl Network {
                     for result in &changed {
                         self.seen_files.record(result.hash, &result.name, result.size, now_unix);
                         if let Some(complete) = result.complete_sources {
-                            self.note_server_complete_sources(result.hash, complete);
+                            self.server_counted(result.hash, complete, result.sources);
                         }
                     }
                     self.publish(EngineEvent::SearchResults { search, results: changed });
@@ -2279,11 +2312,23 @@ impl Network {
         let mut offers: Vec<Offer> = self
             .shared_files
             .files()
-            .map(|file| Offer { hash: file.hash, name: file.name.clone(), size: file.size, complete: true })
+            .map(|file| Offer {
+                hash: file.hash,
+                name: file.name.clone(),
+                size: file.size,
+                complete: true,
+                media: self.shared_files.contents(&file.hash).unwrap_or_default().media,
+            })
             .collect();
         for download in self.downloads.downloads() {
             if self.downloads.find(&download.hash).is_some_and(|d| d.verified_parts().iter().any(|&v| v)) {
-                offers.push(Offer { hash: download.hash, name: download.name, size: download.size, complete: false });
+                offers.push(Offer {
+                    hash: download.hash,
+                    name: download.name,
+                    size: download.size,
+                    complete: false,
+                    media: Media::default(),
+                });
             }
         }
         let due = self.publisher.tick(now, id, self.session.server(), self.shared.listen_port(), &offers);
@@ -2291,6 +2336,59 @@ impl Network {
             && self.session.send(packet)
         {
             self.publisher.sent(now, hashes);
+        }
+    }
+
+    // What follows the state of the transfers, now and then.
+    fn upkeep(&mut self) {
+        let now = Instant::now();
+        if now < self.next_upkeep {
+            return;
+        }
+        self.next_upkeep = instants::later(now, UPKEEP_INTERVAL);
+        let standings =
+            if self.uploads.analyzer().is_enabled() { self.downloads.standings() } else { SourceStandings::new() };
+        self.uploads.set_source_standings(standings);
+        self.follow_availability();
+    }
+
+    // Who had a slot when njMule stopped is called once a network is there, and only then may be overwritten.
+    fn follow_upload_slots(&mut self, now: Instant) {
+        if !self.preferences().save_upload_queue_wait_time {
+            return;
+        }
+        if !self.slots_recalled {
+            if self.session.id().is_none() && !self.kad.is_connected() {
+                return;
+            }
+            self.slots_recalled = true;
+            self.next_slots_save = instants::later(now, SLOTS_SAVE_INTERVAL);
+            let blocked = self.ip_blocks();
+            let saved = queue_store::take(&self.shared.dirs.config, unix_now());
+            let allowed = saved.into_iter().filter(|slot| match slot.address.ip() {
+                IpAddr::V4(ip) => !blocked(u32::from(ip)),
+                IpAddr::V6(_) => true,
+            });
+            let (files, downloads) = (&self.shared_files, &self.downloads);
+            self.uploads.recall(allowed.collect(), &|hash| uploadable(files, downloads, hash), now);
+            self.after_uploads();
+        } else if now >= self.next_slots_save {
+            self.next_slots_save = instants::later(now, SLOTS_SAVE_INTERVAL);
+            self.save_upload_slots();
+        }
+    }
+
+    fn save_upload_slots(&self) {
+        let slots = if self.preferences().save_upload_queue_wait_time {
+            if !self.slots_recalled {
+                return;
+            }
+            self.uploads.saved_slots()
+        } else {
+            Vec::new()
+        };
+        if let Err(e) = queue_store::save(&self.shared.dirs.config, &slots, unix_now()) {
+            tracing::warn!("Cannot save {}: {e}", queue_store::FILE_NAME);
         }
     }
 
@@ -2392,11 +2490,15 @@ impl Network {
 
     fn after_downloads(&mut self) {
         let now_unix = unix_now();
-        for (link, user_hash, transferred) in self.downloads.take_credited() {
+        for Credited { link, user_hash, transferred, complete, rare } in self.downloads.take_credited() {
             if self.trusted_peer(link) {
                 self.uploads.credits_mut().downloaded(user_hash, transferred);
-                self.uploads.analyzer_mut().record_download_bytes(user_hash, true, transferred, false, false, now_unix);
+                let analyzer = self.uploads.analyzer_mut();
+                analyzer.record_download_bytes(user_hash, true, transferred, complete, rare, now_unix);
             }
+        }
+        for (user_hash, behaviour) in self.downloads.take_behaviours() {
+            self.source_behaved(user_hash, behaviour, now_unix);
         }
         for action in self.downloads.take_actions() {
             match action {
@@ -2501,7 +2603,13 @@ impl Network {
                         format!("Part {part} of {} is corrupt: downloading it again", info.name),
                     );
                 }
-                DownloadEvent::CorruptSender(ip) => {
+                DownloadEvent::CorruptSender { ip, user_hashes } => {
+                    // Remembered only when nobody else can be meant.
+                    for user_hash in user_hashes {
+                        if self.trust_in(&user_hash) == Some(Trust::Identified) {
+                            self.uploads.analyzer_mut().record_corrupt_sender(user_hash, now_unix);
+                        }
+                    }
                     self.uploads.ban(ip, Instant::now(), "it sent corrupt data");
                     self.sync_guard_bans();
                     self.user_log(LogLevel::Warning, format!("Banned {ip} for two hours: it sent corrupt data"));
@@ -2987,10 +3095,41 @@ impl Network {
             .is_some_and(|session| session.trust() == Trust::Identified)
         {
             self.uploads.identified(link);
+            if let Some(hello) = self.peers.get(&link).and_then(|peer| peer.hello.as_ref()) {
+                self.uploads.analyzer_mut().merge_verified(hello.user_hash, unix_now());
+            }
         }
         let held = self.peers.get_mut(&link).map(|peer| std::mem::take(&mut peer.held)).unwrap_or_default();
         for packet in held {
             self.peer_packet(link, &packet, ours);
+        }
+    }
+
+    // How far the identity of a connected client is proven; none for one without a connection.
+    fn trust_in(&self, user_hash: &[u8; 16]) -> Option<Trust> {
+        let peers = self.peers.values().filter(|peer| peer.hello.as_ref().is_some_and(|h| h.user_hash == *user_hash));
+        peers
+            .map(|peer| peer.identity.as_ref().map_or(Trust::Unsecured, Session::trust))
+            .find(|trust| trust.credits())
+    }
+
+    // Counts how a client we download from behaved, for its place in our queue.
+    fn source_behaved(&mut self, user_hash: [u8; 16], behaviour: Behaviour, now_unix: u64) {
+        let trusted = self.trust_in(&user_hash).is_some();
+        if let Behaviour::LostFile(file) = behaviour {
+            // It wants from us the file it says it does not have.
+            if let Some(waits_trusted) = self.uploads.requester_trusted(&user_hash, &file) {
+                let trusted = trusted || waits_trusted;
+                self.uploads.analyzer_mut().record_udp_fnf_faker(user_hash, trusted, now_unix);
+            }
+            return;
+        }
+        let analyzer = self.uploads.analyzer_mut();
+        match behaviour {
+            Behaviour::SourcesAsked => analyzer.record_xs_request_sent(user_hash, trusted, now_unix),
+            Behaviour::SourcesTold => analyzer.record_xs_answer_received(user_hash, trusted, now_unix),
+            Behaviour::FailedDownload => analyzer.record_failed_download(user_hash, trusted, now_unix),
+            Behaviour::LostFile(_) => {}
         }
     }
 
@@ -3282,6 +3421,7 @@ impl Network {
 
     async fn stop(&mut self) {
         self.keep_awake.close();
+        self.save_upload_slots();
         self.stop_port_check();
         self.totals.save(self.downloads.downloaded(), self.uploads.uploaded(), self.session_seconds());
         let ours = self.shared.our_hello();
@@ -3451,7 +3591,7 @@ impl Network {
         uploads
             .into_iter()
             .map(|upload| {
-                let summary = self.uploads.analyzer().summary(&upload.user_hash, false, now_unix);
+                let summary = self.uploads.behaviour(&upload.user_hash, now_unix);
                 UploadInfo {
                     address: upload.address.to_string(),
                     user_hash: upload.user_hash,
