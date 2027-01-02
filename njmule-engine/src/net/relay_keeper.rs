@@ -201,7 +201,8 @@ async fn keep(inner: Arc<Inner>, proxy: ProxySettings, current: u64) {
                 }
                 return;
             }
-            Err(Socks5Error::Io(e)) => {
+            // Held also when it hung up: a SOCKS5 proxy in trouble does too, and nothing may go past it.
+            Err(e @ (Socks5Error::Io(_) | Socks5Error::Unanswered)) => {
                 if !failed_before {
                     (inner.log)(Level::Warning, &format!("{what} is held until the SOCKS5 proxy answers: {e}"));
                 }

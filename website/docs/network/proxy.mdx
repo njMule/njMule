@@ -34,7 +34,7 @@ gives it out. An imported eMule profile brings its proxy along.
 
 | Type | How njMule uses it |
 |---|---|
-| **SOCKS 4 or 5** | njMule speaks SOCKS 5 first, with the user name and password when given, and falls back to SOCKS 4 when the proxy answers in another version. Only SOCKS 5 can carry UDP and the lists fetched from the web. |
+| **SOCKS 4 or 5** | njMule speaks SOCKS 5 first, with the user name and password when given, and falls back to SOCKS 4 when the proxy answers in another version or hangs up. Only SOCKS 5 can carry UDP; a SOCKS 4 proxy must speak 4a to reach addresses given by name, such as the lists fetched from the web. |
 | **HTTP (CONNECT)** | Each TCP connection is opened with `CONNECT`. No login is sent: the user name and password go to SOCKS proxies only. HTTP proxies carry no UDP. |
 
 :::tip
@@ -46,8 +46,8 @@ other ports. Prefer a SOCKS 5 proxy if you can.
 
 - **Every outgoing TCP connection**: to eD2K servers and to other clients (downloads, uploads,
   callbacks, chats, browsing shared files).
-- **Lists fetched from the web**: `server.met`, `nodes.dat` and IP filter lists, through an HTTP
-  or SOCKS 5 proxy.
+- **Lists fetched from the web**: `server.met`, `nodes.dat` and IP filter lists, through an HTTP,
+  SOCKS 5 or SOCKS 4a proxy.
 - **The update check and update downloads**, and the monthly download of the country database
   when you show countries.
 - **[Notifications](../settings/notifications.mdx)**: e-mails through an HTTP or SOCKS proxy (a
