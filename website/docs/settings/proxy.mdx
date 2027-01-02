@@ -34,7 +34,7 @@ remote-control API.
 
 - **TCP connections** to servers and clients, and the lists njMule fetches from the web (server
   lists, IP filter lists, update checks), go through the proxy.
-- **UDP** (server pings, global searches, Kad, messages between clients) goes through the UDP relay of
+- **UDP** (server pings, global searches, Kad, ed3k, messages between clients) goes through the UDP relay of
   a SOCKS 5 proxy. A proxy that relays no UDP, such as an HTTP or SOCKS 4 proxy, or one that refuses,
   leaves UDP going straight to the network, and the log says so.
 - **Connections through routers** between firewalled clients are not made behind a proxy, whose

@@ -11,6 +11,7 @@ use prost::Message;
 
 use crate::ed3k::identity::{NodeId, NodeKey, verify_record_strict};
 use crate::ed3k::kad::{TokenisedName, alias_target, keyword_target, tokenise_name};
+use crate::ed3k::punch::Whereabouts;
 use crate::ed3k::transport::{HostGroup, SiteGroup};
 use crate::ed3k::wire::{
     Alias, FileInfo, KadKind, Peer, Query, Record, Signature, Signed, StoreResult, decode_compact_nodes,
@@ -143,7 +144,7 @@ pub fn ed2k_id(hash: &[u8; 16], size: u64) -> Vec<u8> {
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Source {
     pub id: NodeId,
-    pub endpoints: Vec<SocketAddr>,
+    pub at: Whereabouts,
 }
 
 /// The source a `Peer` names, if its form is right and its addresses pass `acceptable` (§10.3).
@@ -156,13 +157,15 @@ pub fn source(peer: &Peer, acceptable: &dyn Fn(SocketAddr) -> bool) -> Option<So
             endpoints.push(endpoint);
         }
     }
-    let relays = relays(&peer.relays4, false, acceptable)?.saturating_add(relays(&peer.relays6, true, acceptable)?);
-    (!endpoints.is_empty() || relays > 0).then_some(Source { id, endpoints })
-}
-
-fn relays(bytes: &[u8], ipv6: bool, acceptable: &dyn Fn(SocketAddr) -> bool) -> Option<usize> {
-    let relays = decode_compact_nodes(bytes, ipv6).ok()?;
-    (relays.len() <= MAX_RELAYS && relays.iter().all(|(_, at)| acceptable(*at))).then_some(relays.len())
+    let mut relays = Vec::new();
+    for (bytes, ipv6) in [(&peer.relays6, true), (&peer.relays4, false)] {
+        let listed = decode_compact_nodes(bytes, ipv6).ok()?;
+        if listed.len() > MAX_RELAYS || !listed.iter().all(|(_, at)| acceptable(*at)) {
+            return None;
+        }
+        relays.extend(listed.into_iter().map(|(id, at)| (NodeId(id), at)));
+    }
+    (!endpoints.is_empty() || !relays.is_empty()).then_some(Source { id, at: Whereabouts { endpoints, relays } })
 }
 
 // A signed record as it is kept, with where its last store came from.

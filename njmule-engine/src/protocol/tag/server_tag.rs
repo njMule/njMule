@@ -30,5 +30,8 @@ pub const NAT_PORT: u8 = 0x9D;
 /// 16-byte server-issued token authenticating `SERVER_NATT_KEEPALIVE` (`0x9F`) datagrams.
 pub const NATT_TOKEN: u8 = 0xAC;
 
+/// The `ed3k:node` link of the index node a server runs.
+pub const ED3K: u8 = 0xE3;
+
 pub const USERS: &[u8] = b"users";
 pub const FILES: &[u8] = b"files";

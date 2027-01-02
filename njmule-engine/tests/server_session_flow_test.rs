@@ -218,7 +218,14 @@ async fn should_take_a_new_id_while_logged_in() {
     let server = ScriptedServer::start(HIGH_ID, 0).await;
     let mut harness = Harness::new(ObfuscationMode::Supported);
     logged_in(&mut harness, announcing_obfuscation(server.server(), 9)).await;
-    let identity = ServerIdent { hash: [2; 16], ip: server.ip(), port: server.port(), name: None, description: None };
+    let identity = ServerIdent {
+        hash: [2; 16],
+        ip: server.ip(),
+        port: server.port(),
+        name: None,
+        description: None,
+        index_node: None,
+    };
 
     server
         .send(&[

@@ -7,6 +7,7 @@ import {
     digit,
     fitsListCount,
     invalidListEntry,
+    invalidNodeLink,
     invalidShareExcludeEntry,
     invalidWhitelistEntry,
     isCommandLine,
@@ -146,6 +147,17 @@ describe('inputs', () => {
     it('should name the first wrong share exclusion pattern, comments left aside', () => {
         whenTheShareExcludeListIsChecked('# subtitles\n*.srt\nsub/*.nfo\n.txt');
         thenTheEntryFoundIs('sub/*.nfo');
+    });
+
+    it.each([
+        ['ed3k:node?id=0123456789abcdef0123456789abcdef&ep=192.0.2.7:4662', undefined],
+        ['ED3K:node?ep=[2001:db8::7]:4662&id=0123456789ABCDEF0123456789ABCDEF\n\n', undefined],
+        ['ed3k:node?id=0123456789abcdef&ep=192.0.2.7:4662', 'ed3k:node?id=0123456789abcdef&ep=192.0.2.7:4662'],
+        ['ed3k:node?id=0123456789abcdef0123456789abcdef', 'ed3k:node?id=0123456789abcdef0123456789abcdef'],
+        ['ed3k:nodes?url=https%3A%2F%2Fexample.org&key=a', 'ed3k:nodes?url=https%3A%2F%2Fexample.org&key=a'],
+    ])('should find the line of %j that is no link to a node: %s', (links, expected) => {
+        whenTheNodeLinksAreChecked(links);
+        thenTheEntryFoundIs(expected);
     });
 
     it.each([
@@ -307,6 +319,10 @@ describe('inputs', () => {
         valid = isWhitelistEntry(entry);
     }
 
+    function whenTheNodeLinksAreChecked(links: string): void {
+        found = invalidNodeLink(links);
+    }
+
     function whenTheWhitelistIsChecked(whitelist: string): void {
         found = invalidWhitelistEntry(whitelist);
     }
@@ -375,7 +391,7 @@ describe('inputs', () => {
         expect(valid).toBe(expected);
     }
 
-    function thenTheEntryFoundIs(expected: string): void {
+    function thenTheEntryFoundIs(expected: string | undefined): void {
         expect(found).toBe(expected);
     }
 

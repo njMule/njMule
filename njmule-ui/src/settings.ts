@@ -56,6 +56,7 @@ export type Check =
     | 'whitelist'
     | 'lists'
     | 'shareExclude'
+    | 'indexNodes'
     | 'dohUrl';
 
 /** One control of a row, bound to one key. */
@@ -413,6 +414,26 @@ export const PAGES: Page[] = [
                     ),
                     toggle('ed3k.jointDownloads', 'nj.settings.ed3k.jointDownloads', {
                         hint: 'nj.settings.ed3k.jointDownloadsHint',
+                    }),
+                    one(
+                        {
+                            key: 'ed3k.indexNodes',
+                            kind: 'lines',
+                            check: 'indexNodes',
+                            ltr: true,
+                            grow: true,
+                            lines: 2,
+                            placeholder: 'ed3k:node?id=…&ep=…',
+                            enabledWhen: [{ key: 'ed3k.enabled', values: ['true'] }],
+                        },
+                        {
+                            label: 'nj.settings.ed3k.indexNodes',
+                            hint: 'nj.settings.ed3k.indexNodesHint',
+                            wide: true,
+                        },
+                    ),
+                    toggle('ed3k.serverIndexNode', 'nj.settings.ed3k.serverIndexNode', {
+                        hint: 'nj.settings.ed3k.serverIndexNodeHint',
                     }),
                     {
                         label: 'nj.settings.ed3k.migrateHash',

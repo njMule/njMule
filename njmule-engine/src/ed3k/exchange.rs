@@ -51,13 +51,17 @@ impl std::fmt::Display for Fault {
     }
 }
 
-// Keeps the connection of a peer in use.
-struct Hold(Arc<Peer>);
+/// Keeps the connection of a peer in use.
+pub(crate) struct Hold(Arc<Peer>);
 
 impl Hold {
-    fn of(peer: &Arc<Peer>) -> Self {
+    pub(crate) fn of(peer: &Arc<Peer>) -> Self {
         peer.hold();
         Self(peer.clone())
+    }
+
+    pub(crate) fn peer(&self) -> &Arc<Peer> {
+        &self.0
     }
 }
 

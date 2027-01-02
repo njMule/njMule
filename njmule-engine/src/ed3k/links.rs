@@ -38,6 +38,16 @@ pub struct Ed3kNodesLink {
     pub public_key: [u8; 32],
 }
 
+/// The `ed3k:node` links of a text with one on each line.
+pub fn node_links(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|line| !line.is_empty())
+}
+
+/// The first line of such a text that is no link to a node, if any.
+pub fn invalid_node_link(text: &str) -> Option<&str> {
+    node_links(text).find(|link| Ed3kNodeLink::parse(link).is_none())
+}
+
 impl Ed3kFileLink {
     pub fn parse(link: &str) -> Option<Self> {
         let parameters = Parameters::of(link, "file")?;

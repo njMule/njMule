@@ -75,6 +75,7 @@ use crate::config::app_directories::AppDirectories;
 use crate::config::bind_interface::{self, Binding};
 use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::config::preferences::Preferences;
+use crate::config::proxy_settings::ProxyType;
 use crate::config::schedule::{Rule, Schedule};
 use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_mode::UpdateMode;
@@ -93,8 +94,10 @@ use crate::engine::network::{Command, ConnectError, DownloadChange, MoreAnswer};
 use crate::engine::notifier::Notifier;
 use crate::engine::switches::Switches;
 use crate::net::country_table::CountryTable;
+use crate::net::relay_keeper::{self, RelayKeeper};
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
+use crate::net::udp_route::UdpRoute;
 use crate::net::web_lists::WebLists;
 use crate::peer::{peer_greetings, shared_files_browser};
 use crate::persist::emule_importer::EmuleImporter;
@@ -180,7 +183,13 @@ pub struct Shared {
     // Looks for new versions and stages their installation.
     updates: Updates,
     // The `ed3k` node, while the preferences have it run.
-    ed3k: tokio::sync::Mutex<Option<Ed3kSession>>,
+    ed3k: tokio::sync::Mutex<Option<RunningEd3k>>,
+}
+
+// The `ed3k` node, and what keeps its own port on the route of the proxy.
+struct RunningEd3k {
+    session: Ed3kSession,
+    relay: RelayKeeper,
 }
 
 struct EngineUpdates {
@@ -548,6 +557,9 @@ impl Engine {
                 }
                 runs_as = wanted;
             }
+            if let Some(running) = &*self.shared.ed3k.lock().await {
+                running.relay.follow(now.proxy.clone());
+            }
             if preferences.changed().await.is_err() {
                 return;
             }
@@ -575,13 +587,17 @@ impl Engine {
             let lists = WebLists::create(routes.clone());
             Box::pin(async move { lists.fetch(&address).await })
         });
-        // Clients that know us from eD2K look for us at the number of the TCP port; any other port works too, for
-        // those that find us on ed3k.
-        let preferred = if preferences.ed3k_udp_port == 0 { preferences.tcp_port } else { preferences.ed3k_udp_port };
+        // Any port works for those that find us on ed3k. Where eD2K holds the preferred one, the node becomes a guest
+        // on it as soon as the network side hears of it.
+        let preferred = preferences.ed3k_port();
         let limits = Limits { joint_downloads: preferences.ed3k_joint_downloads, ..Limits::default() };
         let start = |binds| {
             let fetch = switches.default_lists.then(|| fetch.clone());
             let mut start = Start::public(&self.shared.dirs.config, binds, host.clone(), blocked.clone(), fetch);
+            // Nothing leaves outside the proxy until its relay is there.
+            if preferences.proxy.kind == ProxyType::Socks {
+                start.route = UdpRoute::Held;
+            }
             if let Some(network) = switches.ed3k_network.and_then(|name| NetworkId::from_name(name.as_bytes())) {
                 start = Start {
                     binds: vec![SocketAddr::from((Ipv4Addr::LOCALHOST, 0))],
@@ -609,23 +625,34 @@ impl Engine {
                 let port = session.local_addr().map_or(0, |address| address.port());
                 self.user_log(Level::Info, format!("ed3k node {} listening on UDP port {port}", session.node_id()));
                 let _ = self.shared.commands.send(Command::Ed3kRuns(Some(session.handle().clone())));
-                *self.shared.ed3k.lock().await = Some(session);
+                let relay = RelayKeeper::start(
+                    "ed3k UDP",
+                    session.router(),
+                    preferences.proxy.clone(),
+                    if let IpAddr::V4(local) = ip { Some(local).filter(|local| !local.is_unspecified()) } else { None },
+                    |level, text| match level {
+                        relay_keeper::Level::Info => tracing::info!("{text}"),
+                        relay_keeper::Level::Warning => tracing::warn!("{text}"),
+                    },
+                );
+                *self.shared.ed3k.lock().await = Some(RunningEd3k { session, relay });
             }
             Err(e) => self.user_log(Level::Warning, format!("Cannot start ed3k: {e}")),
         }
     }
 
     async fn stop_ed3k(&self) {
-        let Some(session) = self.shared.ed3k.lock().await.take() else {
+        let Some(RunningEd3k { session, relay }) = self.shared.ed3k.lock().await.take() else {
             return;
         };
+        relay.close();
         let _ = self.shared.commands.send(Command::Ed3kRuns(None));
         session.shutdown().await;
         self.user_log(Level::Info, "ed3k stopped");
     }
 
     async fn ed3k_node(&self) -> Option<Handle> {
-        self.shared.ed3k.lock().await.as_ref().map(|session| session.handle().clone())
+        self.shared.ed3k.lock().await.as_ref().map(|running| running.session.handle().clone())
     }
 
     /// How the `ed3k` node stands.

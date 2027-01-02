@@ -4157,10 +4157,14 @@ components:
           running,
           nodeId,
           udpPort,
+          sharesUdpPort,
           contacts,
           connections,
           v4Nat,
           v6Nat,
+          relays,
+          relayedNodes,
+          indexNode,
           jointDownloads,
           derivedUserHash,
           sharedFiles,
@@ -4191,6 +4195,9 @@ components:
           type: integer
           minimum: 0
           maximum: 65535
+        sharesUdpPort:
+          type: boolean
+          description: Whether that port is the client UDP port, which eD2K and Kad use too.
         v4Nat:
           type: string
           enum: [unknown, open, cone, symmetric]
@@ -4199,6 +4206,17 @@ components:
           type: string
           enum: [unknown, open, cone, symmetric]
           description: How other nodes reach us in the family; `open` without asking first.
+        relays:
+          type: integer
+          minimum: 0
+          description: Relays through which nodes reach us while we are behind a router.
+        relayedNodes:
+          type: integer
+          minimum: 0
+          description: Nodes behind a router that are reached through us.
+        indexNode:
+          type: [string, "null"]
+          description: The index node in use besides the ed3k network, as `<node ID>@<address>:<port>`.
         jointDownloads:
           type: boolean
         derivedUserHash:

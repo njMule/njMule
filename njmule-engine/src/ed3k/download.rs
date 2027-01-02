@@ -28,6 +28,7 @@ use crate::ed3k::merkle::{
 };
 use crate::ed3k::node::{Node, Peer};
 use crate::ed3k::pairs::{Pairs, Trust};
+use crate::ed3k::punch::{Punching, Whereabouts};
 use crate::ed3k::records::{Checking, SAME, checked, source};
 use crate::ed3k::tls::Expected;
 use crate::ed3k::transfer::{block_index, decode_piece_bitmap, piece_index};
@@ -125,7 +126,7 @@ impl Dials {
 
 struct Candidate {
     expected: Expected,
-    endpoints: Vec<SocketAddr>,
+    at: Whereabouts,
     next_try: Instant,
     wait: Backoff,
     active: bool,
@@ -251,6 +252,7 @@ pub struct Counts {
 pub struct Joint {
     node: Arc<Node>,
     dht: Arc<Dht>,
+    punching: Arc<Punching>,
     host: Host,
     limit: Arc<Limit>,
     pairs: Arc<Pairs>,
@@ -302,6 +304,7 @@ impl Joint {
     pub fn new(
         node: Arc<Node>,
         dht: Arc<Dht>,
+        punching: Arc<Punching>,
         host: Host,
         limit: Arc<Limit>,
         pairs: Arc<Pairs>,
@@ -310,6 +313,7 @@ impl Joint {
         Self {
             node,
             dht,
+            punching,
             host,
             limit,
             pairs,
@@ -394,7 +398,7 @@ impl Joint {
             }
             None => {}
         }
-        let free = self.lookups.load(Ordering::Relaxed) < LOOKUPS_AT_ONCE && self.dht.contacts() > 0;
+        let free = self.lookups.load(Ordering::Relaxed) < LOOKUPS_AT_ONCE && self.dht.can_look_up();
         let Some(root) = state.root else {
             if free && !state.looking && now >= state.next_alias {
                 state.looking = true;
@@ -408,15 +412,19 @@ impl Joint {
         }
         let hinted: Vec<(SocketAddr, [u8; 12])> = state.wanted.hinted.clone();
         for (address, obf_id) in hinted {
-            add_source(&mut state, Expected::Prefix(obf_id), vec![address]);
+            add_source(
+                &mut state,
+                Expected::Prefix(obf_id),
+                Whereabouts { endpoints: vec![address], ..Whereabouts::default() },
+            );
         }
         let open = lock(&self.uploaders).len();
         let of_file = state.sources.values().filter(|source| source.active).count();
         let room = MAX_STREAMS.saturating_sub(open).min(MAX_STREAMS_PER_FILE.saturating_sub(of_file));
         for source in state.sources.values_mut().filter(|source| !source.active && now >= source.next_try).take(room) {
             source.active = true;
-            let (expected, endpoints) = (source.expected, source.endpoints.clone());
-            tokio::spawn(self.clone().use_source(file.clone(), root, expected, endpoints));
+            let (expected, at) = (source.expected, source.at.clone());
+            tokio::spawn(self.clone().use_source(file.clone(), root, expected, at));
         }
     }
 
@@ -471,7 +479,7 @@ impl Joint {
         state.looking = false;
         if state.root == Some(root) {
             for source in found {
-                self.add(&mut state, source.id, source.endpoints);
+                self.add(&mut state, source.id, source.at);
             }
             state.next_sources = if state.sources.is_empty() {
                 state.sources_wait.next(&SOURCES_AGAIN)
@@ -483,21 +491,15 @@ impl Joint {
         self.news.notify_one();
     }
 
-    fn add(&self, state: &mut FileState, id: NodeId, endpoints: Vec<SocketAddr>) {
+    fn add(&self, state: &mut FileState, id: NodeId, at: Whereabouts) {
         if id != self.node.id() {
-            add_source(state, Expected::Node(id), endpoints);
+            add_source(state, Expected::Node(id), at);
         }
     }
 
     // One turn with a source: connects, downloads what it can, and says when to come back.
-    async fn use_source(
-        self: Arc<Self>,
-        file: Arc<JointFile>,
-        root: [u8; 32],
-        expected: Expected,
-        endpoints: Vec<SocketAddr>,
-    ) {
-        let again = match self.reach(&file, &expected, &endpoints).await {
+    async fn use_source(self: Arc<Self>, file: Arc<JointFile>, root: [u8; 32], expected: Expected, at: Whereabouts) {
+        let again = match self.reach(&file, &expected, at).await {
             Some(peer) => self.stream(&file, root, peer, None).await,
             None => Again::Retry,
         };
@@ -510,32 +512,39 @@ impl Joint {
         self.news.notify_one();
     }
 
-    async fn reach(&self, file: &JointFile, expected: &Expected, endpoints: &[SocketAddr]) -> Option<Arc<Peer>> {
+    async fn reach(&self, file: &JointFile, expected: &Expected, mut at: Whereabouts) -> Option<Arc<Peer>> {
         if let Some(peer) = self.node.connected(expected) {
             return Some(peer);
         }
-        let exempt = self.node.is_named_network();
-        for address in endpoints.iter().filter(|address| self.node.speaks(address.is_ipv6())) {
-            let started = Instant::now();
-            {
-                let mut dials = lock(&self.dials);
-                if !exempt && !dials.may(&file.ed2k, address.ip(), started) {
-                    continue;
+        at.endpoints.retain(|address| self.node.speaks(address.is_ipv6()));
+        let started = Instant::now();
+        if !self.node.is_named_network() {
+            let mut dials = lock(&self.dials);
+            at.endpoints.retain(|address| {
+                let may = dials.may(&file.ed2k, address.ip(), started);
+                if may {
+                    // Pending it counts as failed, until it is not.
+                    dials.failed.push((file.ed2k, address.ip(), started));
                 }
-                // Pending it counts as failed, until it is not.
-                dials.failed.push((file.ed2k, address.ip(), started));
-            }
-            match self.node.connect(*expected, *address).await {
-                Ok(peer) => {
-                    lock(&self.dials)
-                        .failed
-                        .retain(|(of, ip, at)| (*of, *ip, *at) != (file.ed2k, address.ip(), started));
-                    return Some(peer);
-                }
-                Err(e) => tracing::debug!("No ed3k source at {address}: {e}"),
-            }
+                may
+            });
         }
-        None
+        let reached = match expected {
+            Expected::Node(id) => self.punching.connect(*id, &at).await,
+            // Only the start of its ID is known: no relay could be asked for it.
+            Expected::Prefix(_) => match at.endpoints.first() {
+                Some(address) => self.node.connect(*expected, *address).await.ok(),
+                None => None,
+            },
+        };
+        match &reached {
+            Some(peer) => {
+                let reached = (file.ed2k, peer.address.ip(), started);
+                lock(&self.dials).failed.retain(|failed| *failed != reached);
+            }
+            None => tracing::debug!("No ed3k source at {at:?}"),
+        }
+        reached
     }
 
     /// The eD2K hash and name of a file known by its root alone, as one of its sources says.
@@ -545,15 +554,13 @@ impl Joint {
         let acceptable = |address| self.node.is_acceptable(address);
         let sources = outcomes.iter().flat_map(|outcome| &outcome.members).flat_map(|member| &member.answer.sources);
         for source in sources.filter_map(|peer| source(peer, &acceptable)) {
-            for address in source.endpoints {
-                let Ok(peer) = self.node.connect(Expected::Node(source.id), address).await else {
-                    continue;
-                };
-                if let Some(known) = ask_status(&peer, root).await.filter(|status| status.size == size)
-                    && let Ok(ed2k) = known.ed2k.try_into()
-                {
-                    return Some((ed2k, known.name));
-                }
+            let Some(peer) = self.punching.connect(source.id, &source.at).await else {
+                continue;
+            };
+            if let Some(known) = ask_status(&peer, root).await.filter(|status| status.size == size)
+                && let Ok(ed2k) = known.ed2k.try_into()
+            {
+                return Some((ed2k, known.name));
             }
         }
         None
@@ -722,17 +729,22 @@ impl Joint {
     }
 }
 
-fn add_source(state: &mut FileState, expected: Expected, endpoints: Vec<SocketAddr>) {
+fn add_source(state: &mut FileState, expected: Expected, at: Whereabouts) {
     if let Some(known) = state.sources.get_mut(&expected.obf_id()) {
-        for endpoint in endpoints {
-            if !known.endpoints.contains(&endpoint) {
-                known.endpoints.insert(0, endpoint);
-                known.endpoints.truncate(4);
+        for endpoint in at.endpoints {
+            if !known.at.endpoints.contains(&endpoint) {
+                known.at.endpoints.insert(0, endpoint);
+                known.at.endpoints.truncate(4);
             }
+        }
+        // The relays named last are those that hold.
+        if !at.relays.is_empty() {
+            known.at.relays = at.relays;
+            known.expected = expected;
         }
     } else if state.sources.len() < MAX_SOURCES {
         let wait = Backoff::new(&SOURCE_AGAIN);
-        let source = Candidate { expected, endpoints, next_try: Instant::now(), wait, active: false };
+        let source = Candidate { expected, at, next_try: Instant::now(), wait, active: false };
         state.sources.insert(expected.obf_id(), source);
     }
 }
@@ -824,7 +836,15 @@ type Step = Result<(), Again>;
 
 impl Stream {
     async fn run(&mut self, mut incoming: mpsc::Receiver<Incoming>) -> Again {
-        let request = FileRequest { root: self.root.to_vec(), want_sources: WANTED_SOURCES, ..FileRequest::default() };
+        // Behind a router, it offers us a slot through our relays when this connection is gone.
+        let [relays4, relays6] = self.joint.punching.our_relays().map(|list| (!list.is_empty()).then_some(list));
+        let request = FileRequest {
+            root: self.root.to_vec(),
+            want_sources: WANTED_SOURCES,
+            relays4,
+            relays6,
+            ..FileRequest::default()
+        };
         if self.writer.write(frame_type::FILE_REQUEST, &request).await.is_err() {
             return Again::Retry;
         }
@@ -998,7 +1018,7 @@ impl Stream {
         {
             let mut state = lock(&self.file.state);
             for source in status.sources.iter().take(50).filter_map(|peer| source(peer, &acceptable)) {
-                self.joint.add(&mut state, source.id, source.endpoints);
+                self.joint.add(&mut state, source.id, source.at);
             }
         }
         let lost = status.rank.is_some_and(|rank| rank > 0) && self.holds_slot();

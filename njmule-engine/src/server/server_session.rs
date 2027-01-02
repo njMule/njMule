@@ -77,22 +77,46 @@ pub enum Outcome {
 #[derive(Debug, Clone)]
 pub enum Notice {
     Connecting(Server),
-    Connected { server: Server, id: IdChange, obfuscated: bool },
-    IdChanged { server: Server, id: IdChange },
-    Disconnected { server: Option<Server>, reason: String },
-    AttemptFailed { server: Server, reason: String },
+    Connected {
+        server: Server,
+        id: IdChange,
+        obfuscated: bool,
+    },
+    IdChanged {
+        server: Server,
+        id: IdChange,
+    },
+    Disconnected {
+        server: Option<Server>,
+        reason: String,
+    },
+    AttemptFailed {
+        server: Server,
+        reason: String,
+    },
     Retrying(Duration),
-    Message { server: Server, line: String },
+    Message {
+        server: Server,
+        line: String,
+    },
     Updated(Server),
     CallbackRequested(CallbackRequested),
     ServerNatConfig(ServerNatTags),
+    /// The `ed3k:node` link of the index node the server runs, if it does.
+    IndexNode(Option<String>),
     LowIdHolePunchInfo(HolePunchInfo),
     LowIdHolePunchFail(HolePunchFail),
     NatCallbackRequested(NatCallbackRequested),
     NatWake(NatWake),
-    SearchResults { server: Server, results: SearchResults },
+    SearchResults {
+        server: Server,
+        results: SearchResults,
+    },
     FoundSources(FoundSources),
-    ServerList { server: Server, servers: Vec<Endpoint> },
+    ServerList {
+        server: Server,
+        servers: Vec<Endpoint>,
+    },
 }
 
 /// What the session works with, lent by the engine for each call.
@@ -585,6 +609,9 @@ impl ServerSession {
                     tags.push(string(server_tag::DESCRIPTION, &server_list::without_control(description)));
                 }
                 self.update(number, &tags, ctx);
+                if in_session {
+                    ctx.notices.push(Notice::IndexNode(ident.index_node));
+                }
                 if let Ok(natt) = ServerNatTags::decode_from_server_ident(packet)
                     && natt != ServerNatTags::default()
                 {
