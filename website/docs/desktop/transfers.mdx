@@ -221,8 +221,9 @@ until its sources tell what they have.
   your own. See [comments and ratings](#comments-and-ratings).
 - **Archive**: gap-aware listing of entries inside partial or complete ZIP, TAR / `.tar.gz`, RAR
   (v4/v5), 7z and ISO 9660 downloads, with **Partial** and **Encrypted** badges and a
-  **Recover copy** action that writes intact entries into a separate `<name>-rec.<ext>` file in the
-  incoming folder without modifying the `.part` file. While the part of the file with the list is
+  **Recover copy** action that writes the intact entries of a ZIP, TAR, RAR or ISO into a separate
+  `<name>-rec.<ext>` file in your incoming folder without modifying the `.part` file. From a
+  `.tar.gz` it recovers the files before the first missing bytes, as a plain `<name>-rec.tar`. While the part of the file with the list is
   missing, a note tells so and the list is read again every 15 seconds; with **Prioritize missing
   bytes when seeking HTTP preview** on, that part is downloaded first. An archive that encrypts the
   names of its files too is told apart.

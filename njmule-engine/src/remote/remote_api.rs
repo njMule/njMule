@@ -2043,7 +2043,7 @@ async fn recover_download_archive<E: NjMuleEngine>(
     let path = target.path;
     let name = target.name;
     let size = target.size;
-    let target_dir = engine.directories().downloads.clone();
+    let target_dir = engine.preferences().effective_incoming_dir(&engine.directories());
     let report = tokio::task::spawn_blocking(move || {
         archive_recovery::recover_archive(&path, &target_dir, &name, size, &missing)
     })
@@ -2757,8 +2757,10 @@ async fn create_collection<E: NjMuleEngine>(
     let safe_stem = path_sanitizer::file_name(&base_name);
     let file_name = format!("{safe_stem}{}", collection::EXTENSION);
     let saved_path = if save_to_incoming {
-        let target = path_sanitizer::resolve_inside(&engine.directories().downloads, &file_name)
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid collection file name: {e}")))?;
+        // A collection of that name already there stays: this one gets a name of its own.
+        let incoming = engine.preferences().effective_incoming_dir(&engine.directories());
+        let target = path_sanitizer::reserve(&incoming, &file_name)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot save collection: {e}")))?;
         tokio::fs::write(&target, &bytes)
             .await
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot save collection: {e}")))?;

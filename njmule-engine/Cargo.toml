@@ -43,7 +43,7 @@ indexmap = "2.14.2"
 ipnet = "2.12.3"
 java-properties = "2.0.0"
 jiff = "1.0.1"
-lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz"] }
 lettre = { version = "0.11.25", default-features = false, features = ["smtp-transport", "builder", "tokio1-rustls", "ring", "rustls-platform-verifier"] }
 jsonschema = { version = "0.61.0", default-features = false }
 md-5 = "0.11.0"
@@ -98,6 +98,7 @@ webpki-root-certs = "1.0.11"
 yaml-rust2 = { version = "0.13.0", default-features = false }
 zeroize = "1.9.1"
 rpassword = "7.5.5"
+sevenz-rust2 = { version = "0.30.0", default-features = false }
 
 [build-dependencies]
 dunce = "1.0.5"
@@ -107,7 +108,7 @@ static_vcruntime = "3.0.0"
 [dev-dependencies]
 blake2 = "0.11.0"
 hex = "0.4"
-lzma-rust2 = { version = "0.26.0", default-features = false, features = ["std", "xz", "encoder"] }
+lzma-rust2 = { version = "0.27.0", default-features = false, features = ["std", "xz", "encoder"] }
 proptest = "1.12.0"
 ring = "0.17.14"
 tempfile = "3.27.0"
