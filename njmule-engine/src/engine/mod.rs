@@ -109,6 +109,7 @@ use crate::protocol::ed2k::client_reasks;
 use crate::protocol::ed2k::hello::{self, Hello, Ours};
 use crate::protocol::ed2k::server_messages::LOW_ID_LIMIT;
 use crate::protocol::kad::kad_messages;
+use crate::remote::arr_wanted::{Wanted, WantedLists};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
 use crate::server::server_udp::ServerUdp;
@@ -182,6 +183,8 @@ pub struct Shared {
     notifier: Arc<Notifier>,
     // Looks for new versions and stages their installation.
     updates: Updates,
+    // What the user's Sonarr and Radarr miss.
+    wanted: Arc<WantedLists>,
     // The `ed3k` node, while the preferences have it run.
     ed3k: tokio::sync::Mutex<Option<RunningEd3k>>,
 }
@@ -476,6 +479,7 @@ impl Engine {
                 emule_running: switches.emule_running,
                 notifier: Arc::clone(&notifier),
                 updates,
+                wanted: Arc::default(),
                 ed3k: tokio::sync::Mutex::new(None),
             }
         });
@@ -500,6 +504,8 @@ impl Engine {
         engine.shared.tasks.lock().await.spawn(async move { updating.follow_updates().await });
         let proving = engine.clone();
         engine.shared.tasks.lock().await.spawn(async move { proving.prove_version().await });
+        let following = engine.shared.wanted.clone().follow(engine.shared.preferences.subscribe());
+        engine.shared.tasks.lock().await.spawn(following);
         let ed3k_runner = engine.clone();
         engine.shared.tasks.lock().await.spawn(async move { ed3k_runner.follow_ed3k(switches).await });
         if engine.preferences().update_servers_at_start {
@@ -1561,6 +1567,11 @@ impl Engine {
 
     /// Replaces the IP filter with the lists at `urls` joined into one; a list that cannot be read is left out and told
     /// in the log. Answers how many ranges the filter has.
+    /// Reads what the user's Sonarr and Radarr miss now.
+    pub async fn refresh_arr_wanted(&self) -> Wanted {
+        self.shared.wanted.refresh(&self.preferences()).await
+    }
+
     pub async fn update_ip_filter_lists(&self, urls: Vec<String>) -> Result<usize, String> {
         let web = WebLists::create(self.shared.routes.clone());
         let shared = Arc::clone(&self.shared);
@@ -1675,6 +1686,14 @@ impl NjMuleEngine for Engine {
 
     fn update_ip_filter_lists(&self, urls: Vec<String>) -> impl Future<Output = Result<usize, String>> + Send {
         Engine::update_ip_filter_lists(self, urls)
+    }
+
+    fn arr_wanted(&self) -> Wanted {
+        self.shared.wanted.last()
+    }
+
+    fn refresh_arr_wanted(&self) -> impl Future<Output = Wanted> + Send {
+        Engine::refresh_arr_wanted(self)
     }
 
     fn preferences(&self) -> Preferences {

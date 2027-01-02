@@ -51,6 +51,7 @@ use crate::ed3k::session::Ed3kStatus;
 use crate::engine::NotesError;
 use crate::engine::network::{ConnectError, MoreAnswer};
 use crate::files::container_sniffer::ContainerVerdict;
+use crate::remote::arr_wanted::Wanted;
 use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{Scope, StartError};
 use crate::server::server_list::{Address, Priority};
@@ -152,6 +153,16 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     /// Replaces the IP filter with the lists at `urls` joined into one; a list that cannot be read is left out and told
     /// in the log. Answers how many ranges the filter has.
     fn update_ip_filter_lists(&self, urls: Vec<String>) -> impl Future<Output = Result<usize, String>> + Send;
+
+    /// What the user's Sonarr and Radarr miss, as last read.
+    fn arr_wanted(&self) -> Wanted {
+        Wanted::default()
+    }
+
+    /// Reads it from them now.
+    fn refresh_arr_wanted(&self) -> impl Future<Output = Wanted> + Send {
+        std::future::ready(self.arr_wanted())
+    }
 
     /// Changes the preferences named in `changes`, all or none, and saves them.
     fn update_preferences(&self, changes: &BTreeMap<String, String>) -> Result<Preferences, String>;

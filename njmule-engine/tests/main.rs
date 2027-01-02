@@ -41,6 +41,7 @@ mod apply_plan_test;
 mod archive_preview_test;
 mod archives_test;
 mod arr_bridge_test;
+mod arr_wanted_test;
 mod atomic_files_test;
 mod autostart_test;
 mod behaviour_signals_test;

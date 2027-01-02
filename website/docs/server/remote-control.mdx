@@ -192,6 +192,10 @@ indexer and a download client in Sonarr and Radarr over eD2K/Kad (without BitTor
   `api-token` as the API key. Searches run live against eD2K/Kad and wait `arr.searchWaitSeconds`
   (default 15 s) before returning the RSS XML feed.
 
+The other way round, njMule reads what your Sonarr and Radarr miss once you set their addresses and API keys
+(`arr.sonarrUrl`, `arr.sonarrApiKey`, `arr.radarrUrl`, `arr.radarrApiKey`), and suggests searches for it:
+`GET /api/v1/arr/wanted` gives the list as last read, every half an hour, and `POST` reads it now.
+
 ### Model Context Protocol (MCP)
 
 Turn on **Enable MCP server (POST /mcp)** (`mcp.enabled=true`) to expose a stateless Streamable
