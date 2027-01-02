@@ -81,7 +81,7 @@ impl Simulation {
             Tag::Int { name: TagName::id(file_tag::SOURCES), value: 3 },
         ];
         let entry = Entry { id: UInt128::from_big_endian(self.file), tags };
-        assert!(self.wire.nodes[index].publish_keyword(&self.word, vec![entry]));
+        assert_eq!(self.wire.nodes[index].publish_keyword(&self.word, &[entry]), 1);
         self.wire.run(PUBLISH_WAIT);
         let storing = self.wire.nodes.iter().filter(|node| node.indexed().0 > 0).count();
         assert!(storing > 0, "nodes that store the keyword");

@@ -30,7 +30,6 @@ use crate::server::server_route::ServerRoute;
 
 const MAX_DATAGRAM: usize = 8 * 1024;
 const MAX_UNPACKED: usize = 250_000;
-const PACK_ABOVE: usize = 200;
 
 /// A packet the socket received.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -226,12 +225,7 @@ impl Transport for KadTransport {
         let Some(socket) = self.socket.upgrade() else {
             return;
         };
-        let framed = if packet.length() > PACK_ABOVE {
-            packing::pack(packet.clone()).unwrap_or_else(|_| packet.clone())
-        } else {
-            packet.clone()
-        };
-        let mut datagram = udp_framing::encode(&framed);
+        let mut datagram = udp_framing::encode(&packing::for_datagram(packet));
         if receiver_id.is_some() || receiver_key != 0 {
             let id = receiver_id.map(|id| id.to_wire_bytes());
             match datagram_obfuscation::encrypt_for_kad(

@@ -16,6 +16,9 @@ pub const MAX_SERVER_UNPACKED: usize = 250_000;
 /// zlib's best compression, which packets are packed with.
 pub const BEST_COMPRESSION: u8 = 9;
 
+// Payloads of datagrams up to this size are sent as they are.
+const PACK_ABOVE: usize = 200;
+
 /// Packs with the best compression when that makes the packet smaller, else returns it.
 pub fn pack(packet: Packet) -> Result<Packet, EncodeError> {
     let packed_protocol = match packet.protocol() {
@@ -25,6 +28,11 @@ pub fn pack(packet: Packet) -> Result<Packet, EncodeError> {
     };
     let packed = deflate(packet.payload(), BEST_COMPRESSION);
     Ok(if packed.len() < packet.length() { Packet::of(packed_protocol, packet.opcode(), packed) } else { packet })
+}
+
+/// A packet as its datagram carries it: packed when it is large and that makes it smaller.
+pub fn for_datagram(packet: &Packet) -> Packet {
+    if packet.length() > PACK_ABOVE { pack(packet.clone()).unwrap_or_else(|_| packet.clone()) } else { packet.clone() }
 }
 
 /// Unpacks to `0xC5` (eD2K) or `0xE4` (Kad); other packets pass unchanged.

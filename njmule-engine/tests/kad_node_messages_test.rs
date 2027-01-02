@@ -54,6 +54,7 @@ struct Messages {
     published_file: UInt128,
     published_source: UInt128,
     to_publish: Vec<Entry>,
+    taken: usize,
     answered: Vec<Entry>,
     expression: Option<SearchExpr>,
     started: bool,
@@ -84,6 +85,7 @@ impl Messages {
             published_file: UInt128(0),
             published_source: UInt128(0),
             to_publish: Vec::new(),
+            taken: 0,
             answered: Vec::new(),
             expression: None,
             started: false,
@@ -280,6 +282,15 @@ impl Messages {
             .collect();
     }
 
+    fn given_files_with_long_names_to_publish(&mut self, count: usize) {
+        self.to_publish = (0..count)
+            .map(|_| {
+                let name = format!("ubuntu {}{}.iso", self.random_id().to_hex(), self.random_id().to_hex());
+                entry(self.random_id(), &name, 1000)
+            })
+            .collect();
+    }
+
     fn given_the_keyword_publish_started(&mut self, word: &str) {
         self.when_the_keyword_is_published_with_the_files(word);
         self.then_it_started();
@@ -292,6 +303,12 @@ impl Messages {
 
     fn given_a_node_answered_the_publish(&mut self, ip: u32) {
         self.when_a_node_answers_the_publish(ip);
+    }
+
+    fn given_a_node_answered_every_packet_of_the_publish(&mut self, ip: u32) {
+        for _ in 0..self.count(ip, kad::PUBLISH_KEY_REQ) {
+            self.when_a_node_answers_the_publish(ip);
+        }
     }
 
     // Two nodes connected to our TCP port and said so: the node is open.
@@ -565,15 +582,16 @@ impl Messages {
 
     fn when_the_keyword_is_published_with_a_file(&mut self, word: &str, name: &str, size: u64) {
         let file = entry(self.random_id(), name, size);
-        self.started = self.node.publish_keyword(word, vec![file]);
+        self.started = self.node.publish_keyword(word, &[file]) > 0;
     }
 
     fn when_the_keyword_is_published_without_files(&mut self, word: &str) {
-        self.started = self.node.publish_keyword(word, Vec::new());
+        self.started = self.node.publish_keyword(word, &[]) > 0;
     }
 
     fn when_the_keyword_is_published_with_the_files(&mut self, word: &str) {
-        self.started = self.node.publish_keyword(word, self.to_publish.clone());
+        self.taken = self.node.publish_keyword(word, &self.to_publish);
+        self.started = self.taken > 0;
     }
 
     fn when_a_node_answers_the_publish(&mut self, ip: u32) {
@@ -863,9 +881,20 @@ impl Messages {
         assert_eq!(self.count(PEER, kad::PUBLISH_KEY_REQ), count);
     }
 
-    fn then_the_last_keyword_publish_carries_files(&self, count: usize) {
-        let publish = KeywordPublish::decode(&self.last(PEER, kad::PUBLISH_KEY_REQ).unwrap()).unwrap();
-        assert_eq!(publish.files.len(), count);
+    fn then_the_contact_got_the_files_taken(&self) {
+        let sent = self.lab.sent().into_iter();
+        let publishes = sent.filter(|sent| sent.ip == PEER && sent.packet.opcode() == kad::PUBLISH_KEY_REQ);
+        let files: Vec<Entry> =
+            publishes.flat_map(|sent| KeywordPublish::decode(&sent.packet).unwrap().files).collect();
+        assert_eq!(files, self.to_publish[..self.taken]);
+    }
+
+    fn then_every_file_was_taken(&self) {
+        assert_eq!(self.taken, self.to_publish.len());
+    }
+
+    fn then_files_were_left(&self) {
+        assert!(self.taken < self.to_publish.len());
     }
 
     fn then_the_only_lookup_is(&self, kind: Kind, answers: Option<u32>) {
@@ -1704,16 +1733,45 @@ fn should_publish_the_files_of_a_keyword_in_batches() {
     messages.when_the_lookup_reaches_the_contact();
 
     messages.then_keyword_publishes_went_to_the_contact(2);
-    messages.then_the_last_keyword_publish_carries_files(10);
+    messages.then_every_file_was_taken();
+    messages.then_the_contact_got_the_files_taken();
 }
 
 #[test]
-fn should_count_the_answers_to_a_keyword_publish() {
+fn should_publish_no_more_files_of_a_keyword_than_a_node_takes_at_once() {
+    let mut messages = Messages::new();
+    messages.given_a_contact_at_the_keyword("ubuntu");
+    messages.given_files_with_long_names_to_publish(150);
+    messages.given_the_keyword_publish_started("ubuntu");
+
+    messages.when_the_lookup_reaches_the_contact();
+
+    messages.then_keyword_publishes_went_to_the_contact(kad_messages::MAX_PUBLISH_PACKETS);
+    messages.then_files_were_left();
+    messages.then_the_contact_got_the_files_taken();
+}
+
+#[test]
+fn should_not_count_a_node_that_stored_a_part_of_a_keyword_publish() {
     let mut messages = Messages::new();
     messages.given_a_contact_at_the_keyword("ubuntu");
     messages.given_files_to_publish(kad_messages::MAX_PUBLISHED_FILES + 10);
     messages.given_the_keyword_publish_started("ubuntu");
     messages.given_the_lookup_reached_the_contact();
+
+    messages.when_a_node_answers_the_publish(PEER);
+
+    messages.then_the_only_lookup_is(Kind::StoreKeyword, Some(0));
+}
+
+#[test]
+fn should_count_once_a_node_that_stored_a_whole_keyword_publish() {
+    let mut messages = Messages::new();
+    messages.given_a_contact_at_the_keyword("ubuntu");
+    messages.given_files_to_publish(kad_messages::MAX_PUBLISHED_FILES + 10);
+    messages.given_the_keyword_publish_started("ubuntu");
+    messages.given_the_lookup_reached_the_contact();
+    messages.given_a_node_answered_the_publish(PEER);
 
     messages.when_a_node_answers_the_publish(PEER);
 
@@ -1727,7 +1785,7 @@ fn should_not_count_an_answer_to_no_request() {
     messages.given_files_to_publish(kad_messages::MAX_PUBLISHED_FILES + 10);
     messages.given_the_keyword_publish_started("ubuntu");
     messages.given_the_lookup_reached_the_contact();
-    messages.given_a_node_answered_the_publish(PEER);
+    messages.given_a_node_answered_every_packet_of_the_publish(PEER);
 
     messages.when_a_node_answers_the_publish(ip(70, 1, 1, 1));
 
