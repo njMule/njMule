@@ -94,7 +94,11 @@ fn build_sample_mp4() -> Vec<u8> {
 }
 
 fn ebml_vint_size(val: usize) -> Vec<u8> {
-    if val < 127 { vec![0x80 | (val as u8)] } else { vec![0x40 | ((val >> 8) as u8), (val & 0xFF) as u8] }
+    match val {
+        0..127 => vec![0x80 | (val as u8)],
+        127..0x3FFF => vec![0x40 | ((val >> 8) as u8), (val & 0xFF) as u8],
+        _ => (0x1000_0000 | val as u32).to_be_bytes().to_vec(),
+    }
 }
 
 fn ebml_elem(id: &[u8], payload: &[u8]) -> Vec<u8> {
@@ -454,4 +458,75 @@ async fn should_tell_the_server_the_media_details_of_a_shared_file_without_readi
         assert!(run == "first" || lengths == [60], "known from the first offer on: {lengths:?}");
         engine.stop().await;
     }
+}
+
+// A tag of a Matroska file: the level it speaks of, 50 for an album and 30 for a track, then names and values.
+fn mkv_tag(level: Option<u8>, values: &[(&str, &str)]) -> Vec<u8> {
+    let targets = level.map_or(Vec::new(), |level| ebml_elem(&[0x68, 0xCA], &[level]));
+    let mut tag = ebml_elem(&[0x63, 0xC0], &targets);
+    for (name, value) in values {
+        let named = [ebml_elem(&[0x45, 0xA3], name.as_bytes()), ebml_elem(&[0x44, 0x87], value.as_bytes())].concat();
+        tag.extend(ebml_elem(&[0x67, 0xC8], &named));
+    }
+    ebml_elem(&[0x73, 0x73], &tag)
+}
+
+fn mkv_with_tags(tags: &[Vec<u8>], after_the_media: bool) -> Vec<u8> {
+    let tags = ebml_elem(&[0x12, 0x54, 0xC3, 0x67], &tags.concat());
+    let scale = ebml_elem(&[0x2A, 0xD7, 0xB1], &[0x0F, 0x42, 0x40]);
+    let info = ebml_elem(&[0x15, 0x49, 0xA9, 0x66], &scale);
+    let media = ebml_elem(&[0x1F, 0x43, 0xB6, 0x75], &vec![0x55; 900 * 1024]);
+    let segment = if after_the_media {
+        // The head, of a length that its position does not change, tells where the tags are.
+        let head = |position: usize| {
+            let id = ebml_elem(&[0x53, 0xAB], &[0x12, 0x54, 0xC3, 0x67]);
+            let at = ebml_elem(&[0x53, 0xAC], &(position as u64).to_be_bytes());
+            ebml_elem(&[0x11, 0x4D, 0x9B, 0x74], &ebml_elem(&[0x4D, 0xBB], &[id, at].concat()))
+        };
+        let position = head(0).len() + info.len() + media.len();
+        [head(position), info, media, tags].concat()
+    } else {
+        [info, tags, media].concat()
+    };
+    let mut out = ebml_elem(&[0x1A, 0x45, 0xDF, 0xA3], &ebml_elem(&[0x42, 0x82], b"matroska"));
+    out.extend([0x18, 0x53, 0x80, 0x67, 0x01]);
+    out.extend_from_slice(&(segment.len() as u64).to_be_bytes()[1..]);
+    out.extend(segment);
+    out
+}
+
+fn then_the_tags_are(data: &[u8], title: Option<&str>, artist: Option<&str>, album: Option<&str>) {
+    let folder = TempDir::new().unwrap();
+    let path = folder.path().join("song.mka");
+    fs::write(&path, data).unwrap();
+    let info = media_info::extract(&path).unwrap().unwrap();
+    assert_eq!((info.title.as_deref(), info.artist.as_deref(), info.album.as_deref()), (title, artist, album));
+}
+
+#[test]
+fn should_read_the_tags_of_a_matroska_file_before_or_after_its_media() {
+    let tags = [mkv_tag(None, &[("title", "The Song"), ("ARTIST", "The Band"), ("ALBUM", "The Record")])];
+    for after_the_media in [false, true] {
+        let data = mkv_with_tags(&tags, after_the_media);
+
+        then_the_tags_are(&data, Some("The Song"), Some("The Band"), Some("The Record"));
+    }
+}
+
+#[test]
+fn should_take_the_title_of_an_album_apart_from_that_of_its_track() {
+    let tags = [
+        mkv_tag(Some(50), &[("TITLE", "The Record"), ("ARTIST", "The Band")]),
+        mkv_tag(Some(30), &[("TITLE", "The Song")]),
+    ];
+
+    then_the_tags_are(&mkv_with_tags(&tags, false), Some("The Song"), Some("The Band"), Some("The Record"));
+}
+
+#[test]
+fn should_read_no_tags_where_a_matroska_file_wrongly_says_they_are() {
+    let mut data = mkv_with_tags(&[mkv_tag(None, &[("ARTIST", "The Band")])], true);
+    data.truncate(data.len() - 60);
+
+    then_the_tags_are(&data, None, None, None);
 }

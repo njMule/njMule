@@ -344,24 +344,105 @@ fn parse_mkv(reader: &mut BudgetFile, info: &mut MediaInfo) {
     let Ok(buf) = reader.read_at(0, 512 * 1024) else {
         return;
     };
-    let mut timestamp_scale = 1_000_000u64;
-    let mut raw_duration: Option<f64> = None;
-    parse_ebml(&buf, info, &mut timestamp_scale, &mut raw_duration, 0);
-    if let Some(dur) = raw_duration {
-        let secs = (dur * (timestamp_scale as f64) / 1_000_000_000.0).round();
+    let mut segment = Segment { timestamp_scale: 1_000_000, ..Segment::default() };
+    parse_ebml(&buf, info, &mut segment, 0);
+    // Many writers put the tags after the media, and tell where at the start.
+    if !segment.has_tags
+        && let Some(at) = segment.tags_at
+        && let Ok(tail) = reader.read_at(at.saturating_add(segment.start), MAX_MKV_TAGS)
+        && let Some((MKV_TAGS, tags)) = ebml_elements(&tail).next()
+    {
+        parse_mkv_tags(tags, info);
+    }
+    if let Some(dur) = segment.raw_duration {
+        let secs = (dur * (segment.timestamp_scale as f64) / 1_000_000_000.0).round();
         if secs.is_finite() && secs >= 0.0 && secs <= f64::from(u32::MAX) {
             info.duration_secs = Some(secs as u32);
         }
     }
 }
 
-fn parse_ebml(
-    data: &[u8],
-    info: &mut MediaInfo,
-    timestamp_scale: &mut u64,
-    raw_duration: &mut Option<f64>,
-    depth: usize,
-) {
+const MKV_TAGS: u32 = 0x1254_C367;
+/// The most of the tags that is read.
+const MAX_MKV_TAGS: usize = 256 * 1024;
+
+// What the start of a Matroska segment tells of the rest.
+#[derive(Default)]
+struct Segment {
+    // Where its content starts in the file, which its positions count from.
+    start: u64,
+    timestamp_scale: u64,
+    raw_duration: Option<f64>,
+    tags_at: Option<u64>,
+    has_tags: bool,
+}
+
+// The elements of `data`, each with its content, cut where the data ends.
+fn ebml_elements(data: &[u8]) -> impl Iterator<Item = (u32, &[u8])> {
+    let mut rest = data;
+    std::iter::from_fn(move || {
+        let (id, id_len) = read_ebml_id(rest)?;
+        let (size, size_len, unknown) = read_ebml_size(rest.get(id_len..)?)?;
+        let content = rest.get(id_len.saturating_add(size_len)..)?;
+        let length = if unknown { content.len() } else { usize::try_from(size).unwrap_or(usize::MAX) };
+        let (content, after) = content.split_at(length.min(content.len()));
+        rest = after;
+        Some((id, content))
+    })
+}
+
+fn element(data: &[u8], wanted: u32) -> Option<&[u8]> {
+    ebml_elements(data).find(|(id, _)| *id == wanted).map(|(_, content)| content)
+}
+
+// The names tell the artist and the album; a title is the album's where the tags of a track are told apart from it.
+fn parse_mkv_tags(data: &[u8], info: &mut MediaInfo) {
+    const TAG: u32 = 0x7373;
+    const TARGETS: u32 = 0x63C0;
+    const TARGET_TYPE_VALUE: u32 = 0x68CA;
+    const SIMPLE_TAG: u32 = 0x67C8;
+    const TAG_NAME: u32 = 0x45A3;
+    const TAG_STRING: u32 = 0x4487;
+    const ALBUM: u64 = 50;
+    const TRACK: u64 = 30;
+
+    let tags: Vec<(u64, String, &[u8])> = ebml_elements(data)
+        .filter(|(id, _)| *id == TAG)
+        .flat_map(|(_, tag)| {
+            let level = element(tag, TARGETS).and_then(|targets| element(targets, TARGET_TYPE_VALUE));
+            let level = level.map_or(ALBUM, read_be_uint);
+            ebml_elements(tag).filter(|(id, _)| *id == SIMPLE_TAG).filter_map(move |(_, simple)| {
+                let name = String::from_utf8_lossy(element(simple, TAG_NAME)?).to_ascii_uppercase();
+                Some((level, name, element(simple, TAG_STRING)?))
+            })
+        })
+        .collect();
+    let has_track_title = tags.iter().any(|(level, name, _)| *level == TRACK && name == "TITLE");
+    for (level, name, value) in &tags {
+        let field = match name.as_str() {
+            "ARTIST" => &mut info.artist,
+            "ALBUM" => &mut info.album,
+            "TITLE" if *level == ALBUM && has_track_title => &mut info.album,
+            "TITLE" if *level == ALBUM || *level == TRACK => &mut info.title,
+            _ => continue,
+        };
+        set_if_none(field, clean_tag_string(value));
+    }
+}
+
+// Where the head of a segment says that its tags are.
+fn mkv_tags_position(seek_head: &[u8]) -> Option<u64> {
+    const SEEK: u32 = 0x4DBB;
+    const SEEK_ID: u32 = 0x53AB;
+    const SEEK_POSITION: u32 = 0x53AC;
+    ebml_elements(seek_head)
+        .filter(|(id, _)| *id == SEEK)
+        .find(|(_, seek)| element(seek, SEEK_ID).is_some_and(|id| read_be_uint(id) == u64::from(MKV_TAGS)))
+        .and_then(|(_, seek)| element(seek, SEEK_POSITION))
+        .map(read_be_uint)
+}
+
+fn parse_ebml(data: &[u8], info: &mut MediaInfo, segment: &mut Segment, depth: usize) {
     if depth > 6 {
         return;
     }
@@ -386,7 +467,16 @@ fn parse_ebml(
         match id {
             // Segment (0x18538067), Info (0x1549A966), Tracks (0x1654AE6B)
             0x1853_8067 | 0x1549_A966 | 0x1654_AE6B => {
-                parse_ebml(payload, info, timestamp_scale, raw_duration, depth.saturating_add(1));
+                if id == 0x1853_8067 {
+                    segment.start = u64::try_from(pos).unwrap_or(0);
+                }
+                parse_ebml(payload, info, segment, depth.saturating_add(1));
+            }
+            // SeekHead (0x114D9B74)
+            0x114D_9B74 => segment.tags_at = segment.tags_at.or_else(|| mkv_tags_position(payload)),
+            MKV_TAGS => {
+                segment.has_tags = true;
+                parse_mkv_tags(payload, info);
             }
             // TrackEntry (0xAE)
             0xAE => parse_mkv_track(payload, info),
@@ -394,12 +484,12 @@ fn parse_ebml(
             0x002A_D7B1 => {
                 let scale = read_be_uint(payload);
                 if scale > 0 {
-                    *timestamp_scale = scale;
+                    segment.timestamp_scale = scale;
                 }
             }
             // Duration (0x4489)
             0x4489 => {
-                *raw_duration = read_be_float(payload);
+                segment.raw_duration = read_be_float(payload);
             }
             // Title (0x7BA9)
             0x7BA9 => set_if_none(&mut info.title, clean_tag_string(payload)),
