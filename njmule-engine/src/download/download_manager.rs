@@ -2023,9 +2023,9 @@ impl DownloadManager {
         }
     }
 
-    /// Replenishes the download rate budget, called ten times a second, and wakes sessions waiting on it.
+    /// Replenishes the download rate budget, called about ten times a second, and wakes sessions waiting on it.
     pub fn refill(&mut self, max_download_kibps: u32, ours: &Hello) {
-        let waiting = self.budget.refill(max_download_kibps);
+        let waiting = self.budget.refill(max_download_kibps, (self.clock)());
         self.wake_throttled(waiting, ours);
     }
 

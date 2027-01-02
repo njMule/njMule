@@ -6,5 +6,6 @@
 pub mod instants;
 pub mod ipv4;
 pub mod ipv6;
+pub mod rate_limit;
 pub mod rate_meter;
 pub mod white_space;

@@ -85,7 +85,6 @@ struct Loop {
     download_sources: Arc<Mutex<Vec<exchange::ExtendedSource>>>,
     visible: Arc<Mutex<Option<Vec<SharedFile>>>>,
     settings: Arc<Mutex<Settings>>,
-    base: Instant,
     offset: Arc<Mutex<Duration>>,
     ours: Hello,
     reads: Option<mpsc::UnboundedReceiver<BlockRead>>,
@@ -97,8 +96,9 @@ struct Loop {
 }
 
 impl Loop {
+    // Real time, and what the test let pass on top: the limits give bytes as time goes by.
     fn now(&self) -> Instant {
-        self.base + *self.offset.lock().unwrap()
+        Instant::now() + *self.offset.lock().unwrap()
     }
 
     // Our file of a hash: a shared one, else a download.
@@ -352,6 +352,7 @@ struct Uploads {
     reask_answer: Option<ReaskAnswer>,
     data_before_answer: u64,
     queued: u64,
+    told: u64,
     // Where a client waiting for our call listens, and the hellos the clients gave.
     listening: Option<TcpListener>,
     hellos: HashMap<u8, Hello>,
@@ -403,6 +404,7 @@ impl Uploads {
             reask_answer: None,
             data_before_answer: 0,
             queued: 0,
+            told: 0,
             listening: None,
             hellos: HashMap::new(),
             client: 0,
@@ -538,7 +540,6 @@ impl Uploads {
             download_sources: Arc::clone(&self.download_sources),
             visible: Arc::clone(&self.visible),
             settings: Arc::clone(&self.settings),
-            base: Instant::now(),
             offset: Arc::clone(&self.offset),
             ours,
             reads: Some(reads),
@@ -1116,18 +1117,32 @@ impl Uploads {
         }
         // Whatever is not held back is handed over within a few ticks.
         let mut last = u64::MAX;
-        let mut sent = self.sent_to_the_slot().await;
-        while sent != last {
+        let mut queued = self.handed_over().await;
+        while queued != last {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            last = sent;
-            sent = self.sent_to_the_slot().await;
+            last = queued;
+            queued = self.handed_over().await;
         }
-        self.queued = sent;
+        self.queued = queued;
     }
 
-    async fn sent_to_the_slot(&self) -> u64 {
+    async fn handed_over(&self) -> u64 {
+        self.on_loop(|state| state.manager.uploaded()).await
+    }
+
+    async fn when_the_uploads_are_listed(&mut self) {
         let uploads = self.on_loop(|state| state.manager.uploads(state.now())).await;
-        uploads.iter().filter_map(|upload| upload.sent).sum()
+        self.told = uploads.iter().filter_map(|upload| upload.sent).sum();
+    }
+
+    // At least a block waits in our queue for a client that reads nothing.
+    fn then_what_still_waits_in_our_queue_is_not_told_as_sent(&self) {
+        assert!(
+            self.told > 0 && self.told + upload_manager::MIN_QUEUED / 2 < self.queued,
+            "{} of {}",
+            self.told,
+            self.queued
+        );
     }
 
     async fn when_it_asks_for_the_file_name_and_reads(&mut self) {
@@ -2424,6 +2439,16 @@ async fn should_queue_little_for_a_client_that_reads_nothing_and_let_our_answers
 }
 
 #[tokio::test]
+async fn should_tell_as_sent_only_what_left_our_queue() {
+    let mut uploads = Uploads::new();
+    uploads.given_a_client_with_a_slot_that_asks_for_many_blocks_and_reads_nothing().await;
+
+    uploads.when_the_uploads_are_listed().await;
+
+    uploads.then_what_still_waits_in_our_queue_is_not_told_as_sent();
+}
+
+#[tokio::test]
 async fn should_share_only_the_checked_parts_of_a_download() {
     let mut uploads = Uploads::new();
     uploads.given_a_download_with_only_its_last_part_checked("partial.bin", 1000, 11);
@@ -3169,9 +3194,13 @@ impl SteppedUploads {
     }
 
     async fn step_ticks(&mut self, ticks: usize) {
+        self.step_ticks_of(upload_manager::TICK, ticks).await;
+    }
+
+    async fn step_ticks_of(&mut self, every: Duration, ticks: usize) {
         let find = self.finder();
         for _ in 0..ticks {
-            self.now += upload_manager::TICK;
+            self.now += every;
             self.manager.tick(self.settings, &find, self.now);
             // Wait briefly for any spawned disk read to finish so the next tick sees its packets.
             if let Ok(Some(read)) = tokio::time::timeout(Duration::from_millis(50), self.reads.recv()).await {
@@ -3193,6 +3222,11 @@ impl SteppedUploads {
             self.manager.block_read(read, &find, self.now);
         }
         self.step_ticks(ticks).await;
+    }
+
+    async fn when_the_client_requests_a_block_and_ticks_come_late(&mut self, seed: u8, every: Duration, ticks: usize) {
+        self.when_the_client_requests_a_block_and_ticks_pass(seed, MAX_BLOCK, 0).await;
+        self.step_ticks_of(every, ticks).await;
     }
 
     async fn when_clients_request_blocks_and_ticks_pass(&mut self, seeds: &[u8], length: u64, ticks: usize) {
@@ -3307,6 +3341,17 @@ async fn should_respect_the_upload_limit_over_ticks() {
 
     // 40 ticks = 4.0 s at 25 KiB/s = 100 KiB. Without debt carry-over, each 100 ms tick sent a full 10 KiB packet (~400 KiB).
     uploads.when_the_client_requests_a_block_and_ticks_pass(1, MAX_BLOCK, 40).await;
+
+    uploads.then_bytes_sent_stay_within_the_limit(1, 25, 4);
+}
+
+#[tokio::test]
+async fn should_use_the_whole_upload_limit_while_the_engine_is_busy() {
+    let mut uploads = SteppedUploads::new(25);
+    uploads.given_an_incompressible_shared_file("late.zip", MAX_BLOCK as usize);
+    uploads.given_a_client_with_a_slot(1).await;
+
+    uploads.when_the_client_requests_a_block_and_ticks_come_late(1, Duration::from_millis(400), 10).await;
 
     uploads.then_bytes_sent_stay_within_the_limit(1, 25, 4);
 }

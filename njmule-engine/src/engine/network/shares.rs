@@ -28,7 +28,9 @@ use crate::files::disk_load_limiter::{DiskLoadLimiter, StopSignal};
 use crate::files::hash::file_hasher::FileHashes;
 use crate::files::media_info;
 use crate::files::share_exclude::ShareExcludeFilter;
-use crate::files::shared_files::{self, AfterHash, Changes, Contents, Found, Listing, SavedTrees, Sharing};
+use crate::files::shared_files::{
+    self, AfterHash, Changes, Contents, FolderSharing, Found, Listing, SavedTrees, Sharing,
+};
 use crate::files::source_availability::{Lookup, SourceAvailability};
 use crate::persist::format::known_met::KnownFile;
 use crate::persist::format::known2_met;
@@ -62,6 +64,8 @@ pub(super) struct SharesSide {
     next_hashing_save: Option<Instant>,
     // Whether shared files changed during an active hashing batch and Kad's cache still needs invalidation.
     kad_shares_dirty: bool,
+    // Whether the shared files changed since PowerShare last looked at them all, which it does once a second at most.
+    power_share_stale: bool,
     // The files shared whose contents are to be read, and whether one is being read.
     to_read: VecDeque<[u8; 16]>,
     reading: bool,
@@ -204,6 +208,7 @@ impl SharesSide {
             saving: None,
             next_hashing_save: None,
             kad_shares_dirty: false,
+            power_share_stale: false,
             to_read: VecDeque::new(),
             reading: false,
             watch,
@@ -456,6 +461,9 @@ impl Network {
         }
         self.shared_files.remember_downloaded(self.applied.remember_downloaded_files);
         self.take_counts();
+        if self.shares.power_share_stale {
+            self.refresh_power_share();
+        }
         if !self.shared_files.is_unsaved() || self.shares.saving.is_some() {
             return;
         }
@@ -557,9 +565,14 @@ impl Network {
         let active = self.shares.power_share_active.lock().unwrap_or_else(PoisonError::into_inner).clone();
         let files = &self.shared_files;
         let context = files.sharing_context();
+        let mut folders: HashMap<&Path, FolderSharing> = HashMap::new();
         files
             .files()
-            .map(|file| SharedFileInfo {
+            .map(|file| {
+                let folder = file.path.parent().unwrap_or(&file.path);
+                (file, *folders.entry(folder).or_insert_with(|| context.of_folder(folder)))
+            })
+            .map(|(file, sharing)| SharedFileInfo {
                 hash: file.hash,
                 name: file.name.clone(),
                 size: file.size,
@@ -570,8 +583,8 @@ impl Network {
                 complete_sources: self.shares.availability.complete_sources(&file.hash, now),
                 container_verdict: files.contents(&file.hash).unwrap_or_default().verdict,
                 statistics: files.statistics(&file.hash),
-                individual: context.is_individual(&file.path),
-                unshareable: context.is_unshareable(&file.path),
+                individual: !sharing.incoming && !sharing.shared && context.is_named(&file.path),
+                unshareable: !sharing.incoming,
             })
             .collect()
     }
@@ -617,6 +630,7 @@ impl Network {
     /// Recomputes which shared files are actively PowerShared under the current preferences and
     /// source availability observations.
     pub(super) fn refresh_power_share(&mut self) {
+        self.shares.power_share_stale = false;
         let policy = self.power_share_policy();
         self.uploads.set_power_share_slot_percent(policy.slot_percent);
         let now = Instant::now();
@@ -734,9 +748,7 @@ impl Network {
             }
         }
         self.read_next_contents();
-        if !changes.sharing.is_empty() {
-            self.refresh_power_share();
-        }
+        self.shares.power_share_stale |= !changes.sharing.is_empty();
         for found in changes.to_hash {
             if self.shares.to_hash.send(found).is_err() {
                 tracing::debug!("The hasher is gone");

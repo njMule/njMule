@@ -281,6 +281,7 @@ mod public_ipv6_test;
 mod queue_store_test;
 mod quic_link_test;
 mod rate_history_test;
+mod rate_limit_test;
 mod rate_meter_test;
 mod rc4_test;
 mod reachability_watch_test;

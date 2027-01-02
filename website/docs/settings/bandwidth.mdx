@@ -69,6 +69,16 @@ each.
 While a [scheduler](scheduler.mdx) rule holds, the limits it sets replace these; the values of this
 page stay as they are and apply again when no rule holds.
 
+## Upload slots
+
+| Option | Default | What it does |
+| --- | --- | --- |
+| **Maximum upload slots** | `0` | The most clients that download from you at once, from 1 to 100; `0` chooses the number from the upload limit. Key `upload.maxSlots`. Also in the web interface. |
+| **Per-slot upload speed** | **Automatic** | The most each of them gets. **Automatic** shares the upload limit among those that can take it. Key `upload.slotSpeedKiBps`, `0` for automatic. Also in the web interface. |
+
+Each client takes data at its own pace. With few slots, slow clients may hold most of them and leave
+part of your upload limit unused: raise the number, or leave it at `0`.
+
 ## PowerShare
 
 PowerShare lets rare shared files jump ahead of the normal upload queue (`FriendSlot → PowerShare →

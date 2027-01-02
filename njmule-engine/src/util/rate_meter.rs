@@ -75,3 +75,43 @@ impl RateMeter {
         usize::try_from(second.rem_euclid(slots.max(1))).unwrap_or(0)
     }
 }
+
+const SHORT_SECONDS: usize = 5;
+const LONG_SECONDS: usize = 30;
+const SLOW: u64 = 10 * 1024;
+
+/// The rate of a transfer to show: over the last seconds, or over half a minute when it is slow. Packets then come so
+/// rarely that seconds without any would read as a transfer that stopped.
+#[derive(Debug)]
+pub struct ShownRate {
+    short: Option<RateMeter>,
+    long: Option<RateMeter>,
+    // The long average counts once its time went by.
+    long_from: i64,
+}
+
+impl ShownRate {
+    /// The rate of a transfer that starts at `now` (monotonic nanoseconds).
+    pub fn new(now: i64) -> Self {
+        let long = i64::try_from(LONG_SECONDS).unwrap_or(0).saturating_add(1).saturating_mul(NANOS_PER_SECOND);
+        Self {
+            short: RateMeter::new(SHORT_SECONDS),
+            long: RateMeter::new(LONG_SECONDS),
+            long_from: now.saturating_add(long),
+        }
+    }
+
+    pub fn add(&mut self, bytes: u64, now: i64) {
+        for meter in [&mut self.short, &mut self.long].into_iter().flatten() {
+            meter.add(bytes, now);
+        }
+    }
+
+    pub fn rate(&mut self, now: i64) -> u64 {
+        let short = self.short.as_mut().map_or(0, |meter| meter.rate(now));
+        if short >= SLOW || now < self.long_from {
+            return short;
+        }
+        self.long.as_mut().map_or(short, |meter| meter.rate(now))
+    }
+}

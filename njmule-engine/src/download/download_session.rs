@@ -27,6 +27,7 @@ use crate::protocol::ed2k::source_exchange as exchange;
 use crate::protocol::io::{DecodeError, PacketWriter};
 use crate::protocol::packet::opcodes::{client, extended};
 use crate::protocol::packet::{Packet, protocol};
+use crate::util::rate_limit::{self, Refill};
 use crate::util::white_space;
 
 /// Time to connect, greet and learn the parts of the source.
@@ -118,11 +119,15 @@ pub enum Note {
     },
 }
 
-/// Download rate budget shared by every session, replenished ten times a second.
+// How often the budget is renewed, unless the engine is held up.
+const REFILL_EVERY: Duration = Duration::from_millis(100);
+
+/// Download rate budget shared by every session, replenished about ten times a second.
 #[derive(Default)]
 pub struct Budget {
     limit_kibps: u32,
     bytes: i64,
+    refill: Refill,
     // Sessions waiting for budget, first come first served.
     throttled: IndexSet<SocketAddr>,
 }
@@ -135,15 +140,15 @@ impl Budget {
         }
     }
 
-    /// Each tick adds a tenth of the limit, up to a second's worth; without a limit nothing is counted, so a limit set
-    /// later starts from nothing. Returns the waiting sessions that may be woken now.
-    pub fn refill(&mut self, limit_kibps: u32) -> Vec<SocketAddr> {
+    /// Adds what the limit allows in the time since the last refill, up to a second's worth; without a limit nothing is
+    /// counted, so a limit set later starts from nothing. Returns the waiting sessions that may be woken now.
+    pub fn refill(&mut self, limit_kibps: u32, now: Instant) -> Vec<SocketAddr> {
+        let elapsed = self.refill.elapsed(now, REFILL_EVERY);
         self.limit_kibps = limit_kibps;
         if limit_kibps == 0 {
             self.bytes = 0;
         } else {
-            let second = i64::from(limit_kibps).saturating_mul(1024);
-            self.bytes = self.bytes.saturating_add(second / 10).min(second);
+            self.bytes = rate_limit::refilled(self.bytes, limit_kibps, elapsed);
         }
         self.drain_ready()
     }
@@ -1012,6 +1017,7 @@ pub fn shown(name: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::time::{Duration, Instant};
 
     use super::Budget;
     use crate::files::hash::ed2k;
@@ -1025,13 +1031,14 @@ mod tests {
         let mut budget = Budget::default();
         assert_eq!(budget.allowance(peer(1), 3), 3);
         budget.requested(ed2k::EMBLOCKSIZE * 3);
-        assert!(budget.refill(0).is_empty());
+        let start = Instant::now();
+        assert!(budget.refill(0, start).is_empty());
 
         budget.set_limit(300);
         assert_eq!(budget.allowance(peer(1), 3), 0);
         assert!(budget.is_exhausted());
 
-        let woken = budget.refill(300);
+        let woken = budget.refill(300, start + Duration::from_millis(100));
         assert_eq!(woken, vec![peer(1)]);
         assert_eq!(budget.allowance(peer(1), 3), 1);
     }
@@ -1043,15 +1050,16 @@ mod tests {
         assert_eq!(budget.allowance(peer(1), 3), 0);
         assert_eq!(budget.allowance(peer(2), 3), 0);
 
-        let woken = budget.refill(300);
+        let start = Instant::now();
+        let woken = budget.refill(300, start);
         assert_eq!(woken, vec![peer(1), peer(2)]);
         assert_eq!(budget.allowance(peer(1), 3), 1);
         budget.requested(ed2k::EMBLOCKSIZE);
         assert!(budget.is_exhausted());
         assert_eq!(budget.allowance(peer(2), 3), 0);
 
-        for _ in 0..20 {
-            let _ = budget.refill(300);
+        for seconds in 1..=3 {
+            let _ = budget.refill(300, start + Duration::from_secs(seconds));
         }
         // Capped at 300 KiB = 307_200 B: covers 2 blocks of 184_320 B (at least one while budget > 0).
         assert_eq!(budget.allowance(peer(1), 3), 2);
