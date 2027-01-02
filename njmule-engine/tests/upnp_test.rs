@@ -76,6 +76,21 @@ async fn should_log_in_again_and_recheck_kad_once_the_router_answers_a_later_sea
 }
 
 #[tokio::test]
+async fn should_stay_on_the_server_and_say_so_when_it_refuses_the_login_again() {
+    let mut test = Routing::new();
+    test.given_a_router_that_answers_no_search().await;
+    test.given_a_login_to(12_345).await;
+    test.given_the_server_got_a_login().await;
+    test.given_the_log_tells("UPnP, NAT-PMP and PCP: no router answered").await;
+    test.given_the_server_refuses_other_logins();
+
+    test.when_the_router_answers_again();
+
+    test.then_the_log_tells("did not take the new login").await;
+    test.then_the_engine_is_still_on_the_server().await;
+}
+
+#[tokio::test]
 async fn should_not_log_in_again_when_the_router_answers_late_to_a_high_id() {
     let mut test = Routing::new();
     test.given_a_router_that_answers_no_search().await;
@@ -220,6 +235,10 @@ impl Routing {
         assert!(until(|| self.server.as_ref().unwrap().connections() == 1).await, "a login");
     }
 
+    fn given_the_server_refuses_other_logins(&self) {
+        self.server.as_ref().unwrap().refuse_logins();
+    }
+
     async fn given_the_log_tells(&mut self, text: &str) {
         self.then_the_log_tells(text).await;
     }
@@ -276,6 +295,11 @@ impl Routing {
 
     async fn then_the_server_got_a_login_again(&self) {
         assert!(until(|| self.server.as_ref().unwrap().connections() == 2).await, "a new login checks the port");
+    }
+
+    async fn then_the_engine_is_still_on_the_server(&self) {
+        let status = self.engine().status().await.expect("a status");
+        assert!(status.server.is_some() && status.low_id);
     }
 
     async fn then_the_server_got_no_login_again(&self) {
