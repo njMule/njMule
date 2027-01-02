@@ -241,13 +241,15 @@ fn is_ipv6_unavailable(error: &io::Error) -> bool {
 }
 
 /// Takes a connection a client opened: plain, or obfuscated with keys from our user hash; a plain one is refused unless
-/// `allow_plain`, when obfuscation is required. The handshake must end within `limit`.
+/// `allow_plain`, when obfuscation is required. The handshake must end within `limit`, and our answer in it has at most
+/// `max_padding` random bytes.
 pub async fn accept(
     stream: TcpStream,
     own_user_hash: [u8; 16],
     allow_plain: bool,
     limit: Duration,
     random: &mut (impl CryptoRng + Send),
+    max_padding: u8,
 ) -> io::Result<Connection> {
     stream.set_nodelay(true)?;
     let remote = normalize_addr(stream.peer_addr()?);
@@ -267,7 +269,7 @@ pub async fn accept(
     input.read_exact(&mut marker).await?;
     let ciphers = within(
         limit,
-        stream_obfuscation::accept_from_client(&mut input, &mut output, &own_user_hash, random, MAX_CLIENT_PADDING),
+        stream_obfuscation::accept_from_client(&mut input, &mut output, &own_user_hash, random, max_padding),
     )
     .await?;
     Ok(Connection {

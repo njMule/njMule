@@ -95,6 +95,7 @@ use crate::persist::format::server_met::Server;
 use crate::persist::format::{known2_met, nodes_dat};
 use crate::persist::schedule_codec;
 use crate::persist::{atomic_files, categories_codec};
+use crate::protocol::crypt::stream_obfuscation::MAX_SERVER_PADDING;
 use crate::protocol::ed2k::client_messages;
 use crate::protocol::ed2k::hello::Hello;
 use crate::protocol::ed2k::server_datagrams;
@@ -482,14 +483,15 @@ struct Queues {
 // Shared read-mostly state consulted by `ConnectionGuard` from the accept loop.
 struct GuardState {
     banned: HashMap<IpAddr, Instant>,
-    server_ip: u32,
+    // The server we are on and those we log in to, several at once at times: they test our port.
+    servers: HashSet<u32>,
     kad_awaited: HashSet<u32>,
     limits: Limits,
 }
 
 impl Default for GuardState {
     fn default() -> Self {
-        Self { banned: HashMap::new(), server_ip: 0, kad_awaited: HashSet::new(), limits: Limits::DEFAULT }
+        Self { banned: HashMap::new(), servers: HashSet::new(), kad_awaited: HashSet::new(), limits: Limits::DEFAULT }
     }
 }
 
@@ -752,7 +754,7 @@ pub async fn start(
                 let state = Arc::clone(&guard_state);
                 move |ip| {
                     let guard = state.read().unwrap_or_else(PoisonError::into_inner);
-                    (guard.server_ip != 0 && guard.server_ip == ip) || guard.kad_awaited.contains(&ip)
+                    guard.servers.contains(&ip) || guard.kad_awaited.contains(&ip)
                 }
             },
             {
@@ -1535,7 +1537,7 @@ impl Network {
     fn notice(&mut self, notice: Notice, preferences: &Preferences) {
         match notice {
             Notice::Connecting(server) => {
-                self.guard_state.write().unwrap_or_else(PoisonError::into_inner).server_ip = server.ip;
+                self.guard_state.write().unwrap_or_else(PoisonError::into_inner).servers.insert(server.ip);
                 let info = self.info(&server);
                 self.user_log(LogLevel::Info, format!("Connecting to {}", describe(&info)));
                 self.publish(EngineEvent::ServerConnecting(info));
@@ -1583,7 +1585,7 @@ impl Network {
                 self.user_log(LogLevel::Info, format!("The server gave us a new id: {}", id_text(&id)));
             }
             Notice::LoggingInAgain(server) => {
-                self.guard_state.write().unwrap_or_else(PoisonError::into_inner).server_ip = server.ip;
+                self.guard_state.write().unwrap_or_else(PoisonError::into_inner).servers.insert(server.ip);
                 self.user_log(
                     LogLevel::Info,
                     format!("Logging in to {} again, to have our port tested", describe(&self.info(&server))),
@@ -1858,7 +1860,13 @@ impl Network {
             listener.as_ref().and_then(|listener| listener.local_addr().ok()).map_or(0, |address| address.port());
         self.shared.listen_port.store(port, std::sync::atomic::Ordering::Relaxed);
         self.accepting = listener.map(|listener| {
-            tokio::spawn(accept(listener, self.peer_events.clone(), Arc::clone(&self.shared), Arc::clone(&self.guard)))
+            tokio::spawn(accept(
+                listener,
+                self.peer_events.clone(),
+                Arc::clone(&self.shared),
+                Arc::clone(&self.guard),
+                Arc::clone(&self.guard_state),
+            ))
         });
         self.attach_udp(udp);
     }
@@ -2014,6 +2022,7 @@ impl Network {
                     self.peer_events.clone(),
                     Arc::clone(&self.shared),
                     Arc::clone(&self.guard),
+                    Arc::clone(&self.guard_state),
                 )));
                 self.user_log(LogLevel::Info, format!("Listening on TCP port {bound}"));
             }
@@ -3707,7 +3716,8 @@ impl Network {
         if let Ok(mut current) = self.shared.context.lock() {
             *current = context;
         }
-        self.guard_state.write().unwrap_or_else(PoisonError::into_inner).server_ip = context.ip;
+        self.guard_state.write().unwrap_or_else(PoisonError::into_inner).servers =
+            Some(context.ip).filter(|ip| *ip != 0).into_iter().collect();
     }
 }
 
@@ -3765,6 +3775,7 @@ async fn accept(
     events: mpsc::UnboundedSender<PeerEvent>,
     shared: Arc<Shared>,
     guard: Arc<ConnectionGuard>,
+    guard_state: Arc<RwLock<GuardState>>,
 ) {
     loop {
         let (stream, remote) = match listener.accept().await {
@@ -3782,6 +3793,10 @@ async fn accept(
                 continue;
             }
         };
+        // A server that gets more padding than it takes, as it tests our port, refuses our login.
+        let from_server = matches!(remote.ip(), IpAddr::V4(ip)
+            if guard_state.read().unwrap_or_else(PoisonError::into_inner).servers.contains(&u32::from(ip)));
+        let max_padding = if from_server { MAX_SERVER_PADDING } else { tcp_connector::MAX_CLIENT_PADDING };
         let events = events.clone();
         let shared = Arc::clone(&shared);
         tokio::spawn(async move {
@@ -3793,6 +3808,7 @@ async fn accept(
                 allow_plain,
                 peer_greetings::HELLO_TIMEOUT,
                 &mut random,
+                max_padding,
             )
             .await;
             match accepted {

@@ -320,6 +320,7 @@ mod server_nat_engine_test;
 mod server_nat_extsx_test;
 mod server_nat_test;
 mod server_pinger_test;
+mod server_port_check_test;
 mod server_route_test;
 mod server_session_flow_test;
 mod server_session_test;
