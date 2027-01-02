@@ -100,6 +100,8 @@ impl Restarted {
         let port = free_port::free_port();
         let preferences = format!("net.tcpPort={port}\nsecurity.filterLan=false\nnet.kad.enabled=false\n");
         fs::write(dirs.config.join("njmule.properties"), preferences).unwrap();
+        // Saved long ago: nobody of it is called.
+        queue_store::save(&dirs.config, &[slot("192.0.2.7:4662")], 0).unwrap();
         let engine = Self::start(dirs, address, &server).await;
         // Clients of these tests connect from the loopback address, and so are called there.
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
@@ -119,8 +121,9 @@ impl Restarted {
 
     async fn given_a_client_downloading(&mut self) {
         let file = self.engine.shared_files().await[0].hash;
-        // Long enough for njMule to see that a network is there, as nothing is saved before.
-        tokio::time::sleep(Duration::from_secs(3)).await;
+        // Nothing is saved before njMule, once a network is there, took what the file held.
+        let saved = self.profile_dirs().config.join(FILE_NAME);
+        flow_lab::wait_until(WAIT, || !saved.exists(), "the saved slots are taken").await;
         let port = self.listener.local_addr().unwrap().port();
         let mut link = ScriptedSource::call(self.engine.listen_port(), &hello(port)).await;
         link.send(&client_messages::for_file(client::SETREQFILEID, &file)).await;
@@ -130,8 +133,11 @@ impl Restarted {
     }
 
     async fn when_njmule_starts_again(&mut self) {
-        let dirs = AppDirectories::under_root(self.profile.path()).unwrap();
-        self.engine = Self::start(dirs, self.address, &self.server).await;
+        self.engine = Self::start(self.profile_dirs(), self.address, &self.server).await;
+    }
+
+    fn profile_dirs(&self) -> AppDirectories {
+        AppDirectories::under_root(self.profile.path()).unwrap()
     }
 
     async fn then_the_client_gets_a_slot(&self) {

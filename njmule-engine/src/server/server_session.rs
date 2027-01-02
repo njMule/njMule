@@ -93,6 +93,11 @@ pub enum Notice {
         server: Server,
         id: IdChange,
     },
+    /// The server did not take the new login: the session goes on.
+    NotLoggedInAgain {
+        server: Server,
+        reason: String,
+    },
     Disconnected {
         server: Option<Server>,
         reason: String,
@@ -159,8 +164,6 @@ struct Attempt {
     refused: bool,
     // What the server lets a later login take this session over with.
     takeover: Option<[u8; 16]>,
-    // Whether our login went out.
-    packets_sent: bool,
 }
 
 impl Attempt {
@@ -237,13 +240,6 @@ impl ServerSession {
         self.look(target, ctx);
     }
 
-    // Logs in to the server we were on, or else to another.
-    fn reconnect_to(&mut self, server: Server, reason: &str, ctx: &mut Context<'_>) {
-        self.stop(reason, ctx);
-        self.then_any = true;
-        self.look(Some(server), ctx);
-    }
-
     /// Ends the session or the attempt; no further server is tried.
     pub fn disconnect(&mut self, ctx: &mut Context<'_>) {
         self.stop("disconnected", ctx);
@@ -284,7 +280,8 @@ impl ServerSession {
 
     /// Asks the connected server to re-test our TCP port for a HighID. Uses `RECHECKFIREWALL` (`0x27`) on the live
     /// session when supported, otherwise logs in to the same server again in the background: the session goes on until
-    /// the new one takes its place. Each LowID it ends with doubles the time until the next.
+    /// the new one takes its place, or goes on if the server does not take it. Each LowID or refusal it ends with doubles
+    /// the time until the next.
     pub fn request_high_id_recheck(&mut self, reason: &str, port_changed: bool, ctx: &mut Context<'_>) -> bool {
         self.request_high_id_recheck_at(reason, port_changed, Instant::now(), ctx)
     }
@@ -490,7 +487,6 @@ impl ServerSession {
             traverses: false,
             refused: false,
             takeover: None,
-            packets_sent: false,
         }
     }
 
@@ -550,20 +546,15 @@ impl ServerSession {
         self.again = Some(again);
     }
 
-    // Before our login went out the server knows nothing of it, and the session goes on. After, it either refused a
-    // second session or may have ended ours for it: only a new login tells.
+    // The session goes on: servers take a second login and end the first session themselves, so one that refuses it has
+    // a reason that a login from scratch would meet too. Should it have ended the session, its link closes.
     fn again_failed(&mut self, reason: &str, ctx: &mut Context<'_>) {
         let Some(mut again) = self.again.take() else {
             return;
         };
         again.drop_all();
-        let address = server_list::address_of(&again.server);
-        if again.packets_sent {
-            tracing::info!("{address} did not take a second login ({reason}): leaving it for a new one");
-            self.reconnect_to(again.server, "logging in again", ctx);
-        } else {
-            tracing::info!("Cannot log in to {address} again ({reason}): staying as we are");
-        }
+        self.recheck_low_id_streak = self.recheck_low_id_streak.saturating_add(1).min(2);
+        ctx.notices.push(Notice::NotLoggedInAgain { server: again.server, reason: reason.to_owned() });
     }
 
     fn taken_over(&mut self, mut again: Attempt, id: IdChange, ctx: &mut Context<'_>) {
@@ -651,7 +642,6 @@ impl ServerSession {
             Err(e) => tracing::warn!("Cannot write our login: {e}"),
         }
         attempt.packets = Some(packets);
-        attempt.packets_sent = true;
         attempt.traverses = ctx.traversal_port != 0;
         attempt.obfuscated_link = obfuscated;
         attempt.last_sent = Instant::now();
@@ -1140,7 +1130,6 @@ fn placeholder(number: u64) -> Attempt {
         traverses: false,
         refused: false,
         takeover: None,
-        packets_sent: false,
     }
 }
 

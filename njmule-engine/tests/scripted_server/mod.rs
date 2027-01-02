@@ -17,7 +17,7 @@
 
 use std::collections::VecDeque;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,6 +55,7 @@ struct Shared {
     client_id: u32,
     flags: u32,
     obfuscates: bool,
+    refusing: AtomicBool,
     connections: AtomicU32,
     obfuscated_logins: AtomicU32,
     clients: Mutex<Vec<Client>>,
@@ -104,6 +105,7 @@ impl ScriptedServer {
             client_id,
             flags,
             obfuscates,
+            refusing: AtomicBool::new(false),
             connections: AtomicU32::new(0),
             obfuscated_logins: AtomicU32::new(0),
             clients: Mutex::new(Vec::new()),
@@ -143,6 +145,11 @@ impl ScriptedServer {
     /// Logins received over obfuscated connections.
     pub fn obfuscated_logins(&self) -> u32 {
         self.shared.obfuscated_logins.load(Ordering::SeqCst)
+    }
+
+    /// Answers the logins from now on with id 0.
+    pub fn refuse_logins(&self) {
+        self.shared.refusing.store(true, Ordering::SeqCst);
     }
 
     /// Sends `packets` to the client that connected last, once one did.
@@ -249,7 +256,8 @@ async fn serve(shared: Arc<Shared>, stream: TcpStream) {
                     shared.obfuscated_logins.fetch_add(1, Ordering::SeqCst);
                 }
                 if shared.client_id != 0 {
-                    let id = IdChange { client_id: shared.client_id, server_flags: shared.flags, reported_ip: 0 };
+                    let client_id = if shared.refusing.load(Ordering::SeqCst) { 0 } else { shared.client_id };
+                    let id = IdChange { client_id, server_flags: shared.flags, reported_ip: 0 };
                     let _ = answers.send(id.encode());
                 }
             }

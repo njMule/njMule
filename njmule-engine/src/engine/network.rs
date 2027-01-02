@@ -1607,6 +1607,13 @@ impl Network {
                 self.publisher.connected(Instant::now());
                 self.downloads.server_connected();
             }
+            Notice::NotLoggedInAgain { server, reason } => {
+                let server = describe(&self.info(&server));
+                self.user_log(
+                    LogLevel::Info,
+                    format!("{server} did not take the new login ({reason}): staying as we are"),
+                );
+            }
             Notice::Disconnected { server, reason } => {
                 self.server_index_node = None;
                 self.set_context(ServerContext::default());
