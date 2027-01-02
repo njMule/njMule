@@ -226,29 +226,46 @@ pub struct SharingContext {
     incoming: Vec<PathBuf>,
     folders: Vec<PathBuf>,
     trees: Vec<PathBuf>,
-    single_files: Vec<PathBuf>,
+    // By the key of their path.
+    single_files: HashSet<String>,
+}
+
+/// How the files of a folder are shared, the same for each of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FolderSharing {
+    pub incoming: bool,
+    /// Through the folder itself or one above it.
+    pub shared: bool,
 }
 
 impl SharingContext {
+    /// How the files right in `folder` are shared: asked once for each folder of a long list, as comparing paths is
+    /// slow.
+    pub fn of_folder(&self, folder: &Path) -> FolderSharing {
+        let folder = shared_directory::absolute(folder);
+        FolderSharing {
+            incoming: self.incoming.iter().any(|incoming| same_path(&folder, incoming)),
+            shared: self.folders.iter().any(|dir| same_path(&folder, dir))
+                || self.trees.iter().any(|tree| is_under(&folder, tree)),
+        }
+    }
+
+    /// Whether `file` is named on its own among the files to share.
+    pub fn is_named(&self, file: &Path) -> bool {
+        !self.single_files.is_empty() && self.single_files.contains(&path_key(file))
+    }
+
     pub fn is_in_incoming(&self, file: &Path) -> bool {
-        let abs = shared_directory::absolute(file);
-        abs.parent().is_some_and(|parent| self.incoming.iter().any(|inc| same_path(parent, inc)))
+        file.parent().is_some_and(|folder| self.of_folder(folder).incoming)
     }
 
     pub fn is_in_shared_folder(&self, file: &Path) -> bool {
-        let abs = shared_directory::absolute(file);
-        abs.parent().is_some_and(|parent| {
-            self.folders.iter().any(|dir| same_path(parent, dir))
-                || self.trees.iter().any(|tree| is_under(parent, tree))
-        })
+        file.parent().is_some_and(|folder| self.of_folder(folder).shared)
     }
 
     /// True when `file` is shared on its own rather than through an incoming or shared folder.
     pub fn is_individual(&self, file: &Path) -> bool {
-        let abs = shared_directory::absolute(file);
-        !self.is_in_incoming(&abs)
-            && !self.is_in_shared_folder(&abs)
-            && self.single_files.iter().any(|single| same_path(single, &abs))
+        self.is_named(file) && !self.is_in_incoming(file) && !self.is_in_shared_folder(file)
     }
 
     /// True when `file` may be unshared (any file outside the incoming folders).
@@ -899,7 +916,7 @@ impl SharedFiles {
             incoming: self.incoming.iter().map(|dir| shared_directory::absolute(dir)).collect(),
             folders: self.directories().into_iter().map(|dir| shared_directory::absolute(&dir)).collect(),
             trees: self.trees().into_iter().map(|dir| shared_directory::absolute(&dir)).collect(),
-            single_files: self.individual_files().into_iter().map(|file| shared_directory::absolute(&file)).collect(),
+            single_files: self.individual_files().iter().map(|file| path_key(file)).collect(),
         }
     }
 

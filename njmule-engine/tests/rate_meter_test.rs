@@ -5,7 +5,7 @@
 
 #![allow(clippy::unwrap_used, clippy::arithmetic_side_effects)]
 
-use njmule_engine::util::rate_meter::RateMeter;
+use njmule_engine::util::rate_meter::{RateMeter, ShownRate};
 
 const SECOND: i64 = 1_000_000_000;
 const START: i64 = 100 * SECOND;
@@ -101,4 +101,46 @@ fn should_need_a_window() {
     let made = RateMeter::new(0);
 
     assert!(made.is_none());
+}
+
+// Half a minute and more of packets of 10 KiB, one each `every` seconds.
+fn given_a_transfer_with_a_packet_each(every: i64) -> ShownRate {
+    let mut shown = ShownRate::new(START);
+    for second in (0..40).step_by(usize::try_from(every).unwrap()) {
+        shown.add(10 * 1024, START + second * SECOND);
+    }
+    shown
+}
+
+#[test]
+fn should_show_a_slow_transfer_that_goes_on_instead_of_none() {
+    let mut shown = given_a_transfer_with_a_packet_each(10);
+
+    let rates: Vec<u64> = (32..40).map(|second| shown.rate(START + second * SECOND)).collect();
+
+    assert!(rates.iter().all(|rate| (600..=1400).contains(rate)), "about 1 KiB/s: {rates:?}");
+}
+
+#[test]
+fn should_show_a_fast_transfer_over_the_last_seconds() {
+    let mut shown = given_a_transfer_with_a_packet_each(1);
+    for second in 40..45 {
+        shown.add(100 * 1024, START + second * SECOND);
+    }
+
+    let rate = shown.rate(START + 45 * SECOND);
+
+    assert_eq!(rate, 100 * 1024);
+}
+
+#[test]
+fn should_show_a_transfer_that_has_just_begun_at_once() {
+    let mut shown = ShownRate::new(START);
+    for second in 0..5 {
+        shown.add(4 * 1024, START + second * SECOND);
+    }
+
+    let rate = shown.rate(START + 5 * SECOND);
+
+    assert_eq!(rate, 4 * 1024);
 }

@@ -331,10 +331,11 @@ async fn receive(socket: Arc<UdpSocket>, shared: Arc<Shared>, keys: Keys, receiv
 
 // What a server sends; none for anything else, as a client or a Kad node may share its address.
 fn open_from_server(from: SocketAddr, payload: &[u8], key: u32) -> Option<Incoming> {
-    let packet = if payload.first() == Some(&protocol::NAT) {
-        PrNatMessage::decode_datagram(payload).ok()?.to_packet()
-    } else {
-        datagram_obfuscation::decode_from_server(payload, key).ok()?.packet
+    // An obfuscated datagram starts with any byte, also the one of the registry's messages.
+    let packet = match datagram_obfuscation::decode_from_server(payload, key) {
+        Ok(received) if received.kind == datagram_obfuscation::Kind::Server => received.packet,
+        _ if payload.first() == Some(&protocol::NAT) => PrNatMessage::decode_datagram(payload).ok()?.to_packet(),
+        received => received.ok()?.packet,
     };
     matches!(packet.protocol(), protocol::NAT | protocol::EDONKEY).then_some(Incoming::Server { from, packet })
 }

@@ -40,7 +40,8 @@ use crate::upload::upload_session::{Block, RecoveryAsked, Request, UploadSession
 use crate::upload::uploadable::Uploadable;
 use crate::upload::wait_times::{self, WaitTimes, WaitTimesSnapshot};
 use crate::util::ipv6;
-use crate::util::rate_meter::RateMeter;
+use crate::util::rate_limit::{self, Refill};
+use crate::util::rate_meter::{RateMeter, ShownRate};
 
 /// Payload a slot gets before the client waits again, while others wait.
 pub const SESSION_LIMIT: u64 = ed2k::PARTSIZE + 20_480;
@@ -272,6 +273,9 @@ struct Slot {
     out: VecDeque<Item>,
     sent: u64,
     rate: Option<RateMeter>,
+    // What of it left our queue, for the user: a slow client has minutes of data waiting there.
+    gone: u64,
+    shown: ShownRate,
     // Signed per-slot tick budget when a per-slot upload speed is configured; none otherwise.
     budget: Option<i64>,
     reading: bool,
@@ -284,6 +288,13 @@ struct Slot {
 }
 
 impl Slot {
+    // Follows what left the queue, of which `queued` bytes still wait.
+    fn follow(&mut self, queued: u64, clock: i64) {
+        let gone = self.sent.saturating_sub(queued).max(self.gone);
+        self.shown.add(gone.saturating_sub(self.gone), clock);
+        self.gone = gone;
+    }
+
     fn has_budget(&self) -> bool {
         self.budget.is_none_or(|left| left > 0)
     }
@@ -302,6 +313,7 @@ pub struct UploadManager {
     // Bytes the slots may still send in this tick, signed so a packet larger than the remaining
     // allowance carries its debt into later ticks; none without a limit.
     budget: Option<i64>,
+    refill: Refill,
     // The slot served first in the next round.
     turn: usize,
     reads: UnboundedSender<BlockRead>,
@@ -355,6 +367,7 @@ impl UploadManager {
             slots: Vec::new(),
             settings,
             budget: (settings.max_upload_kibps > 0).then_some(0),
+            refill: Refill::default(),
             turn: 0,
             reads,
             credits,
@@ -876,8 +889,10 @@ impl UploadManager {
             .slots
             .iter_mut()
             .map(|slot| {
-                let rate = slot.rate.as_mut().map_or(0, |meter| meter.rate(clock));
-                state(&slot.client, Some(slot.sent), rate, now)
+                let queued = self.sessions.get(&slot.link).map_or(0, |session| session.link().queued_data());
+                slot.follow(queued, clock);
+                let rate = slot.shown.rate(clock);
+                state(&slot.client, Some(slot.gone), rate, now)
             })
             .collect();
         let scoring = Scoring::new(self, now);
@@ -1023,9 +1038,10 @@ impl UploadManager {
         if disabled_wait_times {
             self.disable_wait_times();
         }
-        self.budget = refill_budget(self.budget, settings.max_upload_kibps);
+        let elapsed = self.refill.elapsed(now, TICK);
+        self.budget = refill_budget(self.budget, settings.max_upload_kibps, elapsed);
         for slot in &mut self.slots {
-            slot.budget = refill_budget(slot.budget, settings.slot_speed_kibps);
+            slot.budget = refill_budget(slot.budget, settings.slot_speed_kibps, elapsed);
         }
         self.bans.retain(|_, until| now < *until);
         let expired: Vec<[u8; 16]> = self
@@ -1042,6 +1058,11 @@ impl UploadManager {
             {
                 self.remember_client(&client, true, now);
             }
+        }
+        let clock = self.clock(now);
+        for slot in &mut self.slots {
+            let queued = self.sessions.get(&slot.link).map_or(0, |session| session.link().queued_data());
+            slot.follow(queued, clock);
         }
         // Spend the refreshed tick budget first so slots whose buffer drains start reading the next block in this tick.
         self.send(now);
@@ -1714,12 +1735,15 @@ impl UploadManager {
         if let Some(counts) = &mut self.counts {
             counts.accepted(&client.file);
         }
+        let clock = self.clock(now);
         self.slots.push(Slot {
             client,
             link,
             out: VecDeque::new(),
             sent: 0,
             rate: RateMeter::new(RATE_SECONDS),
+            gone: 0,
+            shown: ShownRate::new(clock),
             budget: (self.settings.slot_speed_kibps > 0).then_some(0),
             reading: false,
             reading_size: 0,
@@ -1971,15 +1995,8 @@ impl<'a> Scoring<'a> {
     }
 }
 
-fn refill_budget(current: Option<i64>, limit_kibps: u32) -> Option<i64> {
-    let limit = i64::from(limit_kibps);
-    if limit == 0 {
-        return None;
-    }
-    let per_second = limit.saturating_mul(1024);
-    let per_tick = per_second.checked_div(10).unwrap_or(0);
-    let carried = current.unwrap_or(0);
-    Some(carried.saturating_add(per_tick).min(per_second))
+fn refill_budget(current: Option<i64>, limit_kibps: u32, elapsed: Duration) -> Option<i64> {
+    (limit_kibps > 0).then(|| rate_limit::refilled(current.unwrap_or(0), limit_kibps, elapsed))
 }
 
 fn split_payload(packets: Vec<Packet>, length: u64, completed: SentBlock) -> Vec<Item> {

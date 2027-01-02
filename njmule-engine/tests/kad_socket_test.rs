@@ -334,6 +334,17 @@ impl Alone {
         }
     }
 
+    // The first byte is random: one in some two hundred is that of the registry's messages.
+    async fn when_the_server_sends_a_callback_whose_first_byte_is_the_registrys(&self) {
+        let callback = Packet::of(protocol::EDONKEY, server_udp::NAT_CALLBACKREQUESTED_UDP, vec![0; 11]);
+        let framed = udp_framing::encode(&callback);
+        let sealed =
+            std::iter::repeat_with(|| datagram_obfuscation::encrypt_from_server(&framed, SERVER_KEY, &mut rand::rng()))
+                .find(|sealed| sealed.first() == Some(&protocol::NAT))
+                .unwrap();
+        self.peer.send_to(&sealed, (Ipv4Addr::LOCALHOST, self.socket.port())).await.unwrap();
+    }
+
     fn when_a_packet_is_sent_to_the_server_with(&self, key: u32) {
         let route = ServerRoute { target: SocketAddr::from((Ipv4Addr::LOCALHOST, self.peer_port())), key };
         let packet = Packet::of(protocol::EDONKEY, server_udp::NAT_CALLBACKREQUEST, vec![1; 8]);
@@ -420,6 +431,16 @@ async fn should_pass_on_what_a_server_that_introduces_clients_sends() {
             (protocol::NAT, nat::PING),
         ])
         .await;
+}
+
+#[tokio::test]
+async fn should_open_an_obfuscated_datagram_of_a_server_that_starts_as_one_of_its_registry() {
+    let mut alone = Alone::new(None, false).await;
+    alone.given_the_peer_is_a_server();
+
+    alone.when_the_server_sends_a_callback_whose_first_byte_is_the_registrys().await;
+
+    alone.then_the_socket_hears(&[(protocol::EDONKEY, server_udp::NAT_CALLBACKREQUESTED_UDP)]).await;
 }
 
 #[tokio::test]
