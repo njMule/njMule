@@ -890,7 +890,7 @@ onMounted(() => void readDirectories());
         <CommentDialog v-model:open="commenting" :file="commented" :download="false" />
         <CollectionCreateDialog v-model:open="creatingCollection" :files="chosen" />
         <CollectionViewDialog v-model:open="openingCollection" />
-        <MassRenameDialog v-model:open="massRenaming" :items="chosen" target="shared" />
+        <MassRenameDialog v-model:open="massRenaming" :items="chosen" :all="shared" target="shared" />
         <MediaInfoDialog v-model:open="inspectingMedia" :file="mediaFile" shared />
     </div>
 </template>

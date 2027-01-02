@@ -229,7 +229,7 @@ async function cancel(): Promise<void> {
                         </strong>
                     </div>
                 </div>
-                <div class="dialog-actions">
+                <div class="dialog-buttons">
                     <button v-if="running" class="button" type="button" @click="cancel">
                         <Icon name="STOP" />{{ t('IDS_CANCEL') }}
                     </button>
@@ -297,12 +297,5 @@ async function cancel(): Promise<void> {
     flex-wrap: wrap;
     justify-content: space-between;
     gap: 8px;
-}
-
-.dialog-actions {
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-    margin-top: 4px;
 }
 </style>

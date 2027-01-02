@@ -4,35 +4,105 @@ SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <script setup lang="ts">
 import { DialogClose, DialogContent, DialogOverlay, DialogPortal, DialogRoot } from 'reka-ui';
-import { computed, reactive, ref, watch } from 'vue';
+import { computed, nextTick, reactive, ref, useTemplateRef, watch } from 'vue';
 import { ApiError, answer, api } from '../api/client';
 import { t } from '../i18n';
-import { buildMassRenamePlan, defaultMassRenameOptions, type MassRenameOptions, type RenameItem } from '../mass-rename';
+import {
+    type Align,
+    buildMassRenamePlan,
+    defaultMassRenameOptions,
+    editTogether,
+    insertColumn,
+    maskOf,
+    type MassRenameOptions,
+    type RenameItem,
+    stemsOf,
+} from '../mass-rename';
 import { message, problem } from '../toasts';
 import { actsFirst } from '../transfers';
 import DialogHeader from '../ui/DialogHeader.vue';
 import Icon from '../ui/Icon.vue';
 
-// Batch renames multiple shared files or downloads with live before/after preview and collision detection.
+// Batch renames multiple shared files or downloads with live before/after preview and collision detection. One line
+// edits all the names together, then the rules apply to them.
 
-const props = defineProps<{ items: RenameItem[]; target: 'shared' | 'downloads' }>();
+const props = defineProps<{ items: RenameItem[]; all: RenameItem[]; target: 'shared' | 'downloads' }>();
 const open = defineModel<boolean>('open', { required: true });
 
 const options = reactive<MassRenameOptions>(defaultMassRenameOptions());
 const applying = ref(false);
 const first = actsFirst();
 
+const align = ref<Align>('start');
+const stems = ref<string[]>([]);
+const maskField = useTemplateRef<HTMLInputElement>('maskField');
+const mask = computed(() => maskOf(stems.value, align.value));
+
 watch(open, (now) => {
     if (now) {
         Object.assign(options, defaultMassRenameOptions());
+        align.value = 'start';
+        stems.value = stemsOf(props.items);
         applying.value = false;
     }
 });
 
-const plan = computed(() => buildMassRenamePlan(props.items, options));
+const others = computed(() => {
+    const chosen = new Set(props.items.map((item) => item.hash));
+    return props.all.filter((item) => !chosen.has(item.hash));
+});
+const plan = computed(() => buildMassRenamePlan(props.items, options, stems.value, others.value));
 const canApply = computed(
     () => !applying.value && plan.value.error === null && !plan.value.hasCollisions && plan.value.changedCount > 0,
 );
+
+function change(next: string[], caret: number): void {
+    stems.value = next;
+    void nextTick(() => maskField.value?.setSelectionRange(caret, caret));
+}
+
+function maskTyped(e: Event): void {
+    const field = e.target as HTMLInputElement;
+    const caret = field.selectionStart ?? field.value.length;
+    const before = mask.value;
+    const typed = field.value;
+    change(editTogether(stems.value, before, typed, align.value), caret);
+    // What was typed may leave the line as it was, which would not be written again.
+    field.value = mask.value;
+}
+
+// Several lines go one to each name; a single one is typed into all of them.
+function maskPasted(e: ClipboardEvent): void {
+    const text = e.clipboardData?.getData('text/plain') ?? '';
+    if (/\n./.test(text)) {
+        e.preventDefault();
+        putColumn(text);
+    }
+}
+
+function putColumn(text: string): void {
+    const lines = text.replace(/\r?\n$/, '').split(/\r?\n/);
+    const field = maskField.value;
+    const from = field?.selectionStart ?? 0;
+    const to = field?.selectionEnd ?? from;
+    const line = mask.value;
+    const without = line.slice(0, from) + line.slice(to);
+    const cleared = editTogether(stems.value, line, without, align.value);
+    change(insertColumn(cleared, lines, without, [...line.slice(0, from)].length, align.value), from);
+}
+
+async function pasteColumn(): Promise<void> {
+    try {
+        putColumn(await navigator.clipboard.readText());
+    } catch (e) {
+        problem(String(e));
+    }
+}
+
+const edited = computed(() => stemsOf(props.items).some((stem, row) => stem !== stems.value[row]));
+
+// A page without a secure address may not read the clipboard: pasting into the line does the same.
+const readsClipboard = typeof navigator !== 'undefined' && navigator.clipboard?.readText !== undefined;
 
 async function apply(): Promise<void> {
     if (!canApply.value) {
@@ -70,6 +140,35 @@ async function apply(): Promise<void> {
             <DialogOverlay class="scrim" />
             <DialogContent class="dialog mass-rename-dialog" :aria-describedby="undefined">
                 <DialogHeader :title="t('nj.massRename.title')" />
+                <div class="field-group">
+                    <label class="field-label" for="mr-mask">{{ t('nj.massRename.together') }}</label>
+                    <div class="mask-row">
+                        <input
+                            id="mr-mask"
+                            ref="maskField"
+                            class="field grow mask"
+                            type="text"
+                            dir="ltr"
+                            spellcheck="false"
+                            autocomplete="off"
+                            aria-describedby="mr-mask-hint"
+                            :value="mask"
+                            @input="maskTyped"
+                            @paste="maskPasted"
+                        />
+                        <select v-model="align" class="field" :aria-label="t('nj.massRename.align')">
+                            <option value="start">{{ t('nj.massRename.alignStart') }}</option>
+                            <option value="end">{{ t('nj.massRename.alignEnd') }}</option>
+                        </select>
+                        <button v-if="readsClipboard" class="button" type="button" @click="pasteColumn">
+                            <Icon name="PASTE" />{{ t('nj.massRename.pasteColumn') }}
+                        </button>
+                        <button class="button" type="button" :disabled="!edited" @click="stems = stemsOf(items)">
+                            <Icon name="ARROW_BACK" />{{ t('nj.massRename.restore') }}
+                        </button>
+                    </div>
+                    <p id="mr-mask-hint" class="muted small">{{ t('nj.massRename.togetherHint') }}</p>
+                </div>
                 <div class="grid-2">
                     <label class="field-group" for="mr-find">
                         <span class="field-label">{{ t('nj.massRename.find') }}</span>
@@ -100,6 +199,18 @@ async function apply(): Promise<void> {
                     <label class="option" for="mr-clean">
                         <input id="mr-clean" v-model="options.cleanSeparators" type="checkbox" />
                         {{ t('nj.massRename.cleanSeparators') }}
+                    </label>
+                    <label class="option" for="mr-remove">
+                        {{ t('nj.massRename.removeChars') }}
+                        <input
+                            id="mr-remove"
+                            v-model="options.removeChars"
+                            class="field remove"
+                            type="text"
+                            dir="ltr"
+                            autocomplete="off"
+                            placeholder="()[]"
+                        />
                     </label>
                 </div>
                 <div class="grid-3">
@@ -149,7 +260,7 @@ async function apply(): Promise<void> {
                         <strong class="ellipsis" dir="auto">{{ row.after }}</strong>
                     </div>
                 </div>
-                <div class="dialog-actions" :class="{ 'first-action': first }">
+                <div class="dialog-buttons" :class="{ 'first-action': first }">
                     <span class="muted grow">{{
                         t('nj.massRename.changedCount', plan.changedCount, plan.rows.length)
                     }}</span>
@@ -170,6 +281,25 @@ async function apply(): Promise<void> {
     display: flex;
     flex-direction: column;
     gap: 10px;
+}
+
+.mask-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.mask {
+    min-width: 220px;
+    font-family: monospace;
+}
+
+.remove {
+    width: 90px;
+}
+
+.small {
+    margin: 0;
 }
 
 .grid-2 {
@@ -239,14 +369,11 @@ async function apply(): Promise<void> {
     flex: 1;
 }
 
-.dialog-actions {
-    display: flex;
+.dialog-buttons {
     align-items: center;
-    gap: 8px;
-    margin-top: 4px;
 }
 
-.dialog-actions.first-action {
+.dialog-buttons.first-action {
     flex-direction: row-reverse;
 }
 </style>

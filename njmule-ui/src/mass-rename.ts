@@ -1,11 +1,16 @@
 // SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Pure batch file renaming logic with prefix/suffix, find/replace (plain text or regex),
-// sequential numbering, separator cleanup, case transforms, and collision detection.
+// Pure batch file renaming logic with synchronised editing of all names, prefix/suffix, find/replace (plain text or
+// regex), sequential numbering, separator cleanup, case transforms, and collision detection.
 
 export type CaseMode = 'unchanged' | 'lower' | 'upper' | 'title';
 export type NumberPosition = 'none' | 'prefix' | 'suffix';
+/** Whether the columns of the names are counted from their start or from their end, before the extension. */
+export type Align = 'start' | 'end';
+
+/** What stands in the mask for characters that are not the same in every name. */
+export const DIFFERENT = '·';
 
 export interface MassRenameOptions {
     find: string;
@@ -15,6 +20,8 @@ export interface MassRenameOptions {
     prefix: string;
     suffix: string;
     cleanSeparators: boolean;
+    /** Characters taken out of the names. */
+    removeChars: string;
     caseMode: CaseMode;
     numberPosition: NumberPosition;
     numberStart: number;
@@ -26,6 +33,8 @@ export interface MassRenameOptions {
 export interface RenameItem {
     hash: string;
     name: string;
+    /** Where the file is: names may be the same in different folders. */
+    path?: string;
 }
 
 export interface RenamePreview {
@@ -52,6 +61,7 @@ export function defaultMassRenameOptions(): MassRenameOptions {
         prefix: '',
         suffix: '',
         cleanSeparators: false,
+        removeChars: '',
         caseMode: 'unchanged',
         numberPosition: 'none',
         numberStart: 1,
@@ -59,6 +69,66 @@ export function defaultMassRenameOptions(): MassRenameOptions {
         numberPad: 2,
         numberSeparator: ' - ',
     };
+}
+
+/** The names without their extensions, which stay as they are. */
+export function stemsOf(items: RenameItem[]): string[] {
+    return items.map((item) => splitName(item.name).stem);
+}
+
+/** One line for all the names: each character they have in common at its place, {@link DIFFERENT} for the others. */
+export function maskOf(stems: string[], align: Align): string {
+    const columns = stems.map((stem) => inOrder([...stem], align));
+    const longest = Math.max(0, ...columns.map((column) => column.length));
+    const mask = Array.from({ length: longest }, (_, at) => {
+        const first = columns[0]?.[at];
+        return first !== undefined && columns.every((column) => column[at] === first) ? first : DIFFERENT;
+    });
+    return inOrder(mask, align).join('');
+}
+
+/** Does to every name what was done to the mask: the characters typed and deleted, at the same place. */
+export function editTogether(stems: string[], before: string, after: string, align: Align): string[] {
+    const [old, now] = [[...before], [...after]];
+    let start = 0;
+    while (start < old.length && start < now.length && old[start] === now[start]) {
+        start += 1;
+    }
+    let end = 0;
+    while (end < old.length - start && end < now.length - start && old.at(-1 - end) === now.at(-1 - end)) {
+        end += 1;
+    }
+    const typed = now.slice(start, now.length - end).join('');
+    return stems.map((stem) => replaceAt(stem, old.length, start, old.length - end, typed, align));
+}
+
+/** Puts each line into the name of the same row at {@code column} of the mask; names without a line stay. */
+export function insertColumn(stems: string[], lines: string[], mask: string, column: number, align: Align): string[] {
+    const length = [...mask].length;
+    return stems.map((stem, row) => replaceAt(stem, length, column, column, lines[row] ?? '', align));
+}
+
+// Replaces the columns from {@code start} to {@code end} of a mask of {@code length} in one name.
+function replaceAt(stem: string, length: number, start: number, end: number, text: string, align: Align): string {
+    const characters = [...stem];
+    // Counted from the end, the columns a shorter name lacks are the first ones.
+    const shift = align === 'end' ? characters.length - length : 0;
+    const from = Math.min(Math.max(0, start + shift), characters.length);
+    const to = Math.min(Math.max(from, end + shift), characters.length);
+    return [...characters.slice(0, from), text, ...characters.slice(to)].join('');
+}
+
+function inOrder(characters: string[], align: Align): string[] {
+    return align === 'end' ? characters.reverse() : characters;
+}
+
+function folderOf(path: string | undefined): string {
+    return path === undefined ? '' : path.slice(0, Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\')) + 1);
+}
+
+// Two files cannot have the same name in the same folder, whatever the case on most systems.
+function placeOf(path: string | undefined, name: string): string {
+    return folderOf(path) + name.toLowerCase();
 }
 
 function splitName(fileName: string): { stem: string; ext: string } {
@@ -84,7 +154,16 @@ function sanitizeFileName(name: string): string {
         .trim();
 }
 
-export function buildMassRenamePlan(items: RenameItem[], options: MassRenameOptions): MassRenamePlan {
+/**
+ * The names the files get: from {@code stems}, their names as edited together, by the rules of {@code options}. The
+ * {@code others} are the files not chosen, whose names stay.
+ */
+export function buildMassRenamePlan(
+    items: RenameItem[],
+    options: MassRenameOptions,
+    stems: string[] = stemsOf(items),
+    others: RenameItem[] = [],
+): MassRenamePlan {
     let matcher: RegExp | null = null;
     if (options.find !== '') {
         try {
@@ -112,13 +191,17 @@ export function buildMassRenamePlan(items: RenameItem[], options: MassRenameOpti
     const pad = Math.max(1, Math.min(8, Math.trunc(options.numberPad || 1)));
 
     const provisional = items.map((item, idx) => {
-        const { stem: rawStem, ext } = splitName(item.name);
-        let stem = rawStem;
+        const { ext } = splitName(item.name);
+        let stem = stems[idx] ?? '';
         if (options.cleanSeparators) {
             stem = stem
                 .replace(/[._]+/g, ' ')
                 .replace(/\s{2,}/g, ' ')
                 .trim();
+        }
+        if (options.removeChars !== '') {
+            const removed = new Set(options.removeChars);
+            stem = [...stem].filter((character) => !removed.has(character)).join('');
         }
         if (matcher !== null) {
             stem = stem.replace(matcher, options.replace);
@@ -155,15 +238,18 @@ export function buildMassRenamePlan(items: RenameItem[], options: MassRenameOpti
         };
     });
 
+    const places = provisional.map((row, idx) => placeOf(items[idx]?.path, row.after));
+    const taken = new Set(others.map((other) => placeOf(other.path, other.name)));
     const counts = new Map<string, number>();
-    for (const row of provisional) {
-        const key = row.after.toLowerCase();
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+    for (const place of places) {
+        counts.set(place, (counts.get(place) ?? 0) + 1);
     }
     let hasCollisions = false;
     let changedCount = 0;
-    for (const row of provisional) {
-        if ((counts.get(row.after.toLowerCase()) ?? 0) > 1) {
+    for (const [idx, row] of provisional.entries()) {
+        const place = places[idx] ?? '';
+        // A name that stays was there before: only a new one is in the way.
+        if ((counts.get(place) ?? 0) > 1 || (row.changed && taken.has(place))) {
             row.collision = true;
             hasCollisions = true;
         }

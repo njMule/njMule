@@ -148,7 +148,7 @@ async function create(): Promise<void> {
                     <input v-model="downloadCopy" type="checkbox" />
                     {{ t('nj.collection.downloadCopy') }}
                 </label>
-                <div class="dialog-actions" :class="{ 'first-action': first }">
+                <div class="dialog-buttons" :class="{ 'first-action': first }">
                     <span class="muted grow" dir="ltr">
                         {{ t('nj.collection.fileCount', files.length) }} · {{ size(totalSize) }}
                     </span>
@@ -207,14 +207,11 @@ async function create(): Promise<void> {
     gap: 8px;
 }
 
-.dialog-actions {
-    display: flex;
+.dialog-buttons {
     align-items: center;
-    gap: 8px;
-    margin-top: 4px;
 }
 
-.dialog-actions.first-action {
+.dialog-buttons.first-action {
     flex-direction: row-reverse;
 }
 </style>
