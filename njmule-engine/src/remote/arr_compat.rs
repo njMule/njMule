@@ -465,11 +465,24 @@ fn words(text: &str) -> Vec<String> {
     out
 }
 
+// The words of a title as a search takes them: without the marks and single letters file names seldom keep, without what
+// it would read as an operator, and not too many for it.
+fn searchable(title: &str) -> String {
+    const MOST_WORDS: usize = 8;
+    let plain: String = title.chars().filter(|c| !matches!(c, '\'' | '\u{2019}')).collect();
+    let words = plain.split(|c: char| !c.is_alphanumeric());
+    let kept = words.filter(|word| word.chars().nth(1).is_some() || word.chars().any(char::is_numeric));
+    let plain_words = kept.take(MOST_WORDS).map(|word| match word {
+        "AND" | "OR" | "NOT" => word.to_lowercase(),
+        _ => word.to_owned(),
+    });
+    plain_words.collect::<Vec<String>>().join(" ")
+}
+
 /// A search term extracted from Sonarr's missing episodes or Radarr's wanted movies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WantedTerm {
     pub query: String,
-    pub category: u32,
     pub source: String,
 }
 
@@ -489,15 +502,11 @@ pub fn parse_sonarr_missing(doc: &Value, source: &str) -> Vec<WantedTerm> {
         let Some(episode) = rec.get("episodeNumber").and_then(Value::as_u64) else {
             continue;
         };
-        let title = title.trim();
+        let title = searchable(title);
         if title.is_empty() {
             continue;
         }
-        out.push(WantedTerm {
-            query: format!("{title} S{season:02}E{episode:02}"),
-            category: CAT_TV,
-            source: source.to_owned(),
-        });
+        out.push(WantedTerm { query: format!("{title} S{season:02}E{episode:02}"), source: source.to_owned() });
     }
     out
 }
@@ -518,12 +527,12 @@ pub fn parse_radarr_movies(doc: &Value, source: &str, max: usize) -> Vec<WantedT
         if !monitored || has_file || !available {
             continue;
         }
-        let Some(title) = movie.get("title").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) else {
+        let Some(title) = movie.get("title").and_then(Value::as_str).map(searchable).filter(|t| !t.is_empty()) else {
             continue;
         };
         let year = movie.get("year").and_then(Value::as_u64).unwrap_or(0);
-        let query = if year > 0 { format!("{title} {year}") } else { title.to_owned() };
-        out.push(WantedTerm { query, category: CAT_MOVIES, source: source.to_owned() });
+        let query = if year > 0 { format!("{title} {year}") } else { title };
+        out.push(WantedTerm { query, source: source.to_owned() });
     }
     out
 }

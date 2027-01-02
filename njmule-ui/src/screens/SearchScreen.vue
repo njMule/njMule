@@ -97,6 +97,7 @@ import Segments from '../ui/Segments.vue';
 import SimilarFiles from '../ui/SimilarFiles.vue';
 import Tip from '../ui/Tip.vue';
 import DotSelect from './transfers/DotSelect.vue';
+import WantedSearches from './WantedSearches.vue';
 
 // The searches: what to look for, where and with which filters in one row; a tab of results for each search, narrowed
 // by the words of a column; what is chosen and what to do with it under them. A guest sees the searches made through
@@ -246,6 +247,7 @@ const chosen = computed(() => {
 });
 const similar = useSimilar(() => (chosen.value.length === 1 ? chosen.value[0]! : null));
 const running = computed(() => searches.value.filter((s) => s.running).length);
+const wantsLists = computed(() => ['arr.sonarrUrl', 'arr.radarrUrl'].some((key) => preferences.value[key]));
 
 // What a result is to us in words, on a chip of its tone with an icon of its own: the colour is never the only cue.
 const STATES: Record<Known, { key: string; icon: IconName; tone: string }> = {
@@ -839,6 +841,12 @@ async function start(): Promise<void> {
     await search(e, scopeNow);
 }
 
+// What Sonarr or Radarr miss is searched as if typed.
+async function searchFor(words: string): Promise<void> {
+    query.value = words;
+    await start();
+}
+
 async function search(e: string, where: Scope): Promise<void> {
     try {
         const { id } = await answer(api().POST('/searches', { body: { query: e, scope: where } }));
@@ -1237,6 +1245,7 @@ onUnmounted(() => {
                     </PopoverContent>
                 </PopoverPortal>
             </PopoverRoot>
+            <WantedSearches v-if="wantsLists" @search="searchFor" />
             <Tip :text="t('nj.search.start')">
                 <button type="submit" class="button accent" :aria-label="t('nj.search.start')" :disabled="!queryValid">
                     <Icon name="SEARCH" /><span class="tool-text">{{ t('nj.search.start') }}</span>

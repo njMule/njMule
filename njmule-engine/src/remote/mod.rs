@@ -10,6 +10,7 @@ pub mod api_specification;
 pub mod api_token;
 pub mod arr_bridge;
 pub mod arr_compat;
+pub mod arr_wanted;
 pub mod control_endpoint;
 pub mod conversations;
 pub mod desktop_integration;

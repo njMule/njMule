@@ -187,6 +187,12 @@ pub struct Preferences {
     pub arr_bridge_enabled: bool,
     /// Seconds Torznab waits for live eD2K/Kad search results (3-60, default 15).
     pub arr_search_wait_seconds: u32,
+    /// The addresses of the user's Sonarr and Radarr, whose missing episodes and films searches are suggested for, and
+    /// their API keys; empty for none.
+    pub arr_sonarr_url: String,
+    pub arr_sonarr_api_key: String,
+    pub arr_radarr_url: String,
+    pub arr_radarr_api_key: String,
     /// Synchronise TCP and UDP listening ports from a Gluetun VPN sidecar control server.
     pub gluetun_enabled: bool,
     /// Base URL of the Gluetun control server (for example `http://127.0.0.1:8000`).
@@ -300,6 +306,10 @@ impl Default for Preferences {
             show_countries: true,
             arr_bridge_enabled: false,
             arr_search_wait_seconds: crate::remote::arr_compat::DEFAULT_SEARCH_WAIT_SECONDS,
+            arr_sonarr_url: String::new(),
+            arr_sonarr_api_key: String::new(),
+            arr_radarr_url: String::new(),
+            arr_radarr_api_key: String::new(),
             gluetun_enabled: false,
             gluetun_url: crate::upnp::gluetun_port_sync::DEFAULT_URL.to_owned(),
             gluetun_api_key: String::new(),
@@ -410,6 +420,15 @@ impl Preferences {
             crate::remote::arr_compat::MIN_SEARCH_WAIT_SECONDS,
             crate::remote::arr_compat::MAX_SEARCH_WAIT_SECONDS,
         )?;
+        for (name, address) in [("sonarrUrl", &mut self.arr_sonarr_url), ("radarrUrl", &mut self.arr_radarr_url)] {
+            *address = strip(address).to_owned();
+            if !address.is_empty() {
+                crate::remote::arr_wanted::checked_address(name, address)?;
+            }
+        }
+        for key in [&mut self.arr_sonarr_api_key, &mut self.arr_radarr_api_key] {
+            *key = strip(key).to_owned();
+        }
         self.gluetun_url = strip(&self.gluetun_url).to_owned();
         self.gluetun_api_key = strip(&self.gluetun_api_key).to_owned();
         if self.gluetun_enabled || !self.gluetun_url.is_empty() {

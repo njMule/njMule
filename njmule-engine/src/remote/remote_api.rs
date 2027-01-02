@@ -311,6 +311,12 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/notifications/test", post(test_notifications::<E>))
         .route("/ipfilter", post(update_ip_filter::<E>))
         .route("/ipfilter/lists", post(update_ip_filter_lists::<E>))
+        .route(
+            "/arr/wanted",
+            get(|State(engine): State<E>| async move { Json(api_json::arr_wanted(&engine.arr_wanted())) }).post(
+                |State(engine): State<E>| async move { Json(api_json::arr_wanted(&engine.refresh_arr_wanted().await)) },
+            ),
+        )
         .route("/interfaces", get(network_interfaces))
         .route("/update", get(|State(engine): State<E>| async move { Json(api_json::update(&engine.update_status())) }))
         .route("/update/check", post(check_for_update::<E>))
