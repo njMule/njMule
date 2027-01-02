@@ -424,7 +424,7 @@ enum LookupData {
     Keyword { tree: Vec<u8>, keywords: Vec<String>, expression: Option<SearchExpr> },
     Sources { file: [u8; 16], size: u64 },
     Notes { file: [u8; 16], size: u64, publishers: HashSet<UInt128> },
-    StoreKeyword { files: Vec<Entry> },
+    StoreKeyword { packets: Vec<Packet> },
     StoreSource { size: u64 },
     StoreNotes { file: [u8; 16], name: String, size: u64 },
 }
@@ -1260,14 +1260,20 @@ impl KadNode {
         !self.lookups.contains_key(&target) && self.start_lookup(target, Kind::Notes, data).is_some()
     }
 
-    /// Publishes `files` under the keyword `word`; not while its nodes are loaded.
-    pub fn publish_keyword(&mut self, word: &str, files: Vec<Entry>) -> bool {
+    /// Publishes the first of `files` under the keyword `word`, as many as a node takes at once, and tells how many:
+    /// none while the keyword is being published or its nodes are loaded.
+    pub fn publish_keyword(&mut self, word: &str, files: &[Entry]) -> usize {
         let target = keywords::id(word);
         let now = self.ticks((self.clock)());
         if files.is_empty() || self.lookups.contains_key(&target) || !self.index.may_store(&target, now) {
-            return false;
+            return 0;
         }
-        self.start_lookup(target, Kind::StoreKeyword, LookupData::StoreKeyword { files }).is_some()
+        let (packets, taken) = kad_messages::KeywordPublish::split(target, files);
+        if packets.is_empty() {
+            return taken;
+        }
+        let started = self.start_lookup(target, Kind::StoreKeyword, LookupData::StoreKeyword { packets }).is_some();
+        if started { taken } else { 0 }
     }
 
     /// Publishes us as a source of the file `hash` of `size` bytes.
@@ -2190,10 +2196,14 @@ impl KadNode {
         if let Some(running) = self.lookups.get_mut(&answer.target)
             && running.lookup.requested_from(peer.ip)
         {
-            if running.lookup.kind() == Kind::StoreKeyword {
-                running.lookup.load_reported(answer.load);
-            }
-            running.lookup.value_received(1, now);
+            let packets = match &running.data {
+                LookupData::StoreKeyword { packets } => {
+                    running.lookup.load_reported(answer.load);
+                    packets.len()
+                }
+                _ => 1,
+            };
+            running.lookup.stored(peer.ip, peer.port, packets, now);
         }
         Ok(())
     }
@@ -2653,7 +2663,7 @@ impl kad_publisher::Node for KadNode {
         self.running(Kind::StoreNotes)
     }
 
-    fn publish_keyword(&mut self, word: &str, files: Vec<Entry>) -> bool {
+    fn publish_keyword(&mut self, word: &str, files: &[Entry]) -> usize {
         KadNode::publish_keyword(self, word, files)
     }
 
@@ -2755,12 +2765,9 @@ impl Requests for LookupSender<'_> {
                 let search = kad_messages::NotesSearch { target, size: *size }.encode();
                 self.request_to(contact, &search, kad::SEARCH_NOTES_REQ, responder_key);
             }
-            (Kind::StoreKeyword, LookupData::StoreKeyword { files }) => {
-                for batch in files.chunks(kad_messages::MAX_PUBLISHED_FILES) {
-                    let publish = kad_messages::KeywordPublish { keyword: target, files: batch.to_vec() };
-                    if let Ok(publish) = publish.encode() {
-                        self.request_to(contact, &publish, kad::PUBLISH_KEY_REQ, responder_key);
-                    }
+            (Kind::StoreKeyword, LookupData::StoreKeyword { packets }) => {
+                for publish in packets {
+                    self.request_to(contact, publish, kad::PUBLISH_KEY_REQ, responder_key);
                 }
             }
             (Kind::StoreSource, LookupData::StoreSource { size }) => {
@@ -2883,11 +2890,8 @@ fn action_budget(kind: Kind, data: &LookupData) -> Option<(u8, u32)> {
         (Kind::Keyword, _) => Some((kad::SEARCH_KEY_REQ, 1)),
         (Kind::Sources, _) => Some((kad::SEARCH_SOURCE_REQ, 1)),
         (Kind::Notes, _) => Some((kad::SEARCH_NOTES_REQ, 1)),
-        (Kind::StoreKeyword, LookupData::StoreKeyword { files }) => {
-            let batches = files.len().div_ceil(kad_messages::MAX_PUBLISHED_FILES);
-            // Cap at 3 so a full 4/min bucket (minus jitter margin) can always start an oversized caller batch.
-            let count = u32::try_from(batches).unwrap_or(3).min(3);
-            Some((kad::PUBLISH_KEY_REQ, count))
+        (Kind::StoreKeyword, LookupData::StoreKeyword { packets }) => {
+            Some((kad::PUBLISH_KEY_REQ, u32::try_from(packets.len()).unwrap_or(u32::MAX)))
         }
         (Kind::StoreSource, _) => Some((kad::PUBLISH_SOURCE_REQ, 1)),
         (Kind::StoreNotes, _) => Some((kad::PUBLISH_NOTES_REQ, 1)),

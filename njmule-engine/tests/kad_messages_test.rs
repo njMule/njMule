@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! Ids by words, addresses in host order,
-//! round trips of every message, answers split to their size and counts too large for their fields.
+//! round trips of every message, answers and keyword publishes split to their size and counts too large for their
+//! fields.
 
 #![allow(
     clippy::unwrap_used,
@@ -15,12 +16,14 @@
 use std::net::Ipv4Addr;
 
 use njmule_engine::kad::uint128::UInt128;
+use njmule_engine::protocol::crypt::datagram_obfuscation;
 use njmule_engine::protocol::kad::kad_messages::{
     self, Answer, BootstrapAnswer, Contact, Entry, FirewallCheck, Hello, KeywordPublish, KeywordSearch,
-    MAX_LOOKUP_CONTACTS, PublishAnswer, Request, SearchAnswer, Sender, SourcePublish, SourceSearch, VERSION,
+    MAX_LOOKUP_CONTACTS, MAX_PUBLISH_PACKETS, MAX_PUBLISHED_FILES, PublishAnswer, Request, SearchAnswer, Sender,
+    SourcePublish, SourceSearch, VERSION,
 };
 use njmule_engine::protocol::packet::opcodes::kad;
-use njmule_engine::protocol::packet::{Packet, protocol};
+use njmule_engine::protocol::packet::{Packet, packing, protocol, udp_framing};
 use njmule_engine::protocol::tag::{Tag, TagName};
 
 const ID: UInt128 = UInt128(0x0011_2233_4455_6677_8899_AABB_CCDD_EEFF);
@@ -184,6 +187,140 @@ fn should_round_trip_a_publish_answer() {
     let sent = PublishAnswer { target: ID, load: 7 };
 
     assert_eq!(PublishAnswer::decode(&sent.encode()), Ok(sent));
+}
+
+/// Files published under a keyword, and the packets they go out in.
+struct Publishing {
+    files: Vec<Entry>,
+    packets: Vec<Packet>,
+    taken: usize,
+}
+
+impl Publishing {
+    fn new() -> Self {
+        Self { files: Vec::new(), packets: Vec::new(), taken: 0 }
+    }
+
+    // Ids and names that packing hardly makes smaller.
+    fn given_files_with_names_of(&mut self, count: usize, name_length: usize) {
+        for _ in 0..count {
+            let name: String = (0..name_length).map(|_| char::from(rand::random_range(b'a'..=b'z'))).collect();
+            self.files.push(named(UInt128(rand::random()), &name));
+        }
+    }
+
+    fn given_files_that_pack_well(&mut self, count: usize) {
+        self.files.extend((0..count).map(|_| entry()));
+    }
+
+    fn given_a_file_that_cannot_be_written(&mut self) {
+        self.files.push(named(OTHER, &"x".repeat(0x10000)));
+    }
+
+    fn when_they_are_split(&mut self) {
+        (self.packets, self.taken) = KeywordPublish::split(ID, &self.files);
+    }
+
+    fn then_the_packets_carry_files(&self, counts: &[usize]) {
+        let carried: Vec<usize> = self.packets.iter().map(|packet| files_in(packet).len()).collect();
+        assert_eq!(carried, counts);
+    }
+
+    fn then_there_are_as_many_packets_as_a_node_takes(&self) {
+        assert_eq!(self.packets.len(), MAX_PUBLISH_PACKETS);
+    }
+
+    fn then_the_packets_carry_the_first_files_in_order(&self) {
+        let carried: Vec<Entry> = self.packets.iter().flat_map(files_in).collect();
+        assert_eq!(carried, self.files[..self.taken]);
+    }
+
+    fn then_files_were_taken(&self, taken: usize) {
+        assert_eq!(self.taken, taken);
+    }
+
+    fn then_files_are_left(&self) {
+        assert!(self.taken > 0 && self.taken < self.files.len(), "{} taken", self.taken);
+    }
+
+    fn then_no_datagram_is_larger_than(&self, bytes: usize) {
+        for packet in &self.packets {
+            assert!(datagram(packet) <= bytes, "a datagram of {} bytes", datagram(packet));
+        }
+    }
+
+    // One more file would not have fitted.
+    fn then_every_packet_but_the_last_is_full(&self, bytes: usize) {
+        let mut next = 0;
+        for packet in &self.packets[..self.packets.len() - 1] {
+            let more = next + files_in(packet).len() + 1;
+            let fuller = KeywordPublish { keyword: ID, files: self.files[next..more].to_vec() }.encode().unwrap();
+            assert!(datagram(&fuller) > bytes, "room for another file");
+            next = more - 1;
+        }
+    }
+}
+
+fn files_in(packet: &Packet) -> Vec<Entry> {
+    KeywordPublish::decode(packet).unwrap().files
+}
+
+// The bytes of the IPv4 datagram that carries `packet` to a node, packed and obfuscated.
+fn datagram(packet: &Packet) -> usize {
+    let framed = udp_framing::encode(&packing::for_datagram(packet));
+    let id = Some(&[7; 16]);
+    20 + 8 + datagram_obfuscation::encrypt_for_kad(&framed, id, 1, 2, &mut rand::rng()).unwrap().len()
+}
+
+#[test]
+fn should_split_a_keyword_publish_into_full_datagrams_of_1420_bytes_at_most() {
+    let mut publishing = Publishing::new();
+    publishing.given_files_with_names_of(150, 60);
+
+    publishing.when_they_are_split();
+
+    publishing.then_no_datagram_is_larger_than(1420);
+    publishing.then_every_packet_but_the_last_is_full(1420);
+    publishing.then_there_are_as_many_packets_as_a_node_takes();
+    publishing.then_the_packets_carry_the_first_files_in_order();
+    publishing.then_files_are_left();
+}
+
+#[test]
+fn should_put_at_most_fifty_files_in_a_keyword_publish() {
+    let mut publishing = Publishing::new();
+    publishing.given_files_that_pack_well(MAX_PUBLISHED_FILES + 1);
+
+    publishing.when_they_are_split();
+
+    publishing.then_the_packets_carry_files(&[MAX_PUBLISHED_FILES, 1]);
+    publishing.then_files_were_taken(MAX_PUBLISHED_FILES + 1);
+}
+
+#[test]
+fn should_publish_a_file_too_large_for_a_datagram_alone() {
+    let mut publishing = Publishing::new();
+    publishing.given_files_that_pack_well(1);
+    publishing.given_files_with_names_of(1, 4000);
+    publishing.given_files_that_pack_well(1);
+
+    publishing.when_they_are_split();
+
+    publishing.then_the_packets_carry_files(&[1, 1, 1]);
+    publishing.then_files_were_taken(3);
+}
+
+#[test]
+fn should_leave_out_of_a_keyword_publish_a_file_that_cannot_be_written() {
+    let mut publishing = Publishing::new();
+    publishing.given_files_that_pack_well(2);
+    publishing.given_a_file_that_cannot_be_written();
+    publishing.given_files_that_pack_well(3);
+
+    publishing.when_they_are_split();
+
+    publishing.then_the_packets_carry_files(&[2, 3]);
+    publishing.then_files_were_taken(6);
 }
 
 #[test]

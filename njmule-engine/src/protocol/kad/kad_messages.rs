@@ -7,7 +7,7 @@
 use crate::kad::uint128::UInt128;
 use crate::protocol::io::{DecodeError, EncodeError, PacketReader, PacketWriter};
 use crate::protocol::packet::opcodes::kad;
-use crate::protocol::packet::{Packet, protocol};
+use crate::protocol::packet::{Packet, packing, protocol, udp_framing};
 use crate::protocol::tag::Tag;
 use crate::protocol::tag::tag_codec::{read_kad_list, write_kad_list};
 
@@ -19,6 +19,11 @@ pub const MAX_BOOTSTRAP_CONTACTS: usize = 20;
 pub const MAX_LOOKUP_CONTACTS: u8 = 31;
 /// Results per keyword publish packet at most.
 pub const MAX_PUBLISHED_FILES: usize = 50;
+/// Bytes of a keyword publish at most, once packed: with 16 bytes of obfuscation and 28 of IPv4 and UDP headers it is a
+/// datagram of 1420 bytes, which neither Ethernet nor a usual WireGuard tunnel over it has to fragment.
+pub const PUBLISH_BYTES: usize = 1_376;
+/// Packets of a keyword publish to one node at most: nodes take four a minute from an address, and jitter needs room.
+pub const MAX_PUBLISH_PACKETS: usize = 3;
 
 const CONTACT_SIZE: usize = 16 + 4 + 2 + 2 + 1;
 const MAX_RESULTS: usize = 1_000;
@@ -307,6 +312,11 @@ fn write_entries(out: &mut PacketWriter, entries: &[Entry]) -> Result<(), Encode
     entries.iter().try_for_each(|entry| entry.write(out))
 }
 
+// The bytes of `packet` in its datagram, before it is obfuscated.
+fn sent_size(packet: &Packet) -> usize {
+    udp_framing::HEADER_SIZE.saturating_add(packing::for_datagram(packet).length())
+}
+
 /// KADEMLIA2_SEARCH_RES: what the sender holds for `target`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SearchAnswer {
@@ -378,9 +388,47 @@ pub struct KeywordPublish {
 
 impl KeywordPublish {
     pub fn encode(&self) -> Result<Packet, EncodeError> {
+        Self::packet(self.keyword, &self.files)
+    }
+
+    /// The packets that carry the first of `files`, [`MAX_PUBLISH_PACKETS`] at most, and how many files that is. Each
+    /// has [`MAX_PUBLISHED_FILES`] and [`PUBLISH_BYTES`] at most, but for a file too large for them, which goes alone;
+    /// one that cannot be written is left out.
+    pub fn split(keyword: UInt128, files: &[Entry]) -> (Vec<Packet>, usize) {
+        let mut packets = Vec::new();
+        let mut rest = files;
+        while !rest.is_empty() && packets.len() < MAX_PUBLISH_PACKETS {
+            let (packet, carried) = Self::fullest(keyword, rest);
+            packets.extend(packet);
+            rest = rest.get(carried..).unwrap_or_default();
+        }
+        (packets, files.len().saturating_sub(rest.len()))
+    }
+
+    // The packet with as many of the first `files` as fit, and their number. Only packing tells the size, so the number
+    // is found by halving.
+    fn fullest(keyword: UInt128, files: &[Entry]) -> (Option<Packet>, usize) {
+        let of_first = |count: usize| files.get(..count).and_then(|first| Self::packet(keyword, first).ok());
+        let mut fullest = of_first(1);
+        let mut fitting = 1;
+        let mut too_many = files.len().min(MAX_PUBLISHED_FILES).saturating_add(1);
+        while too_many.saturating_sub(fitting) > 1 {
+            let count = fitting.midpoint(too_many);
+            match of_first(count).filter(|packet| sent_size(packet) <= PUBLISH_BYTES) {
+                Some(packet) => {
+                    fullest = Some(packet);
+                    fitting = count;
+                }
+                None => too_many = count,
+            }
+        }
+        (fullest, fitting)
+    }
+
+    fn packet(keyword: UInt128, files: &[Entry]) -> Result<Packet, EncodeError> {
         let mut out = PacketWriter::new();
-        self.keyword.write(&mut out);
-        write_entries(&mut out, &self.files)?;
+        keyword.write(&mut out);
+        write_entries(&mut out, files)?;
         Ok(Packet::written(protocol::KAD, kad::PUBLISH_KEY_REQ, out))
     }
 

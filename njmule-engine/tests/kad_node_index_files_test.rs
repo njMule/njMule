@@ -125,7 +125,7 @@ impl IndexFiles {
     fn given_a_keyword_publish_of_ours_whose_node_reports_the_load(&mut self, load: u8) {
         let target = keywords::id(WORD);
         self.node.add_contacts(&kad_lab::one_contact(target, PUBLISHER));
-        assert!(self.node.publish_keyword(WORD, vec![file("ubuntu.iso")]));
+        assert_eq!(self.node.publish_keyword(WORD, &[file("ubuntu.iso")]), 1);
         self.node.received(PUBLISHER, PORT, &Answer { target, contacts: Vec::new() }.encode().unwrap(), 0, 0);
         self.seconds(4);
         self.node.received(PUBLISHER, PORT, &PublishAnswer { target, load }.encode(), 0, 0);
@@ -184,7 +184,7 @@ impl IndexFiles {
 
     fn then_our_keyword_cannot_be_published(&mut self) {
         assert_eq!(self.node.contacts(), 1, "the contact came back from nodes.dat");
-        assert!(!self.node.publish_keyword(WORD, vec![file("ubuntu.iso")]));
+        assert_eq!(self.node.publish_keyword(WORD, &[file("ubuntu.iso")]), 0);
     }
 
     fn publisher_sends(&mut self, packet: &Packet) {

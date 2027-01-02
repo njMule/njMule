@@ -2,10 +2,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A publish the node refuses does not hold back the next
-//! ones, a busy node starts none, and a keyword with more files than its share carries the next ones each time.
+//! ones, a busy node starts none, and a keyword with more files than go out at once, or than its share, carries the
+//! next ones each time.
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use njmule_engine::api::file_comment::FileComment;
@@ -20,6 +22,8 @@ use njmule_engine::protocol::tag::{file_tag, tags};
 struct FakeNode {
     refusing: bool,
     running: usize,
+    // Files a keyword publish takes at most; all when 0.
+    room: usize,
     asked: Vec<(String, bool)>,
     keyword_files: Vec<Vec<Entry>>,
 }
@@ -49,12 +53,14 @@ impl Node for FakeNode {
         self.running
     }
 
-    fn publish_keyword(&mut self, word: &str, files: Vec<Entry>) -> bool {
+    fn publish_keyword(&mut self, word: &str, files: &[Entry]) -> usize {
         self.asked.push((word.to_owned(), !self.refusing));
-        if !self.refusing {
-            self.keyword_files.push(files);
+        if self.refusing {
+            return 0;
         }
-        !self.refusing
+        let taken = if self.room == 0 { files.len() } else { files.len().min(self.room) };
+        self.keyword_files.push(files[..taken].to_vec());
+        taken
     }
 
     fn publish_source(&mut self, hash: [u8; 16], _: u64) -> bool {
@@ -97,6 +103,10 @@ impl Turns {
         self.shared = (0..count).map(|at| shared(hash(100 + at), &name(at), 10, true)).collect();
     }
 
+    fn given_the_node_takes_at_once(&mut self, files: usize) {
+        self.node.room = files;
+    }
+
     fn given_the_turns_passed(&mut self, turns: u32) {
         self.when_the_turns_pass(turns);
     }
@@ -106,7 +116,11 @@ impl Turns {
     }
 
     fn given_a_day_passed(&mut self) {
-        self.now += kad_publisher::KEYWORD_EVERY;
+        self.given_time_passed(kad_publisher::KEYWORD_EVERY);
+    }
+
+    fn given_time_passed(&mut self, time: Duration) {
+        self.now += time;
     }
 
     // A turn starts a publish of each kind, two seconds apart.
@@ -118,8 +132,27 @@ impl Turns {
         }
     }
 
+    // As the engine does, with the keywords kept from one turn to the next.
+    fn when_the_turns_pass_on_a_snapshot(&mut self, turns: u32) {
+        let snapshot: Arc<[Shared]> = Arc::from(self.shared.clone());
+        for _ in 0..turns {
+            self.publisher.tick_snapshot(&mut self.node, &snapshot, None, self.now);
+            self.now += Duration::from_secs(2);
+        }
+    }
+
+    fn then_keyword_publishes_started(&self, count: usize) {
+        assert_eq!(self.node.keyword_files.len(), count);
+    }
+
     fn then_the_node_was_asked_for(&self, asked: &[(String, bool)]) {
         assert_eq!(self.node.asked, asked);
+    }
+
+    fn then_the_keywords_asked_for_are(&self, words: &[&str]) {
+        let asked: Vec<&str> = self.node.asked.iter().map(|(what, _)| what.as_str()).collect();
+        let keywords: Vec<&str> = asked.into_iter().filter(|what| what.len() < 32).collect();
+        assert_eq!(keywords, words);
     }
 
     // The files are named after their place among the shared ones, which wraps around.
@@ -211,4 +244,69 @@ fn should_rotate_the_files_of_a_keyword_with_more_than_its_share() {
 
     turns.then_the_keyword_carried_the_files(0, 0, kad_publisher::FILES_PER_KEYWORD);
     turns.then_the_keyword_carried_the_files(1, kad_publisher::FILES_PER_KEYWORD, kad_publisher::FILES_PER_KEYWORD);
+}
+
+#[test]
+fn should_publish_at_the_next_turns_the_files_of_a_keyword_the_node_did_not_take() {
+    let mut turns = Turns::new();
+    turns.given_files_with_one_keyword(150);
+    turns.given_the_node_takes_at_once(63);
+
+    turns.when_the_turns_pass(5);
+
+    turns.then_keyword_publishes_started(3);
+    turns.then_the_keyword_carried_the_files(0, 0, 63);
+    turns.then_the_keyword_carried_the_files(1, 63, 63);
+    turns.then_the_keyword_carried_the_files(2, 126, 24);
+}
+
+#[test]
+fn should_publish_from_a_snapshot_the_files_of_a_keyword_the_node_did_not_take() {
+    let mut turns = Turns::new();
+    turns.given_files_with_one_keyword(150);
+    turns.given_the_node_takes_at_once(63);
+
+    turns.when_the_turns_pass_on_a_snapshot(5);
+
+    turns.then_keyword_publishes_started(3);
+    turns.then_the_keyword_carried_the_files(0, 0, 63);
+    turns.then_the_keyword_carried_the_files(1, 63, 63);
+    turns.then_the_keyword_carried_the_files(2, 126, 24);
+}
+
+#[test]
+fn should_publish_no_more_than_its_share_of_a_keyword_in_several_publishes() {
+    let mut turns = Turns::new();
+    turns.given_files_with_one_keyword(kad_publisher::FILES_PER_KEYWORD + 10);
+    turns.given_the_node_takes_at_once(100);
+
+    turns.when_the_turns_pass(5);
+
+    turns.then_keyword_publishes_started(2);
+    turns.then_the_keyword_carried_the_files(1, 100, kad_publisher::FILES_PER_KEYWORD - 100);
+}
+
+#[test]
+fn should_publish_the_other_keywords_before_the_files_one_has_left() {
+    let mut turns = Turns::new();
+    turns.given_the_node_takes_at_once(1);
+
+    turns.when_the_turns_pass_on_a_snapshot(5);
+
+    turns.then_the_keywords_asked_for_are(&["great", "movie", "song", "great"]);
+}
+
+// Nodes forget a file a day after they got it: the files that went out first are due again first.
+#[test]
+fn should_count_the_rest_of_a_keyword_from_the_first_of_its_publishes() {
+    let mut turns = Turns::new();
+    turns.given_files_with_one_keyword(100);
+    turns.given_the_node_takes_at_once(50);
+    turns.given_the_turns_passed(2);
+    turns.given_time_passed(kad_publisher::KEYWORD_EVERY - Duration::from_secs(4));
+
+    turns.when_the_turns_pass(1);
+
+    turns.then_keyword_publishes_started(3);
+    turns.then_the_keyword_carried_the_files(2, 0, 50);
 }

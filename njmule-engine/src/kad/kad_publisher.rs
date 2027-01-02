@@ -22,7 +22,7 @@ use crate::protocol::tag::{Tag, TagName, file_tag, media_tags};
 pub const KEYWORD_EVERY: Duration = Duration::from_secs(24 * 3600);
 pub const SOURCE_EVERY: Duration = Duration::from_secs(5 * 3600);
 pub const NOTE_EVERY: Duration = Duration::from_secs(24 * 3600);
-/// Files published under one keyword at most.
+/// Files published under one keyword a day at most.
 pub const FILES_PER_KEYWORD: usize = 150;
 
 const START_EVERY: Duration = Duration::from_secs(2);
@@ -67,8 +67,8 @@ pub trait Node {
 
     fn running_note_publishes(&self) -> usize;
 
-    /// Starts publishing `files` under `word`; false when it cannot now.
-    fn publish_keyword(&mut self, word: &str, files: Vec<Entry>) -> bool;
+    /// Starts publishing the first of `files` under `word`, and tells how many; none when it cannot now.
+    fn publish_keyword(&mut self, word: &str, files: &[Entry]) -> usize;
 
     /// Starts publishing us as a source of a file; false when it cannot now.
     fn publish_source(&mut self, hash: [u8; 16], size: u64) -> bool;
@@ -121,11 +121,52 @@ struct KeywordCache {
     next_ready: Option<Instant>,
 }
 
+/// How far the files of each keyword are published. A keyword has its share of them published a day, in as many
+/// publishes as the nodes need to take them.
+#[derive(Debug, Default)]
+struct KeywordRounds {
+    // When the last whole share began to go out.
+    done: HashMap<String, Instant>,
+    // The file each keyword starts with at its next publish.
+    start: HashMap<String, usize>,
+    // Of the shares partly out: when they began to go out, and the files left.
+    open: HashMap<String, (Instant, usize)>,
+}
+
+impl KeywordRounds {
+    /// When `word` is due again; none when it is now.
+    fn rests_until(&self, word: &str, now: Instant) -> Option<Instant> {
+        self.done.get(word)?.checked_add(KEYWORD_EVERY).filter(|ready| now < *ready)
+    }
+
+    /// The first of the `files` files of `word` to publish now, and how many.
+    fn next(&self, word: &str, files: usize) -> (usize, usize) {
+        let start = self.start.get(word).copied().unwrap_or(0).checked_rem(files).unwrap_or(0);
+        let left = self.open.get(word).map_or(FILES_PER_KEYWORD, |(_, left)| *left);
+        (start, files.min(left))
+    }
+
+    /// The node took `taken` of the files [`Self::next`] gave. Nodes forget a file a day after they got it: the day is
+    /// counted from the first publish of the share.
+    fn published(&mut self, word: &str, files: usize, taken: usize, now: Instant) {
+        if taken == 0 {
+            return;
+        }
+        let (start, offered) = self.next(word, files);
+        self.start.insert(word.to_owned(), start.saturating_add(taken).checked_rem(files).unwrap_or(0));
+        let since = self.open.remove(word).map_or(now, |(since, _)| since);
+        let left = offered.saturating_sub(taken);
+        if left == 0 {
+            self.done.insert(word.to_owned(), since);
+        } else {
+            self.open.insert(word.to_owned(), (since, left));
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub struct KadPublisher {
-    keyword_done: HashMap<String, Instant>,
-    // Where the files of a keyword with more than its share start at its next publish.
-    keyword_start: HashMap<String, usize>,
+    keyword_rounds: KeywordRounds,
     source_done: HashMap<[u8; 16], Instant>,
     // Our comment on a file as last published, and when.
     note_done: HashMap<[u8; 16], (FileComment, Instant)>,
@@ -260,33 +301,25 @@ impl KadPublisher {
             let Some((word, indices)) = cache.by_keyword.get_index(at) else {
                 continue;
             };
-            if let Some(done) = self.keyword_done.get(word)
-                && now.saturating_duration_since(*done) < KEYWORD_EVERY
-            {
-                if let Some(ready) = done.checked_add(KEYWORD_EVERY) {
-                    earliest = Some(earliest.map_or(ready, |best| best.min(ready)));
-                }
+            if let Some(ready) = self.keyword_rounds.rests_until(word, now) {
+                earliest = Some(earliest.map_or(ready, |best| best.min(ready)));
                 continue;
             }
             self.last_keyword = Some(word.clone());
             if indices.is_empty() {
                 return;
             }
-            let start = self.keyword_start.get(word).copied().unwrap_or(0).checked_rem(indices.len()).unwrap_or(0);
+            let (start, count) = self.keyword_rounds.next(word, indices.len());
             let entries: Vec<Entry> = indices
                 .iter()
                 .cycle()
                 .skip(start)
-                .take(indices.len().min(FILES_PER_KEYWORD))
+                .take(count)
                 .filter_map(|&index| shared.get(index))
                 .map(|file| Entry { id: UInt128::from_big_endian(file.hash), tags: tags(file) })
                 .collect();
-            let published = entries.len();
-            if node.publish_keyword(word, entries) {
-                self.keyword_done.insert(word.clone(), now);
-                self.keyword_start
-                    .insert(word.clone(), start.saturating_add(published).checked_rem(indices.len()).unwrap_or(0));
-            }
+            let taken = node.publish_keyword(word, &entries);
+            self.keyword_rounds.published(word, indices.len(), taken, now);
             cache.next_ready = None;
             return;
         }
@@ -331,7 +364,7 @@ impl KadPublisher {
         }
     }
 
-    // A keyword with more files than its share publishes the next ones each time, round the list.
+    // A keyword with more files than go out at once publishes the next ones each time, round the list.
     fn publish_one_keyword(&mut self, node: &mut dyn Node, shared: &[Shared], now: Instant) {
         let mut by_keyword: IndexMap<String, Vec<&Shared>> = IndexMap::new();
         for file in shared.iter().filter(|file| file.complete) {
@@ -342,27 +375,23 @@ impl KadPublisher {
         let words: Vec<&String> = by_keyword.keys().collect();
         let last = self.last_keyword.as_ref().and_then(|last| words.iter().position(|word| *word == last));
         for word in turned(&words, last) {
-            if self.keyword_done.get(*word).is_some_and(|done| now.saturating_duration_since(*done) < KEYWORD_EVERY) {
+            if self.keyword_rounds.rests_until(word, now).is_some() {
                 continue;
             }
             self.last_keyword = Some((*word).clone());
             let Some(all) = by_keyword.get(*word).filter(|all| !all.is_empty()) else {
                 return;
             };
-            let start = self.keyword_start.get(*word).copied().unwrap_or(0).checked_rem(all.len()).unwrap_or(0);
+            let (start, count) = self.keyword_rounds.next(word, all.len());
             let entries: Vec<Entry> = all
                 .iter()
                 .cycle()
                 .skip(start)
-                .take(all.len().min(FILES_PER_KEYWORD))
+                .take(count)
                 .map(|file| Entry { id: UInt128::from_big_endian(file.hash), tags: tags(file) })
                 .collect();
-            let published = entries.len();
-            if node.publish_keyword(word, entries) {
-                self.keyword_done.insert((*word).clone(), now);
-                self.keyword_start
-                    .insert((*word).clone(), start.saturating_add(published).checked_rem(all.len()).unwrap_or(0));
-            }
+            let taken = node.publish_keyword(word, &entries);
+            self.keyword_rounds.published(word, all.len(), taken, now);
             return;
         }
     }

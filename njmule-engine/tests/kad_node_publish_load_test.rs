@@ -40,7 +40,7 @@ impl PublishLoad {
 
     fn given_a_keyword_publish_whose_node_reports_the_load(&mut self, load: u8) {
         let target = keywords::id(WORD);
-        assert!(self.node.publish_keyword(WORD, vec![file()]));
+        assert_eq!(self.node.publish_keyword(WORD, &[file()]), 1);
         let answer = Answer { target, contacts: Vec::new() };
         self.node.received(PEER, PORT, &answer.encode().unwrap(), 0, 0);
         self.seconds(4);
@@ -57,7 +57,7 @@ impl PublishLoad {
 
     fn when_the_keyword_is_published_again_after(&mut self, wait: Duration) {
         self.lab.advance(wait);
-        self.started = self.node.publish_keyword(WORD, vec![file()]);
+        self.started = self.node.publish_keyword(WORD, &[file()]) > 0;
     }
 
     fn then_the_publish_started(&self, started: bool) {

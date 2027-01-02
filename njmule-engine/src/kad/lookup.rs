@@ -153,6 +153,8 @@ pub struct Lookup {
     disputed: HashSet<UInt128>,
     last_answer: Instant,
     answers: u32,
+    // By address and port: the packets of our publish each node said it stored.
+    stored: HashMap<(u32, u16), usize>,
     load_sum: u64,
     loads: u64,
     re_asked: Option<Contact>,
@@ -181,6 +183,7 @@ impl Lookup {
             disputed: HashSet::new(),
             last_answer: now,
             answers: 0,
+            stored: HashMap::new(),
             load_sum: 0,
             loads: 0,
             re_asked: None,
@@ -212,7 +215,7 @@ impl Lookup {
         self.requested_ips.contains(&ip)
     }
 
-    /// Values (search results or publish answers) received so far.
+    /// Values (search results, or nodes that stored our publish) received so far.
     pub fn answers(&self) -> u32 {
         self.answers
     }
@@ -373,6 +376,16 @@ impl Lookup {
         } else if !self.from_table.contains(&distance) {
             self.disputed.insert(distance);
             self.possible.remove(&distance);
+        }
+    }
+
+    /// The node at `ip:port` stored one of the `packets` our publish sends each node. It counts as a value once it
+    /// stored them all: where one was lost, another node is to have its files.
+    pub fn stored(&mut self, ip: u32, port: u16, packets: usize, now: Instant) {
+        let stored = self.stored.entry((ip, port)).or_default();
+        *stored = stored.saturating_add(1);
+        if *stored == packets {
+            self.value_received(1, now);
         }
     }
 

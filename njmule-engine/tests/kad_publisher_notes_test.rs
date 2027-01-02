@@ -60,8 +60,8 @@ impl Node for NotesNode {
         self.running
     }
 
-    fn publish_keyword(&mut self, _: &str, _: Vec<Entry>) -> bool {
-        false
+    fn publish_keyword(&mut self, _: &str, _: &[Entry]) -> usize {
+        0
     }
 
     fn publish_source(&mut self, _: [u8; 16], _: u64) -> bool {

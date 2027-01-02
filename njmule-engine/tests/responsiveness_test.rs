@@ -576,9 +576,9 @@ impl Node for FakeKadNode {
         0
     }
 
-    fn publish_keyword(&mut self, word: &str, files: Vec<Entry>) -> bool {
-        self.keywords.insert(word.to_owned(), files);
-        true
+    fn publish_keyword(&mut self, word: &str, files: &[Entry]) -> usize {
+        self.keywords.insert(word.to_owned(), files.to_vec());
+        files.len()
     }
 
     fn publish_source(&mut self, hash: [u8; 16], _: u64) -> bool {
@@ -983,8 +983,8 @@ impl Node for FlexibleKadNode {
         0
     }
 
-    fn publish_keyword(&mut self, _: &str, _: Vec<Entry>) -> bool {
-        true
+    fn publish_keyword(&mut self, _: &str, files: &[Entry]) -> usize {
+        files.len()
     }
 
     fn publish_source(&mut self, hash: [u8; 16], _: u64) -> bool {

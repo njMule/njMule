@@ -84,6 +84,24 @@ impl Stopping {
         self.lookup().value_received(values, clock);
     }
 
+    fn given_nodes_stored_all_packets(&mut self, nodes: u64, packets: usize) {
+        let clock = self.clock;
+        for node in 1..=nodes {
+            for _ in 0..packets {
+                self.lookup().stored(ip(node), PORT, packets, clock);
+            }
+        }
+    }
+
+    fn given_nodes_stored_all_packets_but_one(&mut self, nodes: u64, packets: usize) {
+        let clock = self.clock;
+        for node in 1..=nodes {
+            for _ in 1..packets {
+                self.lookup().stored(ip(node), PORT, packets, clock);
+            }
+        }
+    }
+
     fn given_the_closest_node_answered_with_closer_contacts(&mut self) {
         let closer = Contact {
             id: self.target,
@@ -212,6 +230,40 @@ fn should_end_fifteen_seconds_after_it_has_all_it_wants() {
     stopping.when_seconds_pass(1);
 
     stopping.then_it_has_ended();
+}
+
+#[test]
+fn should_go_on_publishing_while_fewer_than_ten_nodes_stored_every_packet() {
+    let mut stopping = Stopping::new();
+    stopping.given_a_search_with_silent_nodes(Kind::StoreKeyword, 80);
+    stopping.given_nodes_stored_all_packets(9, 3);
+
+    stopping.when_seconds_pass(25);
+
+    stopping.then_it_still_sends();
+}
+
+#[test]
+fn should_go_on_publishing_while_the_nodes_miss_a_packet() {
+    let mut stopping = Stopping::new();
+    stopping.given_a_search_with_silent_nodes(Kind::StoreKeyword, 80);
+    stopping.given_nodes_stored_all_packets_but_one(20, 3);
+
+    stopping.when_seconds_pass(25);
+
+    stopping.then_it_still_sends();
+}
+
+#[test]
+fn should_stop_publishing_once_ten_nodes_stored_every_packet() {
+    let mut stopping = Stopping::new();
+    stopping.given_a_search_with_silent_nodes(Kind::StoreKeyword, 80);
+    stopping.given_nodes_stored_all_packets(10, 3);
+
+    stopping.when_seconds_pass(14);
+
+    stopping.then_it_sent_nothing_more();
+    stopping.then_it_runs();
 }
 
 #[test]
