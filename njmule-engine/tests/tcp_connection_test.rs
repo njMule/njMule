@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use njmule_engine::net::routes::Routes;
 use njmule_engine::net::tcp_connection::{FrameReader, FrameWriter, Handler, TcpConnection, read_packet, write_packet};
-use njmule_engine::net::tcp_connector;
+use njmule_engine::net::tcp_connector::{self, MAX_CLIENT_PADDING};
 use njmule_engine::net::tcp_listener::TcpListener;
 use njmule_engine::protocol::crypt::stream_obfuscation;
 use njmule_engine::protocol::packet::{Packet, frame_limits, protocol};
@@ -119,7 +119,9 @@ fn guard() -> Arc<ConnectionGuard> {
 async fn echo(allow_plain: bool) -> TcpListener {
     TcpListener::open(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)), guard(), move |stream, permit| {
         tokio::spawn(async move {
-            if let Ok(connection) = tcp_connector::accept(stream, OWN_HASH, allow_plain, TIMEOUT, &mut random()).await {
+            if let Ok(connection) =
+                tcp_connector::accept(stream, OWN_HASH, allow_plain, TIMEOUT, &mut random(), MAX_CLIENT_PADDING).await
+            {
                 connection
                     .into_tcp_connection(frame_limits::client_handshake)
                     .start(Echoing(Mutex::new(Some(permit))), Box::new(Ok));

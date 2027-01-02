@@ -36,7 +36,8 @@ pub const SYNC: u32 = 0x835E_6FC4;
 /// The only method: plain obfuscation.
 pub const METHOD_OBFUSCATION: u8 = 0;
 
-const MAX_SERVER_PADDING: u8 = 15;
+/// The padding servers take at most, in a handshake of theirs or in our answer as they test our port.
+pub const MAX_SERVER_PADDING: u8 = 15;
 // <sync><methods supported><method preferred><padding length>
 const NEGOTIATION_HEADER: usize = 7;
 // <sync><method selected><padding length>
