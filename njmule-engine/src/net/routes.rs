@@ -76,6 +76,8 @@ impl Routes {
         let old = match socks5::open(&proxy, local, ASKING).await {
             Ok(_) => false,
             Err(Socks5Error::NotVersion5) => true,
+            // Likely, not known: asked again the next time.
+            Err(Socks5Error::Unanswered) => return true,
             // It may answer the next time.
             Err(_) => return false,
         };

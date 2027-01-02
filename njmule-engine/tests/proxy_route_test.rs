@@ -83,9 +83,9 @@ fn socks5(login: Login, seen: &Seen) -> SocketAddr {
     address
 }
 
-// A SOCKS 4 proxy, which answers a SOCKS 5 greeting in version 0: a client may then go on in version 4, or leave and
-// ask again on a new connection, as ours does.
-fn socks4(seen: &Seen) -> SocketAddr {
+// A SOCKS 4 proxy, which answers a SOCKS 5 greeting in version 0, unless it hangs up on it: a client may then go on in
+// version 4, or leave and ask again on a new connection, as ours does.
+fn socks4(seen: &Seen, hangs_up: bool) -> SocketAddr {
     let server = listen();
     let address = server.local_addr().unwrap();
     let seen = Arc::clone(seen);
@@ -101,6 +101,9 @@ fn socks4(seen: &Seen) -> SocketAddr {
                 if first[0] == 5 {
                     let count = usize::from(byte(&mut client));
                     bytes(&mut client, count);
+                    if hangs_up {
+                        return;
+                    }
                     let _ = client.write_all(&[0, 91]);
                     let mut next = [0];
                     if client.read_exact(&mut next).is_err() || next[0] != 4 {
@@ -203,12 +206,14 @@ async fn should_connect_through_a_socks_proxy_that_prefers_a_login_when_the_sett
 
 #[tokio::test]
 async fn should_connect_through_a_socks4_proxy() {
-    let seen = Seen::default();
-    let routes = routes(ProxyType::Socks, socks4(&seen), "", "");
+    for hangs_up in [false, true] {
+        let seen = Seen::default();
+        let routes = routes(ProxyType::Socks, socks4(&seen, hangs_up), "", "");
 
-    let target = connection_to_a_target_through(&routes).await;
+        let target = connection_to_a_target_through(&routes).await;
 
-    assert_eq!(*seen.lock().unwrap(), [format!("connect4 {target}")]);
+        assert_eq!(*seen.lock().unwrap(), [format!("connect4 {target}")], "hangs up: {hangs_up}");
+    }
 }
 
 #[tokio::test]

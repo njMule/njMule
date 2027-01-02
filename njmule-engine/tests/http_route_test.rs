@@ -45,8 +45,9 @@ async fn should_start_no_client_while_the_chosen_interface_is_gone() {
     assert!(failure.to_string().contains("wg0"), "{failure}");
 }
 
-// A SOCKS 4a proxy that answers every web request itself, and tells the hosts it was asked for.
-fn given_a_socks4_proxy_that_answers() -> (ProxySettings, Arc<Mutex<Vec<String>>>) {
+// A SOCKS 4a proxy that answers every web request itself, and tells the hosts it was asked for. It refuses version 5 in
+// version 0, or hangs up on it.
+fn given_a_socks4_proxy_that_answers(hangs_up: bool) -> (ProxySettings, Arc<Mutex<Vec<String>>>) {
     let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let port = server.local_addr().unwrap().port();
     let asked = Arc::new(Mutex::new(Vec::new()));
@@ -62,7 +63,9 @@ fn given_a_socks4_proxy_that_answers() -> (ProxySettings, Arc<Mutex<Vec<String>>
                 // The whole greeting is read: closing on the rest of it would reset the connection.
                 let mut methods = [0; 2];
                 client.read_exact(&mut methods).unwrap();
-                client.write_all(&[0, 91]).unwrap();
+                if !hangs_up {
+                    client.write_all(&[0, 91]).unwrap();
+                }
                 continue;
             }
             let mut head = [0; 7];
@@ -95,8 +98,8 @@ fn until_zero(client: &mut TcpStream) -> String {
 
 #[tokio::test]
 async fn should_reach_a_web_server_through_a_socks4_proxy_that_looks_its_name_up() {
-    for host in ["lists.example.test", "198.51.100.7"] {
-        let (proxy, asked) = given_a_socks4_proxy_that_answers();
+    for (host, hangs_up) in [("lists.example.test", false), ("198.51.100.7", false), ("lists.example.test", true)] {
+        let (proxy, asked) = given_a_socks4_proxy_that_answers(hangs_up);
         let routes = Routes::new(move || proxy.clone(), || Binding::Any);
 
         let answer = http_route::client(&routes).await.unwrap().get(format!("http://{host}/")).send().await.unwrap();
@@ -108,7 +111,7 @@ async fn should_reach_a_web_server_through_a_socks4_proxy_that_looks_its_name_up
 
 #[tokio::test]
 async fn should_connect_to_a_named_host_through_a_socks4_proxy() {
-    let (proxy, asked) = given_a_socks4_proxy_that_answers();
+    let (proxy, asked) = given_a_socks4_proxy_that_answers(false);
     let routes = Routes::new(move || proxy.clone(), || Binding::Any);
 
     tcp_connector::open_host("mail.example.test", 25, Duration::from_secs(5), &routes).await.unwrap();

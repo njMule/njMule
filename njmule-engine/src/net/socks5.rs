@@ -49,6 +49,9 @@ const REPLIES: [&str; 9] = [
 pub enum Socks5Error {
     /// The proxy answered in another SOCKS version, or in none.
     NotVersion5,
+    /// The proxy hung up on our greeting without a word, as some of version 4 alone do, and as any may when in trouble:
+    /// worth another try in version 4, but no proof of it.
+    Unanswered,
     /// The proxy will not do it: it wants another login, or refuses the command.
     Unsupported(String),
     Io(io::Error),
@@ -58,6 +61,7 @@ impl fmt::Display for Socks5Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotVersion5 => f.write_str("the proxy speaks no SOCKS5"),
+            Self::Unanswered => f.write_str("the proxy hung up without an answer"),
             Self::Unsupported(reason) => f.write_str(reason),
             Self::Io(e) => write!(f, "{e}"),
         }
@@ -131,12 +135,14 @@ async fn log_in(stream: &mut TcpStream, proxy: &ProxySettings) -> Result<(), Soc
     let login = !proxy.user.is_empty();
     let greeting: &[u8] = if login { &[VERSION, 2, NO_LOGIN, USER_AND_PASSWORD] } else { &[VERSION, 1, NO_LOGIN] };
     stream.write_all(greeting).await?;
-    let mut answer = [0; 2];
-    stream.read_exact(&mut answer).await?;
-    let [version, method] = answer;
+    let version = stream.read_u8().await.map_err(|e| match e.kind() {
+        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset => Socks5Error::Unanswered,
+        _ => e.into(),
+    })?;
     if version != VERSION {
         return Err(Socks5Error::NotVersion5);
     }
+    let method = stream.read_u8().await?;
     if method == NO_LOGIN {
         return Ok(());
     }

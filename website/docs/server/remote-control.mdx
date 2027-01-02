@@ -188,9 +188,10 @@ indexer and a download client in Sonarr and Radarr over eD2K/Kad (without BitTor
 - **Download client (qBittorrent v2 subset)**: point Sonarr/Radarr at `http://<host>:4711` with
   your `api-token` as the password. Endpoints under `/api/v2/*` represent eD2K downloads using
   40-hex zero-padded MD4 info hashes and synthetic magnet URIs.
-- **Indexer (Torznab)**: add a custom Torznab indexer at `http://<host>:4711/torznab/api` with your
-  `api-token` as the API key. Searches run live against eD2K/Kad and wait `arr.searchWaitSeconds`
-  (default 15 s) before returning the RSS XML feed.
+- **Indexer (Torznab)**: add a custom Torznab indexer with `http://<host>:4711/torznab` as the URL,
+  `/api` as the API path (Sonarr and Radarr have it already) and your `api-token` as the API key.
+  Searches run live against eD2K/Kad and wait `arr.searchWaitSeconds` (default 15 s) before
+  returning the RSS XML feed.
 
 The other way round, njMule reads what your Sonarr and Radarr miss once you set their addresses and API keys
 (`arr.sonarrUrl`, `arr.sonarrApiKey`, `arr.radarrUrl`, `arr.radarrApiKey`), and suggests searches for it:

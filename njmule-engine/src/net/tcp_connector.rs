@@ -155,7 +155,7 @@ async fn through_socks(
             Ok(stream)
         }
         // A SOCKS4 proxy, asked again in its own version on a new connection.
-        Err(Socks5Error::NotVersion5) => {
+        Err(Socks5Error::NotVersion5 | Socks5Error::Unanswered) => {
             let mut stream = socks5::connect_to_proxy(proxy, local, limit).await?;
             within(limit, socks5::connect4(&mut stream, &target)).await?;
             Ok(stream)

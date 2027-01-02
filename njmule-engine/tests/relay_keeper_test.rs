@@ -123,6 +123,20 @@ async fn should_hold_while_the_proxy_cannot_be_reached() {
     assert_eq!(seen.last_route(), "held");
 }
 
+// A SOCKS 5 proxy in trouble does so too: nothing may go past it.
+#[tokio::test]
+async fn should_hold_while_the_proxy_hangs_up_without_an_answer() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || listener.incoming().for_each(drop));
+    let seen = Seen::default();
+
+    let _keeper = seen.keep(socks(port));
+
+    eventually(|| seen.logged("WARNING Test UDP is held until the SOCKS5 proxy answers")).await;
+    assert_eq!(seen.last_route(), "held");
+}
+
 #[tokio::test]
 async fn should_ask_for_another_relay_when_the_proxy_ends_its_own() {
     let proxy = FakeSocks5Proxy::start();
