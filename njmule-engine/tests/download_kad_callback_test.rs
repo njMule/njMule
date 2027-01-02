@@ -125,6 +125,22 @@ async fn should_ask_a_source_behind_a_buddy_again_over_udp_through_the_buddy() {
 }
 
 #[tokio::test]
+async fn should_ask_a_source_through_its_buddy_once_that_takes_requests_again() {
+    let mut callbacks = KadCallbacks::new().await;
+    callbacks.given_the_manager_asking_again_over_udp();
+    callbacks.given_a_download_that_kad_searches().await;
+    callbacks.given_kad_found(callbacks.behind_a_buddy(PEER)).await;
+    callbacks.given_the_source_called_back_and_queued_us_at(5).await;
+    callbacks.given_the_buddies_take_requests(false);
+    callbacks.when_time_passes(REASK_INTERVAL - Duration::from_secs(60));
+    callbacks.then_no_buddy_is_asked_within(Duration::from_secs(3)).await;
+
+    callbacks.given_the_buddies_take_requests(true);
+
+    callbacks.then_the_buddy_is_asked_again_over_udp_for_the_file().await;
+}
+
+#[tokio::test]
 async fn should_not_ask_a_source_to_call_back_when_it_answered_through_its_buddy() {
     let mut callbacks = KadCallbacks::new().await;
     callbacks.given_the_manager_asking_again_over_udp();
@@ -165,6 +181,10 @@ impl KadCallbacks {
     // Re-asks over UDP go through Kad's port, which runs in every scenario here.
     fn given_the_manager_asking_again_over_udp(&self) {
         assert!(self.downloads.engine.lock().unwrap().kad_running);
+    }
+
+    fn given_the_buddies_take_requests(&self, take: bool) {
+        self.downloads.engine.lock().unwrap().kad_relays_full = !take;
     }
 
     async fn given_a_download_that_kad_searches(&self) {
@@ -287,6 +307,11 @@ impl KadCallbacks {
         assert_eq!((told[0].source.low_id, told[0].source.user_hash), (1, Some(PEER)));
         let buddy = BuddyRoute { ip: u32::from(BUDDY_IP), udp_port: 4672, id: BUDDY_ID };
         assert_eq!(told[0].route.buddy, Some(buddy));
+    }
+
+    async fn then_no_buddy_is_asked_within(&self, time: Duration) {
+        tokio::time::sleep(time).await;
+        assert!(self.run(|lab| lab.kad_sent()).await.is_empty());
     }
 
     async fn then_the_buddy_is_asked_again_over_udp_for_the_file(&self) {

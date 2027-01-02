@@ -966,7 +966,7 @@ const PRIORITY_KEYS: Record<Download['priority'], string> = {
             :download="importTarget"
             :platform="platform"
         />
-        <MassRenameDialog v-model:open="massRenaming" :items="chosen" target="downloads" />
+        <MassRenameDialog v-model:open="massRenaming" :items="chosen" :all="downloads" target="downloads" />
     </div>
 </template>
 

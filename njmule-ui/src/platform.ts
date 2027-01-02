@@ -41,6 +41,8 @@ export type ProgressState = 'running' | 'paused' | 'error';
 export interface Platform {
     /** Whether the interface runs in the desktop app's window. */
     readonly desktop: boolean;
+    /** Whether the window shows another computer's njMule, once it reached it. */
+    elsewhere(): boolean;
     /** Where the engine answers and how to prove this interface to it. */
     endpoint(): Promise<Endpoint>;
     /** A folder of the computer the engine runs on, chosen by the user; null when none is or none can be. */
@@ -110,6 +112,7 @@ export interface Platform {
 
 const browser: Platform = {
     desktop: false,
+    elsewhere: () => false,
     endpoint: async () =>
         // A development server may reach an engine with a token instead of a login session.
         import.meta.env.VITE_NJMULE_TOKEN

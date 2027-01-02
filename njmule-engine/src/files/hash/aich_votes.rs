@@ -47,6 +47,11 @@ impl AichVotes {
         self.trusted()
     }
 
+    /// How many hashes at least `networks` networks each announced.
+    pub fn announced_by(&self, networks: usize) -> usize {
+        self.signers.iter().filter(|(_, signers)| signers.len() >= networks).count()
+    }
+
     pub fn trusted(&self) -> Option<[u8; 20]> {
         let total: usize = self.signers.iter().map(|(_, networks)| networks.len()).sum();
         let mut most: Option<([u8; 20], usize)> = None;

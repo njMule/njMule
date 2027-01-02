@@ -1045,6 +1045,25 @@ impl Uploads {
         self.shared.lock().unwrap().remove(&self.file.as_ref().unwrap().hash);
     }
 
+    // In other blocks each time: one asked twice over a connection is sent once.
+    async fn given_the_client_received_the_whole_file_twice(&mut self) {
+        for (start, end) in [(0, 4000), (0, 2000), (2000, 4000)] {
+            self.when_the_client_asks_for_the_block(start, end).await;
+            self.then_the_client_receives_the_block(start, end).await;
+        }
+    }
+
+    async fn then_the_client_waits_for_its_turn_again(&mut self) {
+        let client = self.clients.get_mut(&self.client).unwrap();
+        let seen = client.until(protocol::EDONKEY, client::OUTOFPARTREQS).await;
+        assert!(!seen.iter().any(|packet| packet.opcode() == client::SENDINGPART), "{seen:?}");
+        client.until(protocol::EMULE, extended::QUEUERANKING).await;
+    }
+
+    async fn then_no_address_is_banned(&self) {
+        assert!(self.on_loop(|state| state.manager.bans(state.now())).await.is_empty());
+    }
+
     async fn when_the_client_asks_for_the_block(&mut self, start: u64, end: u64) {
         let file = self.file.as_ref().unwrap().hash;
         let client = self.clients.get_mut(&self.client).unwrap();
@@ -2357,6 +2376,21 @@ async fn should_read_a_block_where_its_file_went() {
     uploads.when_the_client_asks_for_the_block(0, 1000).await;
 
     uploads.then_the_client_receives_the_block(0, 1000).await;
+}
+
+#[tokio::test]
+async fn should_end_the_slot_of_a_client_that_asks_for_a_part_a_third_time_without_banning_its_address() {
+    let mut uploads = Uploads::new();
+    uploads.given_the_shared_file("again.txt", 4000, 12);
+    uploads.given_the_uploads_started().await;
+    uploads.client = 1;
+    uploads.given_the_client_got_a_slot(1).await;
+    uploads.given_the_client_received_the_whole_file_twice().await;
+
+    uploads.when_the_client_asks_for_the_block(0, 1000).await;
+
+    uploads.then_the_client_waits_for_its_turn_again().await;
+    uploads.then_no_address_is_banned().await;
 }
 
 #[tokio::test]

@@ -135,6 +135,23 @@ paths:
           $ref: "#/components/responses/BadRequest"
         default:
           $ref: "#/components/responses/Error"
+  /mcp/command:
+    get:
+      operationId: getMcpCommand
+      tags: [engine]
+      summary: The command an MCP client on the engine's computer starts to reach this njMule.
+      description: >-
+        For the configuration of clients that start a local program; the others use `POST /mcp` of the web interface
+        with the API token.
+      responses:
+        "200":
+          description: The command.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/McpCommand"
+        default:
+          $ref: "#/components/responses/Error"
   /preferences:
     get:
       operationId: getPreferences
@@ -1137,6 +1154,10 @@ paths:
       operationId: streamDownloadPreview
       tags: [downloads]
       summary: Streams the download's media bytes over HTTP with byte-range support for preview players.
+      description: >-
+        The bytes of an unfinished download go out as they arrive, those that follow being downloaded first when
+        `download.seeking` is on; the stream breaks off when the next ones take more than 60 seconds. With it off, a
+        range ends at the first missing byte. 503 means that the first byte asked for has not arrived.
       parameters:
         - name: token
           in: query
@@ -3409,6 +3430,17 @@ components:
               contentEncoding: base64
               minLength: 1
               description: The content of the file, in Base64.
+    McpCommand:
+      type: object
+      required: [command, args]
+      properties:
+        command:
+          type: string
+          description: The njMule executable.
+        args:
+          type: array
+          items:
+            type: string
     Limits:
       type: object
       description: Speed limits in KiB/s; 0 is unlimited.

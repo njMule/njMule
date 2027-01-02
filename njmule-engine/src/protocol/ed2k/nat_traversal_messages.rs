@@ -120,6 +120,9 @@ pub struct Rendezvous {
 }
 
 impl Rendezvous {
+    /// The most bytes of a request through a buddy.
+    pub const THROUGH_BUDDY_SIZE: u32 = 16 + 16 + 1 + 16 + 1 + 16 + 4 + 2 + 1;
+
     /// The request to the target's buddy `buddy_id`, as a re-ask through it with a zero file hash.
     pub fn encode_through_buddy(&self, buddy_id: &[u8; 16]) -> Packet {
         let mut out = PacketWriter::new();

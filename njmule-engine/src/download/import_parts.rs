@@ -73,14 +73,24 @@ pub struct ImportPartsReport {
     pub discovered_hash_set: Option<Vec<[u8; 16]>>,
 }
 
+/// What became of a part offered to a download.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartTaken {
+    Written,
+    /// The download got it meanwhile.
+    AlreadyThere,
+    /// The download takes no more parts.
+    Refused,
+}
+
 /// Reads `source_path` part-by-part, verifies each missing part of `target` with MD4, and invokes
-/// `on_match` for every verified part. Safe to run on a blocking worker thread; honours `cancel`.
+/// `on_match` for every verified part, until one is refused. Safe to run on a blocking worker thread; honours `cancel`.
 pub fn scan_matching_parts(
     source_path: &Path,
     target: &ImportPartsTarget,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(ImportProgress),
-    mut on_match: impl FnMut(VerifiedPart) -> Result<(), String>,
+    mut on_match: impl FnMut(VerifiedPart) -> PartTaken,
 ) -> Result<ImportPartsReport, String> {
     let mut file = File::open(source_path).map_err(|e| format!("cannot open source file: {e}"))?;
     let source_len = file.metadata().map_err(|e| format!("cannot stat source file: {e}"))?.len();
@@ -140,9 +150,14 @@ pub fn scan_matching_parts(
         file.read_exact(&mut buf).map_err(|e| format!("read failed for part {part}: {e}"))?;
         let actual = ed2k::md4(&buf);
         if actual == expected {
-            on_match(VerifiedPart { part, offset, data: buf })?;
-            imported_parts = imported_parts.saturating_add(1);
-            imported_bytes = imported_bytes.saturating_add(len as u64);
+            match on_match(VerifiedPart { part, offset, data: buf }) {
+                PartTaken::Written => {
+                    imported_parts = imported_parts.saturating_add(1);
+                    imported_bytes = imported_bytes.saturating_add(len as u64);
+                }
+                PartTaken::AlreadyThere => skipped_parts = skipped_parts.saturating_add(1),
+                PartTaken::Refused => return Err("the download takes no more parts".to_owned()),
+            }
         } else {
             skipped_parts = skipped_parts.saturating_add(1);
         }

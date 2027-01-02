@@ -373,12 +373,11 @@ impl PartFile {
         self.seek_target.filter(|target| now < target.expires).map(|target| (target.start, target.end))
     }
 
-    /// Whether every byte in the inclusive range `[start, end]` has already been written to disk.
-    pub fn is_range_available(&self, start: u64, end: u64) -> bool {
-        if self.size == 0 || start > end || end >= self.size {
-            return false;
-        }
-        self.missing_between(start, end.saturating_add(1)).is_empty()
+    /// How many bytes of the inclusive range `[start, end]` are on the disk before its first gap.
+    pub fn bytes_from(&self, start: u64, end: u64) -> u64 {
+        let end = end.saturating_add(1).min(self.size);
+        let gap = self.missing_between(start, end).first().map_or(end, |gap| gap.start);
+        gap.saturating_sub(start)
     }
 
     /// Whether the download takes the sources of other downloads that have nothing for them.

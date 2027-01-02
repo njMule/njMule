@@ -63,7 +63,7 @@ const rows = computed<[string, string][]>(() => mediaRows(info.value, t));
                     </template>
                 </dl>
                 <p v-else class="muted">{{ t('nj.media.none') }}</p>
-                <div class="dialog-actions">
+                <div class="dialog-buttons">
                     <DialogClose class="button">{{ t('IDS_FD_CLOSE') }}</DialogClose>
                 </div>
             </DialogContent>
@@ -97,11 +97,5 @@ const rows = computed<[string, string][]>(() => mediaRows(info.value, t));
     gap: 6px;
     margin: 0;
     color: var(--color-danger, #c62828);
-}
-
-.dialog-actions {
-    display: flex;
-    justify-content: flex-end;
-    margin-top: 4px;
 }
 </style>

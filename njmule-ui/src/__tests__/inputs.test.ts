@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
+import { DOH_RESOLVERS } from '../settings';
 import {
     convertRate,
     digit,
@@ -302,6 +303,12 @@ describe('inputs', () => {
     function whenTheWebHookIsChecked(url: string): void {
         valid = isWebhookUrl(url);
     }
+
+    it.each(DOH_RESOLVERS)('should offer $label at a bare address', ({ value }) => {
+        whenTheDohUrlIsChecked(value, true);
+        expect(valid).toBe(true);
+        expect(new URL(value).hostname).toMatch(/^[\d.]+$/);
+    });
 
     function whenTheDohUrlIsChecked(url: string, required: boolean): void {
         valid = isDohUrl(url, required);

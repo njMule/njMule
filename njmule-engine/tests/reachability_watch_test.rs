@@ -220,16 +220,15 @@ async fn should_reconnect_classic_server_with_relogin_backoff() {
     let preferences = Preferences::default();
     let t0 = Instant::now();
 
-    // Classic server without TCP_FIREWALL_RECHECK reconnects instead of sending 0x27.
+    // Classic server without TCP_FIREWALL_RECHECK gets a second login instead of 0x27.
     let mut notices = Vec::new();
     let mut ctx = make_ctx(&mut servers, &preferences, &routes, &mut notices);
     assert!(session.request_high_id_recheck_at("port test", false, t0, &mut ctx));
-    assert!(!session.is_connected(), "classic recheck drops live session to re-login");
+    assert!(session.is_connected() && session.is_recheck_pending());
 
-    // Re-login lands with LowID again (attempt #1) -> streak increases.
+    // The second login lands with LowID again (attempt #1) -> streak increases.
     let (tx, _rx) = mpsc::unbounded_channel();
     let mut ctx = make_ctx(&mut servers, &preferences, &routes, &mut notices);
-    // Drive the newly created attempt (number 1) into connected LowID state.
     session.handle(Outcome::Opened { attempt: 1, packets: tx, obfuscated: false }, &mut ctx);
     let low_reply = IdChange { client_id: 1000, server_flags: 0, reported_ip: 0 }.encode();
     session.handle(Outcome::Received { attempt: 1, packet: low_reply }, &mut ctx);

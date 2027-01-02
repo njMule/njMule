@@ -26,6 +26,8 @@ use crate::net::http_route;
 pub const DEFAULT_URL: &str = "http://127.0.0.1:8000";
 /// Default polling cadence.
 pub const POLL_INTERVAL: Duration = Duration::from_secs(60);
+/// The longest time between two polls of a Gluetun that does not answer.
+pub const MAX_PAUSE: Duration = Duration::from_secs(10 * 60);
 /// Per-request HTTP timeout.
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -316,6 +318,13 @@ fn sanitize_error(err: &reqwest::Error) -> String {
     }
 }
 
+/// How long to wait for the next poll after so many failed ones in a row: twice as long after each but the first, up to
+/// [`MAX_PAUSE`].
+pub fn pause_after(interval: Duration, failures: u32) -> Duration {
+    let times = 1u32.checked_shl(failures.saturating_sub(1)).unwrap_or(u32::MAX);
+    interval.saturating_mul(times).min(MAX_PAUSE.max(interval))
+}
+
 async fn run_loop(
     url: String,
     api_key: String,
@@ -336,18 +345,20 @@ async fn run_loop(
 
     let interval = poll_interval.max(Duration::from_secs(1));
     let mut last: Option<GluetunUpdate> = None;
+    let mut failures = 0u32;
 
     loop {
         if *stop_rx.borrow() {
             return;
         }
         let update = poll_once(&client, &url, &api_key).await;
+        failures = if update.error.is_some() { failures.saturating_add(1) } else { 0 };
         if last.as_ref() != Some(&update) {
             report(update.clone());
             last = Some(update);
         }
         tokio::select! {
-            _ = tokio::time::sleep(interval) => {}
+            _ = tokio::time::sleep(pause_after(interval, failures)) => {}
             changed = stop_rx.changed() => {
                 if changed.is_err() || *stop_rx.borrow() {
                     return;

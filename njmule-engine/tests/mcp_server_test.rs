@@ -147,6 +147,7 @@ async fn should_handle_json_rpc_lifecycle_and_protocol_errors() {
     let dir = tempfile::tempdir().unwrap();
     let engine = FakeEngine::new(dir.path());
     engine.fake.lock().unwrap().preferences.mcp_enabled = true;
+    engine.fake.lock().unwrap().preferences.mcp_read_only = false;
     let config = engine.dirs.config.clone();
     std::fs::create_dir_all(&config).unwrap();
     let token = api_token::load_or_create(&config).unwrap();
@@ -205,7 +206,7 @@ async fn should_handle_json_rpc_lifecycle_and_protocol_errors() {
     let list = json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list"}).to_string();
     let (status, _, body) = send_mcp(&router, Method::POST, Some(&token), false, None, None, &list).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), tool_definitions().len());
+    assert_eq!(body["result"]["tools"].as_array().unwrap().len(), tool_definitions(false).len());
 
     // Unknown method -> 404 + -32601.
     let unknown = json!({"jsonrpc": "2.0", "id": 5, "method": "no/such"}).to_string();
@@ -227,6 +228,7 @@ async fn should_execute_mcp_tools_with_pagination_search_and_confirm_guards() {
     {
         let mut fake = engine.fake.lock().unwrap();
         fake.preferences.mcp_enabled = true;
+        fake.preferences.mcp_read_only = false;
         fake.downloads = vec![
             sample_download(0x11, "alpha.mkv"),
             sample_download(0x22, "beta.mkv"),
@@ -320,6 +322,7 @@ async fn should_execute_mcp_tools_with_pagination_search_and_confirm_guards() {
         complete_sources: Some(9),
         file_type: Some("Pro".to_owned()),
         aich_hash: None,
+        aich_disputed: false,
         media: Media::default(),
         names: Vec::new(),
         spam_rating: 0,

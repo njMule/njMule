@@ -46,11 +46,14 @@ use crate::api::upload_priority::UploadPriority;
 use crate::config::app_directories::AppDirectories;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::{Rule, Schedule};
+use crate::download::import_parts::PartTaken;
 use crate::ed3k::links::Ed3kFileLink;
 use crate::ed3k::session::Ed3kStatus;
 use crate::engine::NotesError;
 use crate::engine::network::{ConnectError, MoreAnswer};
 use crate::files::container_sniffer::ContainerVerdict;
+use crate::net::doh_resolver;
+use crate::net::routes::Routes;
 use crate::remote::arr_wanted::Wanted;
 use crate::search::fake_file_detector::{self, Assessment, AssessmentInput, FakeRules};
 use crate::search::search_manager::{Scope, StartError};
@@ -360,7 +363,13 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
         std::future::ready(None)
     }
 
-    fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> impl Future<Output = Option<bool>> + Send {
+    /// The addresses of `address`, written `host:port`, its name looked up as the proxy settings say.
+    fn look_up(&self, address: &str) -> impl Future<Output = io::Result<Vec<SocketAddr>>> + Send {
+        async move { doh_resolver::resolve_address(address, &Routes::direct()).await }
+    }
+
+    /// How many bytes of `[start, end]` of a download are on the disk before its first gap.
+    fn seek_download(&self, _hash: [u8; 16], _start: u64, _end: u64) -> impl Future<Output = Option<u64>> + Send {
         std::future::ready(None)
     }
 
@@ -377,8 +386,13 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     }
 
     /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
-    fn import_download_part(&self, _hash: [u8; 16], _part: usize, _data: Vec<u8>) -> impl Future<Output = bool> + Send {
-        std::future::ready(false)
+    fn import_download_part(
+        &self,
+        _hash: [u8; 16],
+        _part: usize,
+        _data: Vec<u8>,
+    ) -> impl Future<Output = PartTaken> + Send {
+        std::future::ready(PartTaken::Refused)
     }
 
     /// The comments the sources of a download gave on it.
@@ -418,10 +432,12 @@ pub trait NjMuleEngine: Clone + Send + Sync + 'static {
     /// Rates results for spam by the marks as they are now; off in the preferences, nothing is spam.
     fn rate_spam(&self, results: Vec<SearchResult>) -> impl Future<Output = Vec<SearchResult>> + Send;
 
-    /// Evaluates search results for fake-file heuristics and previously seen hashes (`(assessment, seen_before)`).
+    /// Evaluates search results for fake-file heuristics, and tells which files were seen before `since`, in seconds
+    /// since 1970 (`(assessment, seen_before)`).
     fn assess_search_results(
         &self,
         results: Vec<SearchResult>,
+        _since: u64,
     ) -> impl Future<Output = Vec<(Assessment, bool)>> + Send {
         let rules = FakeRules::default();
         let assessed = results

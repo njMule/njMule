@@ -5,7 +5,7 @@
 //!
 //! Supports ZIP (full Central Directory via `zip` crate with local-header fallback when the
 //! trailing directory is still missing), TAR and `.tar.gz`/`.tgz` (via `tar` + `flate2`),
-//! RAR v4/v5, 7z (signature + uncompressed or single-LZMA headers), and ISO 9660.
+//! RAR v4/v5, 7z (via `sevenz-rust2`) and ISO 9660.
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -13,11 +13,15 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use flate2::read::GzDecoder;
+use sevenz_rust2::Password;
 
 /// Maximum entries returned in a single listing to bound memory and JSON size.
 pub const MAX_ENTRIES: usize = 4096;
-/// Maximum size of a 7z header we attempt to decode in memory (4 MiB).
-const MAX_7Z_HEADER_BYTES: usize = 4 * 1024 * 1024;
+/// Maximum size of a 7z header as stored (4 MiB), and the memory to unpack and read it, in KiB.
+const MAX_7Z_HEADER_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_7Z_MEMORY_KIB: usize = 64 * 1024;
+/// How much of a packed 7z header to ask for where it has a gap.
+const PACKED_7Z_HEADER: u64 = 64 * 1024;
 /// Maximum directory recursion depth when walking an ISO 9660 tree.
 const MAX_ISO_DEPTH: usize = 16;
 
@@ -288,7 +292,7 @@ pub fn inspect_archive(
     Ok(listing)
 }
 
-fn inspect_zip(file: &mut File, gaps: &GapMap) -> ArchiveListing {
+pub(crate) fn inspect_zip(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     // Try full Central Directory first when the tail of the file is present.
     let tail_check = gaps.file_size().min(65_557);
     let tail_start = gaps.file_size().saturating_sub(tail_check);
@@ -347,6 +351,35 @@ fn central_directory(file: &mut File, gaps: &GapMap, tail_start: u64) -> Option<
     (start.saturating_add(len) <= gaps.file_size()).then_some((start, len))
 }
 
+// What follows the data of a ZIP entry whose writer did not know its sizes beforehand.
+struct Descriptor {
+    crc: u32,
+    comp_size: u64,
+    uncomp_size: u64,
+}
+
+// The descriptor of the entry whose data begins at `data_start`: the one that tells as many bytes as come before it.
+fn find_descriptor(file: &mut File, data_start: u64, range_end: u64) -> Option<Descriptor> {
+    let mut from = data_start;
+    loop {
+        let at = find_signature_in_range(file, from, range_end, b"PK\x07\x08")?;
+        if at.saturating_add(16) > range_end {
+            return None;
+        }
+        file.seek(SeekFrom::Start(at)).ok()?;
+        let told = read_exact_array::<16>(file).ok()?;
+        let comp_size = u64::from(read_u32_le(&told, 8));
+        if comp_size == at.saturating_sub(data_start) {
+            return Some(Descriptor {
+                crc: read_u32_le(&told, 4),
+                comp_size,
+                uncomp_size: u64::from(read_u32_le(&told, 12)),
+            });
+        }
+        from = at.saturating_add(4);
+    }
+}
+
 /// Public helper shared with archive recovery: scans downloaded ranges for ZIP Local File Headers.
 pub(crate) fn scan_zip_local_headers(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     let mut entries = Vec::new();
@@ -376,9 +409,9 @@ pub(crate) fn scan_zip_local_headers(file: &mut File, gaps: &GapMap) -> ArchiveL
                 }
             }
             let flags = read_u16_le(&hdr, 6);
-            let crc = read_u32_le(&hdr, 14);
-            let comp_size = u64::from(read_u32_le(&hdr, 18));
-            let uncomp_size = u64::from(read_u32_le(&hdr, 22));
+            let mut crc = read_u32_le(&hdr, 14);
+            let mut comp_size = u64::from(read_u32_le(&hdr, 18));
+            let mut uncomp_size = u64::from(read_u32_le(&hdr, 22));
             let name_len = usize::from(read_u16_le(&hdr, 26));
             let extra_len = usize::from(read_u16_le(&hdr, 28));
             let total_hdr = 30u64.saturating_add(name_len as u64).saturating_add(extra_len as u64);
@@ -394,18 +427,24 @@ pub(crate) fn scan_zip_local_headers(file: &mut File, gaps: &GapMap) -> ArchiveL
             let is_directory = name.ends_with('/');
             let encrypted = (flags & 0x0001) != 0;
             let has_descriptor = (flags & 0x0008) != 0;
-            let complete = !has_descriptor && gaps.is_present(pos, total_hdr.saturating_add(comp_size));
+            let data_start = pos.saturating_add(total_hdr);
+            let descriptor = has_descriptor.then(|| find_descriptor(file, data_start, range_end)).flatten();
+            if let Some(found) = &descriptor {
+                (crc, comp_size, uncomp_size) = (found.crc, found.comp_size, found.uncomp_size);
+            }
+            let told = !has_descriptor || descriptor.is_some();
+            let complete = told && gaps.is_present(pos, total_hdr.saturating_add(comp_size));
             entries.push(ArchiveEntry {
                 name,
                 size: uncomp_size,
-                packed_size: (!has_descriptor).then_some(comp_size),
+                packed_size: told.then_some(comp_size),
                 is_directory,
                 encrypted,
-                crc: (!has_descriptor).then_some(crc),
+                crc: told.then_some(crc),
                 offset: Some(pos),
                 complete,
             });
-            let step = if has_descriptor { 4 } else { total_hdr.saturating_add(comp_size).max(4) };
+            let step = if told { total_hdr.saturating_add(comp_size).max(4) } else { 4 };
             pos = pos.saturating_add(step);
         }
         if truncated {
@@ -428,7 +467,7 @@ pub(crate) fn scan_zip_local_headers(file: &mut File, gaps: &GapMap) -> ArchiveL
 }
 
 /// Reader wrapper that stops cleanly with EOF at the first missing gap.
-struct GapStopReader<'a> {
+pub(crate) struct GapStopReader<'a> {
     file: &'a mut File,
     gaps: &'a GapMap,
     pos: u64,
@@ -436,9 +475,20 @@ struct GapStopReader<'a> {
 }
 
 impl<'a> GapStopReader<'a> {
-    fn new(file: &'a mut File, gaps: &'a GapMap) -> io::Result<Self> {
+    pub(crate) fn new(file: &'a mut File, gaps: &'a GapMap) -> io::Result<Self> {
         file.seek(SeekFrom::Start(0))?;
         Ok(Self { file, gaps, pos: 0, hit_gap: false })
+    }
+}
+
+impl Seek for GapStopReader<'_> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let to = match to {
+            SeekFrom::End(offset) => SeekFrom::Start(self.gaps.file_size().saturating_add_signed(offset)),
+            to => to,
+        };
+        self.pos = self.file.seek(to)?;
+        Ok(self.pos)
     }
 }
 
@@ -463,13 +513,15 @@ impl Read for GapStopReader<'_> {
     }
 }
 
-fn inspect_tar(file: &mut File, gaps: &GapMap, name_hint: &str) -> ArchiveListing {
-    let mut head = [0u8; 2];
-    let gzipped = gaps.is_present(0, 2)
+/// Whether the file begins as gzip data does.
+pub(crate) fn is_gzip(file: &mut File, gaps: &GapMap) -> bool {
+    gaps.is_present(0, 2)
         && file.seek(SeekFrom::Start(0)).is_ok()
-        && file.read_exact(&mut head).is_ok()
-        && head == [0x1F, 0x8B]
-        && is_tar_gz_name(name_hint);
+        && read_exact_array::<2>(file).is_ok_and(|head| head == [0x1F, 0x8B])
+}
+
+fn inspect_tar(file: &mut File, gaps: &GapMap, name_hint: &str) -> ArchiveListing {
+    let gzipped = is_gzip(file, gaps) && is_tar_gz_name(name_hint);
 
     let Ok(reader) = GapStopReader::new(file, gaps) else {
         return ArchiveListing {
@@ -732,7 +784,7 @@ fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
         let Some(header_flags) = take_vint(&hdr, &mut cur) else {
             break;
         };
-        let _extra_size = if (header_flags & 0x0001) != 0 { take_vint(&hdr, &mut cur).unwrap_or(0) } else { 0 };
+        let extra_size = if (header_flags & 0x0001) != 0 { take_vint(&hdr, &mut cur).unwrap_or(0) } else { 0 };
         let data_size = if (header_flags & 0x0002) != 0 { take_vint(&hdr, &mut cur).unwrap_or(0) } else { 0 };
 
         if header_type == 4 {
@@ -774,7 +826,7 @@ fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
                         size: unp_size,
                         packed_size: Some(data_size),
                         is_directory,
-                        encrypted: false,
+                        encrypted: is_rar5_encrypted(&hdr, extra_size),
                         crc,
                         offset: Some(pos),
                         complete: gaps.is_present(pos, span),
@@ -802,223 +854,105 @@ fn inspect_rar5(file: &mut File, gaps: &GapMap) -> ArchiveListing {
     }
 }
 
-fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
-    if !gaps.has_index(0, 32) || file.seek(SeekFrom::Start(0)).is_err() {
-        return ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: true,
-            truncated: false,
-            note: Some("7z signature header is not yet downloaded.".to_owned()),
-            ..ArchiveListing::default()
-        };
-    }
-    let Ok(sig) = read_exact_array::<32>(file) else {
-        return ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: true,
-            truncated: false,
-            note: Some("Could not read 7z signature header.".to_owned()),
-            ..ArchiveListing::default()
-        };
+// The extra records of a file end its header; one of type 1 tells how the file is encrypted.
+fn is_rar5_encrypted(header: &[u8], extra_size: u64) -> bool {
+    let start = usize::try_from(extra_size).ok().and_then(|size| header.len().checked_sub(size));
+    let Some(mut extra) = start.and_then(|start| header.get(start..)) else {
+        return false;
     };
-    let next_offset = read_u64_le(&sig, 12);
-    let next_size = read_u64_le(&sig, 20);
-    let header_pos = 32u64.saturating_add(next_offset);
-    if next_size == 0 || !gaps.has_index(header_pos, next_size) {
-        return ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: true,
-            truncated: false,
-            note: Some("7z metadata header at the end of the archive is not yet downloaded.".to_owned()),
-            ..ArchiveListing::default()
-        };
+    while let Some((size, size_bytes)) = read_vint(extra) {
+        let end = usize::try_from(size).unwrap_or(usize::MAX).saturating_add(size_bytes);
+        let record = extra.get(size_bytes..end).unwrap_or_default();
+        if read_vint(record).is_some_and(|(kind, _)| kind == 1) {
+            return true;
+        }
+        extra = extra.get(end..).unwrap_or_default();
     }
-    if next_size > MAX_7Z_HEADER_BYTES as u64 {
-        return ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: !gaps.is_complete(),
-            truncated: false,
-            note: Some("7z metadata header exceeds inspection limit.".to_owned()),
-            ..ArchiveListing::default()
-        };
+    false
+}
+
+fn inspect_7z(file: &mut File, gaps: &GapMap) -> ArchiveListing {
+    let without_entries = |partial: bool, note: &str| ArchiveListing {
+        kind: ArchiveKind::SevenZip,
+        partial,
+        note: Some(note.to_owned()),
+        ..ArchiveListing::default()
+    };
+    if !gaps.has_index(0, 32) || file.seek(SeekFrom::Start(0)).is_err() {
+        return without_entries(true, "7z signature header is not yet downloaded.");
     }
-    if file.seek(SeekFrom::Start(header_pos)).is_err() {
-        return ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: !gaps.is_complete(),
-            truncated: false,
-            note: Some("Could not seek to 7z header.".to_owned()),
-            ..ArchiveListing::default()
-        };
+    let Ok(signature) = read_exact_array::<32>(file) else {
+        return without_entries(true, "Could not read 7z signature header.");
+    };
+    let header_pos = 32u64.saturating_add(read_u64_le(&signature, 12));
+    let header_size = read_u64_le(&signature, 20);
+    if header_size == 0 || !gaps.has_index(header_pos, header_size) {
+        return without_entries(true, "7z metadata header at the end of the archive is not yet downloaded.");
     }
-    let hlen = usize::try_from(next_size).unwrap_or(0);
-    let mut header = vec![0u8; hlen];
-    if file.read_exact(&mut header).is_err() {
-        return ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: !gaps.is_complete(),
-            truncated: false,
-            note: Some("Could not read 7z metadata header.".to_owned()),
-            ..ArchiveListing::default()
-        };
+    if header_size > MAX_7Z_HEADER_BYTES {
+        return without_entries(!gaps.is_complete(), "7z metadata header exceeds inspection limit.");
     }
-    match header.first().copied() {
-        Some(0x01) => parse_7z_raw_header(&header, gaps),
-        Some(0x17) => ArchiveListing {
-            // A packed header names its methods in clear: AES among them hides the names.
-            headers_encrypted: header.windows(4).any(|id| id == [0x06, 0xF1, 0x07, 0x01]),
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: !gaps.is_complete(),
-            truncated: false,
-            note: Some("7z metadata header is compressed or encrypted.".to_owned()),
-            ..ArchiveListing::default()
+    let Ok(mut reader) = GapStopReader::new(file, gaps) else {
+        return without_entries(!gaps.is_complete(), "Could not seek to 7z header.");
+    };
+    match sevenz_rust2::Archive::read_with_memory_limit(&mut reader, &Password::empty(), MAX_7Z_MEMORY_KIB) {
+        Ok(archive) => listing_of_7z(&archive, gaps),
+        Err(_) if reader.hit_gap => {
+            gaps.need(reader.pos, PACKED_7Z_HEADER);
+            without_entries(true, "7z metadata header at the end of the archive is not yet downloaded.")
+        }
+        Err(e) if is_7z_password_missing(&e) => ArchiveListing {
+            headers_encrypted: true,
+            ..without_entries(!gaps.is_complete(), "7z archive headers are encrypted.")
         },
-        _ => ArchiveListing {
-            kind: ArchiveKind::SevenZip,
-            entries: Vec::new(),
-            partial: !gaps.is_complete(),
-            truncated: false,
-            note: Some("Unrecognised 7z header block.".to_owned()),
-            ..ArchiveListing::default()
-        },
+        Err(e) => without_entries(!gaps.is_complete(), &format!("Could not read 7z metadata header: {e}")),
     }
 }
 
-fn parse_7z_raw_header(header: &[u8], gaps: &GapMap) -> ArchiveListing {
-    // Minimal pure-Rust parser for uncompressed 7z kHeader (0x01) -> kFilesInfo (0x05) -> kName (0x11).
-    let mut cur = 1usize;
-    let mut entries = Vec::new();
-    let mut truncated = false;
-    while let Some(&prop) = header.get(cur) {
-        cur = cur.saturating_add(1);
-        if prop == 0x00 {
-            break;
-        }
-        if prop == 0x05 {
-            // kFilesInfo
-            let Some(num_files) = take_7z_u64(header, &mut cur) else {
-                break;
-            };
-            let count = usize::try_from(num_files).unwrap_or(0);
-            let capped = count.min(MAX_ENTRIES);
-            truncated = count > MAX_ENTRIES;
-            let mut names: Vec<String> = Vec::new();
-            let mut empty_streams: Vec<bool> = vec![false; capped];
-            while let Some(&sub) = header.get(cur) {
-                cur = cur.saturating_add(1);
-                if sub == 0x00 {
-                    break;
-                }
-                let Some(size) = take_7z_u64(header, &mut cur).and_then(|v| usize::try_from(v).ok()) else {
-                    break;
-                };
-                let data = header.get(cur..cur.saturating_add(size)).unwrap_or_default();
-                cur = cur.saturating_add(size);
-                if sub == 0x11 && data.len() > 1 {
-                    // kName: 1 byte external flag (0) + null-terminated UTF-16LE strings.
-                    names = decode_utf16le_strings(data.get(1..).unwrap_or_default(), capped);
-                } else if sub == 0x0E {
-                    // kEmptyStream bit vector
-                    for (idx, slot) in empty_streams.iter_mut().enumerate() {
-                        let byte = data.get(idx / 8).copied().unwrap_or(0);
-                        let bit = 0x80u8 >> (idx % 8);
-                        *slot = (byte & bit) != 0;
-                    }
-                }
-            }
-            for (idx, name) in names.into_iter().enumerate() {
-                let is_directory = empty_streams.get(idx).copied().unwrap_or(false);
-                entries.push(ArchiveEntry {
-                    name,
-                    size: 0,
-                    packed_size: None,
-                    is_directory,
-                    encrypted: false,
-                    crc: None,
-                    offset: None,
-                    complete: gaps.is_complete(),
-                });
-            }
-            break;
-        }
-        // Skip unknown top-level section by scanning until kFilesInfo if needed.
-        if prop == 0x04 {
-            // Skip MainStreamsInfo heuristically by looking for kFilesInfo (0x05) is unreliable;
-            // only handle standard small sections by breaking if unsupported.
-            if let Some(pos) = find_7z_files_info(header, cur) {
-                cur = pos;
-                continue;
-            }
-            break;
-        }
+// A build without AES does not know the method, and names it.
+fn is_7z_password_missing(error: &sevenz_rust2::Error) -> bool {
+    match error {
+        sevenz_rust2::Error::PasswordRequired => true,
+        sevenz_rust2::Error::UnsupportedCompressionMethod(method) => method.contains("AES"),
+        _ => false,
     }
+}
+
+fn listing_of_7z(archive: &sevenz_rust2::Archive, gaps: &GapMap) -> ArchiveListing {
+    // The files of a block are packed together: each is there once the whole block is.
+    let blocks: Vec<bool> = (0..archive.blocks.len()).map(|block| is_7z_block_present(archive, block, gaps)).collect();
+    let entries = archive.files.iter().enumerate().take(MAX_ENTRIES).map(|(index, file)| {
+        let block = archive.stream_map.file_block_index.get(index).copied().flatten();
+        ArchiveEntry {
+            name: file.name.clone(),
+            size: file.size,
+            packed_size: None,
+            is_directory: file.is_directory,
+            encrypted: archive.is_file_encrypted(index),
+            crc: file.has_crc.then(|| u32::try_from(file.crc).unwrap_or(0)),
+            offset: None,
+            complete: block.is_none_or(|block| blocks.get(block).copied().unwrap_or(false)),
+        }
+    });
     ArchiveListing {
         kind: ArchiveKind::SevenZip,
-        entries,
+        entries: entries.collect(),
         partial: !gaps.is_complete(),
-        truncated,
-        note: None,
+        truncated: archive.files.len() > MAX_ENTRIES,
         ..ArchiveListing::default()
     }
 }
 
-fn find_7z_files_info(header: &[u8], start: usize) -> Option<usize> {
-    // Locate kEnd (0x00) followed by kFilesInfo (0x05) inside a small raw header.
-    let mut i = start;
-    while let Some(&b) = header.get(i) {
-        if b == 0x00 && header.get(i.saturating_add(1)) == Some(&0x05) {
-            return Some(i.saturating_add(1));
-        }
-        i = i.saturating_add(1);
-    }
-    None
-}
-
-fn take_7z_u64(data: &[u8], cur: &mut usize) -> Option<u64> {
-    let first = *data.get(*cur)?;
-    *cur = cur.saturating_add(1);
-    let mut mask = 0x80u8;
-    let mut value = 0u64;
-    for i in 0..8usize {
-        if (first & mask) == 0 {
-            let high = u64::from(first & mask.saturating_sub(1));
-            value |= high << i.saturating_mul(8);
-            return Some(value);
-        }
-        let next = *data.get(*cur)?;
-        *cur = cur.saturating_add(1);
-        value |= u64::from(next) << i.saturating_mul(8);
-        mask >>= 1;
-    }
-    Some(value)
-}
-
-fn decode_utf16le_strings(bytes: &[u8], max_items: usize) -> Vec<String> {
-    let mut out = Vec::new();
-    let mut units = Vec::new();
-    let mut i = 0usize;
-    while i.saturating_add(1) < bytes.len() && out.len() < max_items {
-        let lo = bytes.get(i).copied().unwrap_or(0);
-        let hi = bytes.get(i.saturating_add(1)).copied().unwrap_or(0);
-        let u = u16::from_le_bytes([lo, hi]);
-        i = i.saturating_add(2);
-        if u == 0 {
-            if !units.is_empty() {
-                out.push(String::from_utf16_lossy(&units));
-                units.clear();
-            }
-        } else {
-            units.push(u);
-        }
-    }
-    out
+fn is_7z_block_present(archive: &sevenz_rust2::Archive, block: usize, gaps: &GapMap) -> bool {
+    let first = archive.stream_map.block_first_pack_stream_index().get(block).copied().unwrap_or(usize::MAX);
+    let streams = archive.blocks.get(block).map_or(0, |block| block.packed_streams().len());
+    (first..first.saturating_add(streams)).all(|stream| {
+        let offset = archive.stream_map.pack_stream_offsets().get(stream);
+        let size = archive.pack_sizes().get(stream);
+        offset.zip(size).is_some_and(|(offset, size)| {
+            gaps.is_present(32u64.saturating_add(archive.pack_pos()).saturating_add(*offset), *size)
+        })
+    })
 }
 
 fn inspect_iso(file: &mut File, gaps: &GapMap) -> ArchiveListing {

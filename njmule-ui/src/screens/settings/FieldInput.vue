@@ -3,6 +3,8 @@ SPDX-FileCopyrightText: 2026 Salvatore Coppola and the njMule contributors
 SPDX-License-Identifier: GPL-3.0-or-later
 -->
 <script setup lang="ts">
+import { useId } from 'vue';
+import type { Option } from '../../settings';
 import Tip from '../../ui/Tip.vue';
 import { keepTyped } from './inputs';
 
@@ -21,8 +23,12 @@ const props = defineProps<{
     invalid?: boolean;
     /** The lines of a text area; a one-line field without. */
     lines?: number;
+    /** Values to choose from in a one-line field; any other may be typed. */
+    suggestions?: Option[];
 }>();
 const emit = defineEmits<{ 'update:modelValue': [text: string]; commit: [] }>();
+
+const listId = useId();
 
 function input(e: Event): void {
     const field = e.target as HTMLInputElement | HTMLTextAreaElement;
@@ -60,11 +66,15 @@ function input(e: Event): void {
             :value="modelValue"
             :aria-label="typeof $attrs['aria-label'] === 'string' ? $attrs['aria-label'] : undefined"
             :aria-invalid="invalid"
+            :list="suggestions === undefined ? undefined : listId"
             @input="input"
             @blur="emit('commit')"
             @keydown.enter="emit('commit')"
         />
     </Tip>
+    <datalist v-if="suggestions !== undefined" :id="listId">
+        <option v-for="o in suggestions" :key="o.value" :value="o.value">{{ o.label }}</option>
+    </datalist>
 </template>
 
 <style scoped>

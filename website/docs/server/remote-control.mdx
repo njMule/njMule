@@ -203,12 +203,40 @@ HTTP JSON-RPC 2.0 MCP endpoint at `http://<host>:4711/mcp`:
 
 - Authenticate with `Authorization: Bearer <api-token>` or `X-API-Key: <api-token>`. Cross-site
   browser `Origin` headers are rejected against DNS rebinding.
-- Exposes 17 tools covering status, paginated lists (downloads, uploads, shared files, servers),
-  server/Kad connectivity, search (`search_start` / `search_results`) and download control.
-  Destructive actions (`cancel_download`, `clear_completed_downloads`) require explicit
-  `confirm: true`.
+- With **Read-only access** (`mcp.readOnly`, on by default) it offers only the tools that change
+  nothing: status, Kad, speed limits, the log, categories, and paginated lists of downloads,
+  uploads, shared files and servers. Any other tool is refused.
+- Turned off, assistants can also connect and disconnect servers and Kad, search (`search_start` /
+  `search_results`), add, pause, resume, stop and cancel downloads, move them to a category and
+  change the speed limits. Destructive actions (`cancel_download`, `clear_completed_downloads`)
+  require explicit `confirm: true`. Shutting njMule down is never offered.
 - For desktop AI clients that spawn a local stdio MCP server, run `njmule --mcp-bridge` (or with
   `--remote-url http://<host>:4711/api/v1` and `NJMULE_API_TOKEN` set).
+- **Assistant configuration** in the same settings copies the entry to paste into the client's
+  configuration file. The desktop app gives the command of this computer's njMule:
+
+  ```json
+  {
+    "mcpServers": {
+      "njmule": { "command": "/path/to/njmule", "args": ["--mcp-bridge"] }
+    }
+  }
+  ```
+
+  The web interface gives its own address instead, where you write your API token
+  (`njmule --api-token`):
+
+  ```json
+  {
+    "mcpServers": {
+      "njmule": {
+        "type": "http",
+        "url": "http://<host>:4711/mcp",
+        "headers": { "Authorization": "Bearer YOUR_API_TOKEN" }
+      }
+    }
+  }
+  ```
 
 ## Related pages
 

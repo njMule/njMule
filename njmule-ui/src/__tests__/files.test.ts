@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 import { describe, expect, it } from 'vitest';
-import { completedFile, playerSet } from '../files';
+import { completedFile, linesOf, playerSet } from '../files';
 import { shared, type SharedFile } from '../model/engine';
 
 describe('the player of the options', () => {
@@ -59,4 +59,15 @@ describe('where a completed download is', () => {
     function thenItIs(expected: string | undefined): void {
         expect(file).toBe(expected);
     }
+});
+
+describe('the folders typed', () => {
+    it('should be one for each line, blanks and repetitions left out', () => {
+        const lines = linesOf(' D:\\old \r\n\n/mnt/copies\nD:\\old\n');
+        expect(lines).toEqual(['D:\\old', '/mnt/copies']);
+    });
+
+    it('should be none for an empty text', () => {
+        expect(linesOf(' \n ')).toEqual([]);
+    });
 });

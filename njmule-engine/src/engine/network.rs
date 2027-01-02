@@ -55,6 +55,7 @@ use crate::download::download_manager::{
 };
 use crate::download::download_session;
 use crate::download::finished_downloads::FinishedDownloads;
+use crate::download::import_parts::PartTaken;
 use crate::ed3k::host::{HostRequest, News};
 use crate::ed3k::session::Handle;
 use crate::engine::address_watch::{AddressWatch, Reaction};
@@ -196,7 +197,7 @@ pub enum Command {
     /// Rates results for spam by the marks as they are now; off in the preferences, nothing is spam.
     RateSpam(Vec<SearchResult>, oneshot::Sender<Vec<SearchResult>>),
     /// Evaluates search results for fake-file heuristics and previously seen hashes.
-    AssessSearchResults(Vec<SearchResult>, oneshot::Sender<Vec<(Assessment, bool)>>),
+    AssessSearchResults(Vec<SearchResult>, u64, oneshot::Sender<Vec<(Assessment, bool)>>),
     /// Evaluates downloads for fake-file heuristics and sniffed container headers.
     AssessDownloads(Vec<DownloadInfo>, oneshot::Sender<Vec<(Assessment, ContainerVerdict)>>),
     /// Marks results as spam, or as not spam, and keeps the marks.
@@ -242,10 +243,10 @@ pub enum Command {
     SwapSources([u8; 16], bool, oneshot::Sender<usize>),
     DownloadData([u8; 16], oneshot::Sender<Option<PathBuf>>),
     PreviewTarget([u8; 16], bool, oneshot::Sender<Option<PreviewTarget>>),
-    SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<bool>>),
+    SeekDownload([u8; 16], u64, u64, oneshot::Sender<Option<u64>>),
     ImportPartsTargets(oneshot::Sender<Vec<crate::download::import_parts::ImportPartsTarget>>),
     SupplyHashSet([u8; 16], Vec<[u8; 16]>, oneshot::Sender<bool>),
-    ImportPart([u8; 16], usize, Vec<u8>, oneshot::Sender<bool>),
+    ImportPart([u8; 16], usize, Vec<u8>, oneshot::Sender<PartTaken>),
     PeerComments([u8; 16], oneshot::Sender<Vec<PeerComment>>),
     /// Downloads and uploads in detail, for diagnosing tests.
     Describe(oneshot::Sender<String>),
@@ -367,6 +368,7 @@ enum Tick {
     CreditsSaved { failed: bool },
     // Background write of `upload_wait_times.dat` finished.
     WaitTimesSaved { failed: bool },
+    SeenFilesNotSaved,
     // Background write of `nodes.dat` and the Kad index files finished.
     KadSaved,
     // What a scan of the shared folders read.
@@ -397,6 +399,8 @@ enum Tick {
 const SLOTS_SAVE_INTERVAL: Duration = Duration::from_secs(600);
 /// How often what the uploads count of the downloads is brought up to date.
 const UPKEEP_INTERVAL: Duration = Duration::from_secs(10);
+// How often the files seen in searches are saved.
+const SEEN_SAVE_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// How long the client at the other end of a connection we opened through the routers may take to greet us first.
 const GREETING_AWAITED: Duration = Duration::from_secs(2);
 /// How often the network interface of the preferences is looked at: it may go, as a VPN that drops, come back, or
@@ -582,6 +586,8 @@ pub struct Network {
     credits_saving: Option<JoinHandle<()>>,
     // Background write of `upload_wait_times.dat` in flight, serialized so only one runs at a time.
     wait_times_saving: Option<JoinHandle<()>>,
+    seen_saving: Option<JoinHandle<()>>,
+    next_seen_save: Instant,
     global: GlobalSources,
     peers: HashMap<LinkId, Peer>,
     probes: HashMap<LinkId, Probe>,
@@ -823,6 +829,8 @@ pub async fn start(
         uploads: UploadManager::new(reads_in, credits, upload_settings(&preferences, None)),
         credits_saving: None,
         wait_times_saving: None,
+        seen_saving: None,
+        next_seen_save: instants::later(Instant::now(), SEEN_SAVE_INTERVAL),
         global: GlobalSources::default(),
         peers: HashMap::new(),
         probes: HashMap::new(),
@@ -1065,30 +1073,25 @@ impl Network {
                     .collect();
                 let _ = answer.send(rated);
             }
-            Command::AssessSearchResults(results, answer) => {
-                let now_unix = unix_now();
+            Command::AssessSearchResults(results, since, answer) => {
                 let assessed = results
                     .iter()
                     .map(|r| {
                         let seen_conflicting = self.seen_files.conflicting_names_count(&r.hash, &r.name);
-                        let seen_before = self.seen_files.get(&r.hash).is_some_and(|entry| {
-                            entry.last_seen > entry.first_seen
-                                || entry.names.len() > 1
-                                || now_unix.saturating_sub(entry.first_seen) >= 60
-                        });
+                        let seen_before = self.seen_files.seen_before(&r.hash, since);
                         let input = AssessmentInput {
                             hash: r.hash,
                             name: &r.name,
                             size: r.size,
                             complete_sources: r.complete_sources,
                             has_aich: r.aich_hash.is_some(),
-                            aich_variants: usize::from(r.aich_hash.is_some()),
+                            aich_variants: if r.aich_disputed { 2 } else { usize::from(r.aich_hash.is_some()) },
                             spam_rating: r.spam_rating,
                             media: &r.media,
                             alt_names: &r.names,
                             seen_conflicting_names: seen_conflicting,
                             container_verdict: ContainerVerdict::Unknown,
-                            fake_ratings: 0,
+                            fake_ratings: self.fake_ratings(&r.hash),
                         };
                         (fake_file_detector::assess(&input, &self.fake_rules), seen_before)
                     })
@@ -1101,24 +1104,22 @@ impl Network {
                     .iter()
                     .map(|d| {
                         let verdict = self.sniff_download_cached(d);
-                        let fake_ratings = u32::try_from(
-                            self.downloads.comments(&d.hash).iter().filter(|c| c.comment.rating() == 1).count(),
-                        )
-                        .unwrap_or(u32::MAX);
+                        let told = self.downloads.told_by_sources(&d.hash);
                         let seen_conflicting = self.seen_files.conflicting_names_count(&d.hash, &d.name);
                         let input = AssessmentInput {
                             hash: d.hash,
                             name: &d.name,
                             size: d.size,
-                            complete_sources: None,
-                            has_aich: false,
-                            aich_variants: 0,
+                            complete_sources: Some(told.complete_sources),
+                            has_aich: told.has_aich,
+                            aich_variants: told.aich_hashes,
+                            // What a search tells of a result; the file itself tells its container.
                             spam_rating: 0,
                             media: &empty_media,
-                            alt_names: &[],
+                            alt_names: &told.names,
                             seen_conflicting_names: seen_conflicting,
                             container_verdict: verdict,
-                            fake_ratings,
+                            fake_ratings: self.fake_ratings(&d.hash),
                         };
                         (fake_file_detector::assess(&input, &self.fake_rules), verdict)
                     })
@@ -1328,10 +1329,9 @@ impl Network {
             }
             Command::SeekDownload(hash, start, end, answer) => {
                 let boost = self.preferences().download_seeking;
-                let ready = self
-                    .downloads
-                    .request_seek(&hash, start, end, boost, Instant::now())
-                    .or_else(|| self.shared_files.get(&hash).map(|_| true));
+                let ready = self.downloads.request_seek(&hash, start, end, boost, Instant::now()).or_else(|| {
+                    self.shared_files.get(&hash).map(|file| file.size.min(end.saturating_add(1)).saturating_sub(start))
+                });
                 let _ = answer.send(ready);
             }
             Command::ImportPartsTargets(answer) => {
@@ -1582,6 +1582,29 @@ impl Network {
                 }
                 self.user_log(LogLevel::Info, format!("The server gave us a new id: {}", id_text(&id)));
             }
+            Notice::LoggingInAgain(server) => {
+                self.guard_state.write().unwrap_or_else(PoisonError::into_inner).server_ip = server.ip;
+                self.user_log(
+                    LogLevel::Info,
+                    format!("Logging in to {} again, to have our port tested", describe(&self.info(&server))),
+                );
+            }
+            Notice::LoggedInAgain { server, id } => {
+                self.our_ip = id.reported_ip;
+                self.set_context(ServerContext { client_id: id.client_id, ip: server.ip, port: server.port });
+                self.introducer_changed();
+                self.port_check_logged_in(!id.is_low_id());
+                if !id.is_low_id() {
+                    self.last_high_id_at = Some(Instant::now());
+                }
+                self.user_log(LogLevel::Info, format!("The new login gave us {}", id_text(&id)));
+                // The new session knows nothing of what we asked and offered in the one before.
+                let mut effects = Vec::new();
+                self.searches.server_lost(&mut effects);
+                self.search_effects(effects);
+                self.publisher.connected(Instant::now());
+                self.downloads.server_connected();
+            }
             Notice::Disconnected { server, reason } => {
                 self.server_index_node = None;
                 self.set_context(ServerContext::default());
@@ -1761,6 +1784,7 @@ impl Network {
                     self.uploads.restore_wait_times_dirty();
                 }
             }
+            Tick::SeenFilesNotSaved => self.seen_files.not_saved(),
             Tick::KadSaved => self.kad_saved(),
             Tick::ContentsRead(hash, contents) => self.contents_read(hash, contents),
             Tick::Listed(listing) => self.shares_listed(listing),
@@ -2360,6 +2384,7 @@ impl Network {
             if self.uploads.analyzer().is_enabled() { self.downloads.standings() } else { SourceStandings::new() };
         self.uploads.set_source_standings(standings);
         self.follow_availability();
+        self.save_seen_files(now);
     }
 
     // Who had a slot when njMule stopped is called once a network is there, and only then may be overwritten.
@@ -3469,10 +3494,39 @@ impl Network {
         if let Err(e) = self.spam.save(&spam_file) {
             tracing::warn!("Cannot save {}: {e}", spam_file.display());
         }
+        if let Some(saving) = self.seen_saving.take() {
+            let _ = saving.await;
+        }
         let seen_file = self.shared.dirs.config.join(seen_file_index::FILE_NAME);
         if let Err(e) = self.seen_files.save(&seen_file) {
             tracing::warn!("Cannot save {}: {e}", seen_file.display());
         }
+    }
+
+    // How many clients and Kad notes say that the file is a fake.
+    fn fake_ratings(&self, hash: &[u8; 16]) -> u32 {
+        let of_sources = self.downloads.comments(hash).into_iter().map(|comment| comment.comment);
+        let of_kad = self.kad_notes(hash).into_iter().map(|note| note.comment);
+        u32::try_from(of_sources.chain(of_kad).filter(|comment| comment.rating() == 1).count()).unwrap_or(u32::MAX)
+    }
+
+    // Written off the engine's task now and then, so that a crash loses little.
+    fn save_seen_files(&mut self, now: Instant) {
+        if now < self.next_seen_save || self.seen_saving.as_ref().is_some_and(|saving| !saving.is_finished()) {
+            return;
+        }
+        self.next_seen_save = instants::later(now, SEEN_SAVE_INTERVAL);
+        let Some(bytes) = self.seen_files.take_unsaved() else {
+            return;
+        };
+        let file = self.shared.dirs.config.join(seen_file_index::FILE_NAME);
+        let ticks = self.ticks.clone();
+        self.seen_saving = Some(tokio::task::spawn_blocking(move || {
+            if let Err(e) = atomic_files::write(&file, &bytes) {
+                tracing::warn!("Cannot save {}: {e}", file.display());
+                let _ = ticks.send(Tick::SeenFilesNotSaved);
+            }
+        }));
     }
 
     fn sniff_download_cached(&mut self, info: &DownloadInfo) -> ContainerVerdict {

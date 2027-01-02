@@ -404,7 +404,7 @@ fn should_round_trip_a_login() {
 }
 
 fn login(client_id: u32, capabilities: u32) -> Login {
-    Login { user_hash: HASH, client_id, tcp_port: 4662, udp_port: 0, nick: "x".into(), capabilities }
+    Login { user_hash: HASH, client_id, tcp_port: 4662, udp_port: 0, nick: "x".into(), capabilities, takeover: None }
 }
 
 #[test]

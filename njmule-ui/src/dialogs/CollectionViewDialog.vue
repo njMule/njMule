@@ -321,7 +321,7 @@ async function downloadSelected(): Promise<void> {
                         {{ t('IDS_ADDNEWFILESPAUSED') }}
                     </label>
                 </template>
-                <div class="dialog-actions" :class="{ 'first-action': first }">
+                <div class="dialog-buttons" :class="{ 'first-action': first }">
                     <span class="muted grow" dir="ltr">{{ total }}</span>
                     <DialogClose class="button">{{ t('IDS_CANCEL') }}</DialogClose>
                     <button
@@ -437,14 +437,11 @@ async function downloadSelected(): Promise<void> {
     gap: 8px;
 }
 
-.dialog-actions {
-    display: flex;
+.dialog-buttons {
     align-items: center;
-    gap: 8px;
-    margin-top: 4px;
 }
 
-.dialog-actions.first-action {
+.dialog-buttons.first-action {
     flex-direction: row-reverse;
 }
 </style>

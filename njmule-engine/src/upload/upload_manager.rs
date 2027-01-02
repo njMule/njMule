@@ -1456,16 +1456,16 @@ impl UploadManager {
         let Some(block) = session.next_block() else {
             return;
         };
-        let (link, user_hash, ip, trusted) = (slot.link, slot.client.user_hash, slot.client.ip, session.is_trusted());
+        let (link, user_hash, trusted) = (slot.link, slot.client.user_hash, session.is_trusted());
         if !self.has_friend_slot(&user_hash, trusted)
             && self.repeat_chunks.has_exceeded(&user_hash, &block.file, block.start, block.end, now)
         {
+            // Its address is not banned, as other clients may share it: this one waits for its turn again.
             tracing::debug!(
-                "Repeat chunk guard: banning {ip} after re-requesting a part delivered {} times",
+                "A client asks again for a part it got {} times: its slot ends",
                 repeat_chunk_guard::MAX_DELIVERIES
             );
-            self.ban(ip, now, "re-requested a part already delivered twice");
-            self.end_slot(link);
+            self.requeue(link, now);
             return;
         }
         let Some(file) = find(&block.file).filter(Uploadable::is_shareable) else {

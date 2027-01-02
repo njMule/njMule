@@ -22,12 +22,14 @@ use crate::api::ed2k_link::{self, FileLink};
 use crate::api::file_comment::FileComment;
 use crate::api::file_names;
 use crate::api::peer_comment::PeerComment;
+use crate::api::search_result::Name;
 use crate::config::next_download::NextDownload;
 use crate::config::obfuscation_mode::ObfuscationMode;
 use crate::download::download_queue::{self, DownloadQueue, QueueEvent};
 use crate::download::download_session::{Budget, Context, DownloadSession, Note, Outcome, State};
 use crate::download::endgame_trim;
 use crate::download::fruitless_ledger::{FruitlessSessionLedger, Verdict};
+use crate::download::import_parts::PartTaken;
 use crate::download::known_sources::{self, Candidate, Standing};
 use crate::ed3k::host::{BlockSpan, Wanted};
 use crate::ed3k::identity::parse_ed2k_user_hash_hint;
@@ -181,8 +183,8 @@ pub trait KadLink {
     /// Our address where Kad found us reachable; 0 when unknown or firewalled.
     fn public_ip(&self) -> u32;
     /// Sends a client packet over Kad's UDP port, which clients take re-asks on, obfuscated for `obfuscate_for` when
-    /// given.
-    fn send_datagram(&mut self, to: SocketAddr, packet: &Packet, obfuscate_for: Option<[u8; 16]>);
+    /// given; false when the buddy it goes through would drop it now.
+    fn send_datagram(&mut self, to: SocketAddr, packet: &Packet, obfuscate_for: Option<[u8; 16]>) -> bool;
     /// Asks a firewalled source to connect to us for `file`, as its `callback` says; false when it cannot be asked now.
     fn request_callback(&mut self, source: &KadSource, file: &[u8; 16]) -> bool;
 }
@@ -368,6 +370,17 @@ struct Client {
     reached: Option<Box<exchange::ExtendedSource>>,
     // How a source firewalled on Kad is asked to connect to us; none for any other source.
     kad: Option<KadSource>,
+}
+
+/// What the sources of a download tell of its file.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToldBySources {
+    /// The names at least two sources give it.
+    pub names: Vec<Name>,
+    pub has_aich: bool,
+    /// How many AICH hashes at least two networks each announced.
+    pub aich_hashes: usize,
+    pub complete_sources: u32,
 }
 
 // A client as a source of one download.
@@ -902,8 +915,12 @@ impl DownloadManager {
     }
 
     /// Writes a locally verified part's bytes into an incomplete download's `.part` file.
-    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> bool {
-        self.entries.contains_key(hash) && self.queue.import_verified_part(hash, part, data)
+    pub fn import_verified_part(&mut self, hash: &[u8; 16], part: usize, data: &[u8]) -> PartTaken {
+        if self.entries.contains_key(hash) {
+            self.queue.import_verified_part(hash, part, data)
+        } else {
+            PartTaken::Refused
+        }
     }
 
     /// Tells clients that trade with us over `ed3k`, which are then left alone here.
@@ -1004,20 +1021,18 @@ impl DownloadManager {
         self.settle(ours);
     }
 
-    /// Checks whether the inclusive byte range `[start, end]` of an active download is already written to disk;
-    /// when missing and `boost` is enabled, elevates priority for blocks overlapping that range.
-    pub fn request_seek(&mut self, hash: &[u8; 16], start: u64, end: u64, boost: bool, now: Instant) -> Option<bool> {
+    /// How many bytes of the inclusive range `[start, end]` of an active download are on the disk before its first
+    /// gap; with `boost`, the blocks missing in it come first for a while.
+    pub fn request_seek(&mut self, hash: &[u8; 16], start: u64, end: u64, boost: bool, now: Instant) -> Option<u64> {
         if !self.entries.contains_key(hash) {
             return None;
         }
         let file = &mut self.queue.get_mut(hash)?.file;
-        if file.is_range_available(start, end) {
-            return Some(true);
+        let here = file.bytes_from(start, end);
+        if boost && here <= end.saturating_sub(start) {
+            file.set_seek_range(start.saturating_add(here), end, now);
         }
-        if boost {
-            file.set_seek_range(start, end, now);
-        }
-        Some(false)
+        Some(here)
     }
 
     /// The download of `hash`, whose checked parts other clients may download.
@@ -1378,7 +1393,9 @@ impl DownloadManager {
             let Ok(packet) = encoded else {
                 continue;
             };
-            kad.send_datagram(target, &packet, key);
+            if !kad.send_datagram(target, &packet, key) {
+                continue;
+            }
             if let Some(client) = self.clients.get_mut(&address) {
                 client.pinged = Some(*hash);
                 client.pinged_at = Some(at_ipv6.map_or(address.ip(), |at| at.ip()));
@@ -1727,6 +1744,29 @@ impl DownloadManager {
     /// What the sources of the download said of the file.
     pub fn comments(&self, hash: &[u8; 16]) -> Vec<PeerComment> {
         self.entries.get(hash).map(|entry| entry.comments.values().cloned().collect()).unwrap_or_default()
+    }
+
+    /// What the sources of a download tell of the file. What one source alone says counts for nothing, as anyone can
+    /// be that one.
+    pub fn told_by_sources(&self, hash: &[u8; 16]) -> ToldBySources {
+        let (Some(entry), Some(download)) = (self.entries.get(hash), self.queue.get(hash)) else {
+            return ToldBySources::default();
+        };
+        let mut counts: HashMap<&str, u32> = HashMap::new();
+        for name in entry.sources.values().filter_map(|source| source.reported_name.as_deref()) {
+            let count = counts.entry(name).or_default();
+            *count = count.saturating_add(1);
+        }
+        let names = counts.into_iter().filter(|(_, sources)| *sources >= 2);
+        let has_aich = download.file.aich_hash().is_some();
+        ToldBySources {
+            names: names
+                .map(|(name, sources)| Name { name: name.to_owned(), sources, complete_sources: None })
+                .collect(),
+            has_aich,
+            aich_hashes: entry.aich_votes.announced_by(2).max(usize::from(has_aich)),
+            complete_sources: u32::try_from(self.complete_sources(hash, download.file.size())).unwrap_or(u32::MAX),
+        }
     }
 
     // A comment holding a word of the filter is left out, as spam; a source keeps its latest one.

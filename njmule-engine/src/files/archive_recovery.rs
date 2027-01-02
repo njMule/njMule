@@ -10,7 +10,9 @@ use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
-use crate::files::archive_listing::{self, ArchiveKind, GapMap, read_u16_le, read_u32_le, read_vint};
+use flate2::read::GzDecoder;
+
+use crate::files::archive_listing::{self, ArchiveKind, GapMap, GapStopReader, read_u16_le, read_vint};
 use crate::security::path_sanitizer;
 
 /// Summary of an archive recovery run.
@@ -52,6 +54,9 @@ pub fn recover_archive(
         let mut out = File::create(&output_path).map_err(|e| format!("cannot write recovered file: {e}"))?;
         let stats = match kind {
             ArchiveKind::Zip => recover_zip(&mut source, &gaps, &mut out)?,
+            ArchiveKind::Tar if archive_listing::is_gzip(&mut source, &gaps) => {
+                recover_tar_gz(&mut source, &gaps, &mut out)?
+            }
             ArchiveKind::Tar => recover_tar(&mut source, &gaps, &mut out)?,
             ArchiveKind::Rar => recover_rar(&mut source, &gaps, &mut out)?,
             ArchiveKind::Iso => recover_iso(&mut source, &gaps, &mut out)?,
@@ -100,6 +105,9 @@ fn recovered_file_name(base_name: &str, kind: ArchiveKind) -> String {
     }
 }
 
+// The flag of a ZIP entry whose sizes and checksum follow its data.
+const SIZES_AFTER_DATA: u16 = 0x0008;
+
 struct RecoveredZipEntry {
     version_needed: u16,
     flags: u16,
@@ -114,23 +122,25 @@ struct RecoveredZipEntry {
 }
 
 fn recover_zip(source: &mut File, gaps: &GapMap, out: &mut File) -> Result<(usize, usize, u64), String> {
-    // Discover entries via local headers across downloaded ranges, copy intact entries verbatim,
-    // and emit a fresh Central Directory + EOCD so the recovered ZIP is valid even when the
-    // original Central Directory was missing.
-    let listing = archive_listing::scan_zip_local_headers(source, gaps);
+    // Entries come from the Central Directory or, without it, from the local headers in the downloaded ranges; the
+    // intact ones are copied and a fresh Central Directory + EOCD makes the recovered ZIP valid.
+    let listing = archive_listing::inspect_zip(source, gaps);
     let mut cd_entries: Vec<RecoveredZipEntry> = Vec::new();
     let mut skipped = 0usize;
     let mut out_offset = 0u64;
 
     for entry in &listing.entries {
-        let Some(src_offset) = entry.offset else {
+        // The sizes and the checksum as the listing tells them: a local header may leave them to what follows the data.
+        let sizes = entry
+            .packed_size
+            .zip(Some(entry.size))
+            .and_then(|(packed, size)| Some((u32::try_from(packed).ok()?, u32::try_from(size).ok()?)));
+        let (Some(src_offset), Some((comp_size, uncomp_size)), Some(crc), true) =
+            (entry.offset, sizes, entry.crc, entry.complete)
+        else {
             skipped = skipped.saturating_add(1);
             continue;
         };
-        if !entry.complete {
-            skipped = skipped.saturating_add(1);
-            continue;
-        }
         source.seek(SeekFrom::Start(src_offset)).map_err(|e| e.to_string())?;
         let mut hdr = [0u8; 30];
         if source.read_exact(&mut hdr).is_err() || hdr.get(0..4) != Some(b"PK\x03\x04") {
@@ -138,19 +148,12 @@ fn recover_zip(source: &mut File, gaps: &GapMap, out: &mut File) -> Result<(usiz
             continue;
         }
         let version_needed = read_u16_le(&hdr, 4);
-        let flags = read_u16_le(&hdr, 6);
+        let flags = read_u16_le(&hdr, 6) & !SIZES_AFTER_DATA;
         let method = read_u16_le(&hdr, 8);
         let mod_time = read_u16_le(&hdr, 10);
         let mod_date = read_u16_le(&hdr, 12);
-        let crc = read_u32_le(&hdr, 14);
-        let comp_size = read_u32_le(&hdr, 18);
-        let uncomp_size = read_u32_le(&hdr, 22);
         let name_len = usize::from(read_u16_le(&hdr, 26));
         let extra_len = usize::from(read_u16_le(&hdr, 28));
-        if (flags & 0x0008) != 0 {
-            skipped = skipped.saturating_add(1);
-            continue;
-        }
         let Ok(local_offset) = u32::try_from(out_offset) else {
             skipped = skipped.saturating_add(1);
             continue;
@@ -161,6 +164,16 @@ fn recover_zip(source: &mut File, gaps: &GapMap, out: &mut File) -> Result<(usiz
         if source.read_exact(&mut name_bytes).is_err() || source.read_exact(&mut extra_bytes).is_err() {
             skipped = skipped.saturating_add(1);
             continue;
+        }
+        for (at, field) in [
+            (6, flags.to_le_bytes().to_vec()),
+            (14, crc.to_le_bytes().to_vec()),
+            (18, comp_size.to_le_bytes().to_vec()),
+            (22, uncomp_size.to_le_bytes().to_vec()),
+        ] {
+            if let Some(place) = hdr.get_mut(at..field.len().saturating_add(at)) {
+                place.copy_from_slice(&field);
+            }
         }
         out.write_all(&hdr).map_err(|e| e.to_string())?;
         out.write_all(&name_bytes).map_err(|e| e.to_string())?;
@@ -238,56 +251,121 @@ fn recover_tar(source: &mut File, gaps: &GapMap, out: &mut File) -> Result<(usiz
     let mut recovered = 0usize;
     let mut skipped = 0usize;
     let mut written = 0u64;
+    // Where the records that describe the next file start, such as its long name: they are worth nothing without it.
+    let mut about_next: Option<u64> = None;
 
-    while pos.saturating_add(512) <= gaps.file_size() {
-        if !gaps.is_present(pos, 512) {
-            break;
-        }
+    while pos.saturating_add(TAR_BLOCK) <= gaps.file_size() && gaps.is_present(pos, TAR_BLOCK) {
         source.seek(SeekFrom::Start(pos)).map_err(|e| e.to_string())?;
-        let mut hdr = [0u8; 512];
-        if source.read_exact(&mut hdr).is_err() {
+        let mut header = [0u8; 512];
+        if source.read_exact(&mut header).is_err() {
             break;
         }
-        if hdr.iter().all(|&b| b == 0) {
+        let Some(tar) = tar_header(&header) else {
             break;
+        };
+        let end = pos.saturating_add(TAR_BLOCK).saturating_add(tar.padded);
+        if tar.describes_next {
+            about_next.get_or_insert(pos);
+        } else {
+            let start = about_next.take().unwrap_or(pos);
+            let span = end.saturating_sub(start);
+            if gaps.is_present(start, span) {
+                source.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+                copy_exact_len(source, out, span).map_err(|e| e.to_string())?;
+                written = written.saturating_add(span);
+                recovered = recovered.saturating_add(1);
+            } else {
+                skipped = skipped.saturating_add(1);
+            }
         }
-        let size = parse_tar_octal(hdr.get(124..136).unwrap_or_default());
-        let padded_data = size.saturating_add(511) & !511u64;
-        let total = 512u64.saturating_add(padded_data);
-        if !gaps.is_present(pos, total) {
-            skipped = skipped.saturating_add(1);
-            pos = pos.saturating_add(total);
-            continue;
-        }
-        out.write_all(&hdr).map_err(|e| e.to_string())?;
-        copy_exact_len(source, out, padded_data).map_err(|e| e.to_string())?;
-        written = written.saturating_add(total);
-        recovered = recovered.saturating_add(1);
-        pos = pos.saturating_add(total);
+        pos = end;
     }
-
-    if recovered > 0 {
-        let eof = [0u8; 1024];
-        out.write_all(&eof).map_err(|e| e.to_string())?;
-        written = written.saturating_add(1024);
-    }
-    Ok((recovered, skipped, written))
+    finish_tar(out, recovered, written).map(|written| (recovered, skipped, written))
 }
 
-fn parse_tar_octal(field: &[u8]) -> u64 {
-    let mut val = 0u64;
-    for &b in field {
-        if b == 0 || b == b' ' {
-            if val > 0 {
-                break;
-            }
-            continue;
+// The files of a gzipped TAR come out one after the other, up to the first gap: the copy is a plain TAR of them.
+fn recover_tar_gz(source: &mut File, gaps: &GapMap, out: &mut File) -> Result<(usize, usize, u64), String> {
+    let compressed = GapStopReader::new(source, gaps).map_err(|e| e.to_string())?;
+    let mut input = GzDecoder::new(compressed);
+    let mut recovered = 0usize;
+    let mut skipped = 0usize;
+    // How much of what was written ends with a whole file.
+    let mut whole = 0u64;
+    let mut written = 0u64;
+    let mut header = [0u8; 512];
+    while input.read_exact(&mut header).is_ok() {
+        let Some(tar) = tar_header(&header) else {
+            break;
+        };
+        out.write_all(&header).map_err(|e| e.to_string())?;
+        let copied = copy_as_far(&mut input, out, tar.padded).map_err(|e| e.to_string())?;
+        written = written.saturating_add(TAR_BLOCK).saturating_add(copied);
+        if copied < tar.padded {
+            skipped = 1;
+            break;
         }
-        if (b'0'..=b'7').contains(&b) {
-            val = val.saturating_mul(8).saturating_add(u64::from(b.saturating_sub(b'0')));
+        if !tar.describes_next {
+            whole = written;
+            recovered = recovered.saturating_add(1);
         }
     }
-    val
+    out.set_len(whole).and_then(|()| out.seek(SeekFrom::Start(whole))).map_err(|e| e.to_string())?;
+    finish_tar(out, recovered, whole).map(|written| (recovered, skipped, written))
+}
+
+const TAR_BLOCK: u64 = 512;
+
+struct TarHeader {
+    // The bytes after the header, filled up to a whole block.
+    padded: u64,
+    // Whether it tells of the file that follows it, instead of being one.
+    describes_next: bool,
+}
+
+// None for the blocks of zeros that end an archive, and for what is no header.
+fn tar_header(block: &[u8; 512]) -> Option<TarHeader> {
+    let header = tar::Header::from_byte_slice(block);
+    // The checksum is that of the header with its own field blank.
+    let told = header.cksum().ok()?;
+    let sum = block.iter().enumerate().fold(0u32, |sum, (at, byte)| {
+        sum.saturating_add(u32::from(if (148..156).contains(&at) { b' ' } else { *byte }))
+    });
+    if told != sum {
+        return None;
+    }
+    let size = header.entry_size().ok()?;
+    let kind = header.entry_type();
+    Some(TarHeader {
+        padded: size.checked_next_multiple_of(TAR_BLOCK)?,
+        describes_next: kind.is_gnu_longname()
+            || kind.is_gnu_longlink()
+            || kind.is_pax_local_extensions()
+            || kind.is_pax_global_extensions(),
+    })
+}
+
+// Ends the copy with two blocks of zeros; answers its length, 0 without a file in it.
+fn finish_tar(out: &mut File, recovered: usize, written: u64) -> Result<u64, String> {
+    if recovered == 0 {
+        return Ok(0);
+    }
+    out.write_all(&[0u8; 1024]).map_err(|e| e.to_string())?;
+    Ok(written.saturating_add(1024))
+}
+
+// Copies up to `length` bytes, less when the input ends or fails before; answers how many.
+fn copy_as_far(input: &mut impl Read, out: &mut File, length: u64) -> io::Result<u64> {
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut copied = 0u64;
+    while copied < length {
+        let want = usize::try_from(length.saturating_sub(copied)).unwrap_or(usize::MAX).min(buffer.len());
+        let Some(Ok(read @ 1..)) = buffer.get_mut(..want).map(|space| input.read(space)) else {
+            break;
+        };
+        out.write_all(buffer.get(..read).unwrap_or_default())?;
+        copied = copied.saturating_add(u64::try_from(read).unwrap_or(0));
+    }
+    Ok(copied)
 }
 
 fn recover_rar(source: &mut File, gaps: &GapMap, out: &mut File) -> Result<(usize, usize, u64), String> {

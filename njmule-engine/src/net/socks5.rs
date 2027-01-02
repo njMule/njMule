@@ -231,16 +231,26 @@ pub async fn request(stream: &mut TcpStream, command: u8, target: &Target) -> Re
     Ok(bound)
 }
 
-/// Asks a SOCKS4 proxy, over a new connection to it, to connect to `target`, an IPv4 address.
-pub async fn connect4(stream: &mut TcpStream, target: SocketAddr) -> io::Result<()> {
-    let IpAddr::V4(ip) = target.ip() else {
-        return Err(io::Error::other("a SOCKS4 proxy reaches IPv4 addresses only"));
+/// Asks a SOCKS4 proxy, over a new connection to it, to connect to `target`: an IPv4 address, or a name the proxy looks
+/// up when it speaks 4a.
+pub async fn connect4(stream: &mut TcpStream, target: &Target) -> io::Result<()> {
+    let (ip, port, name) = match target {
+        Target::Address(SocketAddr::V4(v4)) => (*v4.ip(), v4.port(), None),
+        Target::Address(SocketAddr::V6(_)) => {
+            return Err(io::Error::other("a SOCKS4 proxy reaches IPv4 addresses only"));
+        }
+        // An address that is none says that the name follows.
+        Target::Name(name, port) => (Ipv4Addr::new(0, 0, 0, 1), *port, Some(name)),
     };
     let mut request = vec![4, CONNECT];
-    request.extend(target.port().to_be_bytes());
+    request.extend(port.to_be_bytes());
     request.extend(ip.octets());
     // An empty user id.
     request.push(0);
+    if let Some(name) = name.filter(|name| !name.contains('\0')) {
+        request.extend(name.as_bytes());
+        request.push(0);
+    }
     stream.write_all(&request).await?;
     let mut answer = [0; 8];
     stream.read_exact(&mut answer).await?;

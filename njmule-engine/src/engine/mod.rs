@@ -79,6 +79,7 @@ use crate::config::proxy_settings::ProxyType;
 use crate::config::schedule::{Rule, Schedule};
 use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_mode::UpdateMode;
+use crate::download::import_parts::PartTaken;
 use crate::ed3k::host::Host;
 use crate::ed3k::identity::{NODE_KEY_FILE, NodeKey};
 use crate::ed3k::links::Ed3kFileLink;
@@ -94,6 +95,7 @@ use crate::engine::network::{Command, ConnectError, DownloadChange, MoreAnswer};
 use crate::engine::notifier::Notifier;
 use crate::engine::switches::Switches;
 use crate::net::country_table::CountryTable;
+use crate::net::doh_resolver;
 use crate::net::relay_keeper::{self, RelayKeeper};
 use crate::net::routes::Routes;
 use crate::net::tcp_connector;
@@ -1376,8 +1378,9 @@ impl Engine {
         self.ask(|reply| Command::PreviewTarget(hash, shared, reply)).await.flatten()
     }
 
-    /// Checks whether `[start, end]` of a download is on disk and, when `download.seeking` is on, boosts it.
-    pub async fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> Option<bool> {
+    /// How many bytes of `[start, end]` of a download are on the disk before its first gap; with `download.seeking` on,
+    /// those missing come first.
+    pub async fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> Option<u64> {
         self.ask(|reply| Command::SeekDownload(hash, start, end, reply)).await.flatten()
     }
 
@@ -1392,8 +1395,8 @@ impl Engine {
     }
 
     /// Writes a locally verified part into an incomplete download.
-    pub async fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> bool {
-        self.ask(|reply| Command::ImportPart(hash, part, data, reply)).await.unwrap_or(false)
+    pub async fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> PartTaken {
+        self.ask(|reply| Command::ImportPart(hash, part, data, reply)).await.unwrap_or(PartTaken::Refused)
     }
 
     /// The comments the sources of a download gave on it.
@@ -1464,12 +1467,14 @@ impl Engine {
         self.ask(|reply| Command::RateSpam(results, reply)).await.unwrap_or_default()
     }
 
-    /// Evaluates search results for fake-file heuristics and previously seen hashes.
+    /// Evaluates search results for fake-file heuristics, and tells which files were seen before `since`, in seconds
+    /// since 1970.
     pub async fn assess_search_results(
         &self,
         results: Vec<SearchResult>,
+        since: u64,
     ) -> Vec<(crate::search::fake_file_detector::Assessment, bool)> {
-        self.ask(|reply| Command::AssessSearchResults(results, reply)).await.unwrap_or_default()
+        self.ask(|reply| Command::AssessSearchResults(results, since, reply)).await.unwrap_or_default()
     }
 
     /// Evaluates downloads for fake-file heuristics and container sniffing.
@@ -1965,11 +1970,15 @@ impl NjMuleEngine for Engine {
         Engine::download_data(self, hash)
     }
 
+    async fn look_up(&self, address: &str) -> io::Result<Vec<SocketAddr>> {
+        doh_resolver::resolve_address(address, &self.shared.routes).await
+    }
+
     fn preview_target(&self, hash: [u8; 16], shared: bool) -> impl Future<Output = Option<PreviewTarget>> + Send {
         Engine::preview_target(self, hash, shared)
     }
 
-    fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> impl Future<Output = Option<bool>> + Send {
+    fn seek_download(&self, hash: [u8; 16], start: u64, end: u64) -> impl Future<Output = Option<u64>> + Send {
         Engine::seek_download(self, hash, start, end)
     }
 
@@ -1983,7 +1992,12 @@ impl NjMuleEngine for Engine {
         Engine::supply_download_hash_set(self, hash, hashes)
     }
 
-    fn import_download_part(&self, hash: [u8; 16], part: usize, data: Vec<u8>) -> impl Future<Output = bool> + Send {
+    fn import_download_part(
+        &self,
+        hash: [u8; 16],
+        part: usize,
+        data: Vec<u8>,
+    ) -> impl Future<Output = PartTaken> + Send {
         Engine::import_download_part(self, hash, part, data)
     }
 
@@ -2042,8 +2056,9 @@ impl NjMuleEngine for Engine {
     fn assess_search_results(
         &self,
         results: Vec<SearchResult>,
+        since: u64,
     ) -> impl Future<Output = Vec<(crate::search::fake_file_detector::Assessment, bool)>> + Send {
-        Engine::assess_search_results(self, results)
+        Engine::assess_search_results(self, results, since)
     }
 
     fn assess_downloads(

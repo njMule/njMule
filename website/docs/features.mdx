@@ -35,6 +35,9 @@ network.
   file is shared under. The searches left open come back at the next start.
 - **Spam filter**: results you mark as spam teach njMule their hash, name, size and the servers that
   gave them, and similar results are rated as spam from then on.
+- **Confidence** of results and downloads: a warning, never a block, for a file whose content is not
+  what its name says, whose names contradict each other or that others call a fake, with the reasons.
+  Files that an earlier search found can be hidden.
 - **Downloads** checked part by part against their hashes, rarest parts first; a corrupt part is
   repaired from AICH recovery data, downloading only its bad blocks, and a source that keeps sending
   corrupt data is banned. Sources come from the links, the server, the other servers over UDP, Kad
@@ -44,11 +47,18 @@ network.
   that asks first and can be undone for a few seconds, new downloads paused and the next one started
   when one ends, preview of the first and last parts in your video player, HTTP byte-range preview
   streaming (with optional download seeking), endgame slow-source trimming, behavioural transfer
-  guards, renaming, and tidy file names. Downloads that receive nothing for a number of days can be
-  deleted by themselves (off by default).
+  guards, renaming one by one or many together, and tidy file names. Downloads that receive nothing
+  for a number of days can be deleted by themselves (off by default).
+- **Archives looked into** before they are complete: the files of a ZIP, TAR, RAR, 7z or ISO, and a
+  separate copy of those that have arrived whole.
+- **Parts you already have**: verified parts are taken from a file of yours, or from the folders you
+  have scanned for copies.
 - **Uploads** through a queue scored by waiting time, credits and file priority (with waiting
   times preserved across restarts and brief disconnections), with secure identification, so that
   your credits with other clients stay yours; bans for clients that ask too often.
+- **PowerShare**: more upload slots for the files you choose, or for those the network has few
+  complete copies of, until enough have spread. Clients can also be scored by how they behave (off
+  by default).
 
 More in [Transfers](desktop/transfers.mdx), [Search](desktop/search.mdx) and
 [Servers and Kad](network/servers-and-kad.mdx).
@@ -100,6 +110,9 @@ More in [ed3k network](network/ed3k.mdx).
   are still writing.
 - **Upload priorities** (Very low to Release, or Auto), renaming, comments and ratings, and the
   requests, accepted requests and bytes sent of each file, for this session or all of them.
+- **Details of media files** (length, bitrate, codecs, size of the picture, title, artist, album),
+  read from the files themselves and told to those who search for them.
+- **Collections**: `.emulecollection` files with the links of many files, opened, made and signed.
 - **Who may see your files**: everybody, your friends or nobody (the default).
 - **Categories** for downloads, each with a name, a tint, a folder of its own, a priority and file
   name patterns that sort new downloads into it.

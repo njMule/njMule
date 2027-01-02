@@ -58,3 +58,10 @@ What the golden vectors do not show, the data's own hashes being theirs:
   `master` hash and `parts` hashes;
 - `aich-recovery`: the recovery data `in` of `part` of a file of `size` with the AICH `master`
   hash, as made and changed, with the block hashes it proves, or `"error":"unproven"`.
+
+## `archives/`
+
+The same three files and two folders packed by 7-Zip 25 (`-mtm=off`): with its list packed, which is
+what it does by itself (`packed-header.7z`), with the list as it is (`-mhc=off`, `plain-header.7z`),
+with a password for the data (`-p`, `encrypted-data.7z`) and for the names too (`-mhe=on`,
+`encrypted-names.7z`). Their content is made up: a sentence repeated, and counted bytes.

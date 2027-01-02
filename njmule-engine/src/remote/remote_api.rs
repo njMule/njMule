@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use axum::body::{Body as HttpBody, Bytes};
+use axum::body::Body as HttpBody;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{FromRequest, Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, Uri, header};
@@ -19,10 +19,8 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post, put};
 use axum::{Extension, Json, Router};
-use futures_util::stream;
 use reqwest::Url;
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncSeekExt, SeekFrom};
 use tokio::sync::{Semaphore, broadcast, watch};
 use tower::ServiceExt;
 
@@ -41,6 +39,8 @@ use crate::api::shared_directory::{self, SharedDirectory};
 use crate::api::update_status::{Install, UpdateStatus};
 use crate::api::upload_priority::UploadPriority;
 use crate::api::{nj_mule_info, search_request};
+use crate::app::mcp_bridge;
+use crate::config::app_directories::AppDirectories;
 use crate::config::bind_interface;
 use crate::config::preferences::Preferences;
 use crate::config::schedule::Schedule;
@@ -58,6 +58,7 @@ use crate::files::{archive_listing, archive_recovery};
 use crate::remote::api_specification::{self, ApiSpecification};
 use crate::remote::conversations::Conversations;
 use crate::remote::desktop_integration::{Change as DesktopChange, DesktopError, DesktopIntegration};
+use crate::remote::preview_stream::{self, Awaited, Unfinished};
 use crate::remote::rate_history::{self, RateHistory};
 use crate::remote::recent_log::RecentLog;
 use crate::remote::search_collector::{Asked, SearchCollector};
@@ -287,6 +288,7 @@ fn routes<E: NjMuleEngine>() -> Router<E> {
         .route("/folders/check", post(check_folder))
         .route("/folders/browse", get(browse_folders))
         .route("/categories", get(categories::<E>).put(set_categories::<E>))
+        .route("/mcp/command", get(mcp_command::<E>))
         .route("/shutdown", post(shutdown))
         .route("/status", get(status::<E>))
         .route(
@@ -521,6 +523,15 @@ async fn set_limits<E: NjMuleEngine>(State(engine): State<E>, Body(body): Body) 
     }
     let now = engine.update_preferences(&changes).map_err(|reason| ApiError::new(StatusCode::BAD_REQUEST, reason))?;
     Ok(Json(api_json::limits(&now)))
+}
+
+/// What an MCP client of the engine's computer starts to reach this njMule.
+async fn mcp_command<E: NjMuleEngine>(State(engine): State<E>) -> Result<Json<Value>, ApiError> {
+    let executable = std::env::current_exe()
+        .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "njMule does not know where it runs from."))?;
+    let alone = AppDirectories::found_by_others();
+    let (command, arguments) = mcp_bridge::local_command(&executable, &engine.directories(), alone.as_ref());
+    Ok(Json(json!({"command": command, "args": arguments})))
 }
 
 /// The folders downloads go to, the profile's own where the preferences name none.
@@ -1011,7 +1022,7 @@ async fn send_message<E: NjMuleEngine>(
     Extension(chats): Extension<Chats>,
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
-    let to = client_address(text(&body, "to")?).await?;
+    let to = client_address(&engine, text(&body, "to")?).await?;
     let message = text(&body, "text")?.to_owned();
     engine.send_message(to, message.clone()).await;
     chatting(&chats).sent(&to.to_string(), &message, SystemTime::now());
@@ -1380,7 +1391,7 @@ fn guest_events(wanted: &mut Vec<String>) -> Result<(), ApiError> {
 }
 
 async fn hello<E: NjMuleEngine>(State(engine): State<E>, Path(address): Path<String>) -> Result<Json<Value>, ApiError> {
-    let target = client_address(&address).await?;
+    let target = client_address(&engine, &address).await?;
     let info = engine.hello(target).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(api_json::peer_info(&info)))
 }
@@ -1389,17 +1400,18 @@ async fn browse_client<E: NjMuleEngine>(
     State(engine): State<E>,
     Path(address): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let target = client_address(&address).await?;
+    let target = client_address(&engine, &address).await?;
     let files = engine.browse(target).await.map_err(|e| ApiError::new(StatusCode::BAD_GATEWAY, e.to_string()))?;
     Ok(Json(Value::Array(files.iter().filter_map(api_json::shared_by_client).collect())))
 }
 
 // A client's `host:port`, its name looked up.
-async fn client_address(address: &str) -> Result<std::net::SocketAddr, ApiError> {
-    tokio::net::lookup_host(address)
+async fn client_address<E: NjMuleEngine>(engine: &E, address: &str) -> Result<std::net::SocketAddr, ApiError> {
+    engine
+        .look_up(address)
         .await
         .ok()
-        .and_then(|mut found| found.next())
+        .and_then(|found| found.first().copied())
         .ok_or_else(|| ApiError::new(StatusCode::BAD_REQUEST, format!("Not a client address: {address}")))
 }
 
@@ -1480,9 +1492,11 @@ async fn bootstrap_kad<E: NjMuleEngine>(State(engine): State<E>, Body(body): Bod
         return Err(ApiError::new(StatusCode::BAD_REQUEST, "Give the node's address."));
     };
     let invalid = || ApiError::new(StatusCode::BAD_REQUEST, format!("Not a node's address: {text}"));
-    let node = tokio::net::lookup_host(text)
+    let node = engine
+        .look_up(text)
         .await
         .map_err(|_| invalid())?
+        .into_iter()
         .find_map(|address| match address {
             std::net::SocketAddr::V4(v4) if v4.port() != 0 => Some(v4),
             _ => None,
@@ -1699,6 +1713,7 @@ async fn search_results<E: NjMuleEngine>(
 ) -> Result<Json<Value>, ApiError> {
     let id = search_id(&id)?;
     let found = collected(&searches).results(id).ok_or_else(no_search)?;
+    let first_heard = collected(&searches).first_heard(id).unwrap_or(0);
     // Rated now, as the files marked since they came make them.
     let mut rated = engine.rate_spam(found).await;
     rated.sort_by_key(|result| (result.is_spam(), Reverse(result.sources)));
@@ -1706,7 +1721,7 @@ async fn search_results<E: NjMuleEngine>(
     // A search the server holds more results of waits for them to be asked: nothing comes until then.
     let running = collected(&searches).running(id) && !more;
     let known = Known::now(&engine).await;
-    let assessments = engine.assess_search_results(rated.clone()).await;
+    let assessments = engine.assess_search_results(rated.clone(), first_heard).await;
     let results: Vec<Value> = rated
         .iter()
         .enumerate()
@@ -2034,7 +2049,7 @@ async fn recover_download_archive<E: NjMuleEngine>(
     let path = target.path;
     let name = target.name;
     let size = target.size;
-    let target_dir = engine.directories().downloads.clone();
+    let target_dir = engine.preferences().effective_incoming_dir(&engine.directories());
     let report = tokio::task::spawn_blocking(move || {
         archive_recovery::recover_archive(&path, &target_dir, &name, size, &missing)
     })
@@ -2175,7 +2190,7 @@ async fn add_download_source<E: NjMuleEngine>(
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
     let hash = file_hash(&hash)?;
-    let source = client_address(text(&body, "address")?.trim()).await?;
+    let source = client_address(&engine, text(&body, "address")?.trim()).await?;
     let made = engine.add_source(hash, source).await;
     changed(&engine, hash, made).await
 }
@@ -2186,7 +2201,7 @@ async fn swap_source_to_download<E: NjMuleEngine>(
     Body(body): Body,
 ) -> Result<Json<Value>, ApiError> {
     let hash = file_hash(&hash)?;
-    let source = client_address(text(&body, "address")?.trim()).await?;
+    let source = client_address(&engine, text(&body, "address")?.trim()).await?;
     Ok(Json(json!({"moved": engine.swap_source_to_download(hash, source).await})))
 }
 
@@ -2297,7 +2312,7 @@ async fn stream_preview<E: NjMuleEngine>(
     query: &HashMap<String, String>,
     headers: &HeaderMap,
     tokens: &StreamTokenStore,
-    mut closing: watch::Receiver<bool>,
+    closing: watch::Receiver<bool>,
     require_token: bool,
 ) -> Result<Response, ApiError> {
     if require_token {
@@ -2329,62 +2344,30 @@ async fn stream_preview<E: NjMuleEngine>(
         None => (0, target.size.saturating_sub(1), false),
     };
 
+    let mut unfinished = None;
+    let mut end = end;
     if !shared && !target.complete && target.size > 0 {
         let seeking = engine.preferences().download_seeking;
-        let deadline = tokio::time::Instant::now()
-            .checked_add(stream_tokens::SEEK_WAIT_TIMEOUT)
-            .unwrap_or_else(tokio::time::Instant::now);
-        loop {
-            match engine.seek_download(parsed, start, end).await {
-                Some(true) => break,
-                None => return Err(ApiError::new(StatusCode::NOT_FOUND, "Download no longer exists.")),
-                Some(false) if !seeking => {
-                    return Ok(service_unavailable("Requested byte range is not downloaded yet."));
-                }
-                Some(false) => {
-                    if tokio::time::Instant::now() >= deadline {
-                        return Ok(service_unavailable("Timed out waiting for requested byte range to download."));
-                    }
-                    tokio::select! {
-                        _ = tokio::time::sleep(Duration::from_millis(250)) => {}
-                        _ = closing.changed() => {
-                            if *closing.borrow() {
-                                return Ok(service_unavailable("Engine is shutting down."));
-                            }
-                        }
-                    }
-                }
-            }
+        let mut download = Unfinished { engine: engine.clone(), hash: parsed, closing };
+        let patience = if seeking { stream_tokens::SEEK_WAIT_TIMEOUT } else { Duration::ZERO };
+        let here = match download.wait_for(start, end, patience).await {
+            Awaited::Here(bytes) => bytes,
+            Awaited::Late => return Ok(service_unavailable("The requested bytes are not downloaded yet.")),
+            Awaited::Closing => return Ok(service_unavailable("njMule is closing.")),
+            Awaited::Gone => return Err(ApiError::new(StatusCode::NOT_FOUND, "Download no longer exists.")),
+        };
+        // Without priority the missing bytes may come much later: a range ends at the first of them, as it may.
+        if is_partial && !seeking {
+            end = end.min(start.saturating_add(here).saturating_sub(1));
         }
+        unfinished = Some(download);
     }
 
     let length = if target.size == 0 { 0 } else { end.saturating_sub(start).saturating_add(1) };
     let mime = stream_tokens::detect_mime(&target.path, &target.name);
-    let mut file = tokio::fs::File::open(&target.path)
+    let bytes = preview_stream::open(&target.path, start, length, unfinished)
         .await
         .map_err(|_| ApiError::new(StatusCode::NOT_FOUND, "File data is not readable."))?;
-    if length > 0 {
-        file.seek(SeekFrom::Start(start))
-            .await
-            .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not seek file."))?;
-    }
-
-    let chunk_stream = stream::unfold((file, length), |(mut file, remaining)| async move {
-        if remaining == 0 {
-            return None;
-        }
-        let want = usize::try_from(remaining.min(64 * 1024)).unwrap_or(64 * 1024);
-        let mut buf = vec![0u8; want];
-        match file.read(&mut buf).await {
-            Ok(0) => None,
-            Ok(n) => {
-                buf.truncate(n);
-                let next_remaining = remaining.saturating_sub(u64::try_from(n).unwrap_or(u64::MAX));
-                Some((Ok::<Bytes, std::io::Error>(Bytes::from(buf)), (file, next_remaining)))
-            }
-            Err(err) => Some((Err(err), (file, 0))),
-        }
-    });
 
     let status = if is_partial { StatusCode::PARTIAL_CONTENT } else { StatusCode::OK };
     let mut builder = Response::builder()
@@ -2398,7 +2381,7 @@ async fn stream_preview<E: NjMuleEngine>(
         builder = builder.header(header::CONTENT_RANGE, format!("bytes {start}-{end}/{}", target.size));
     }
     builder
-        .body(HttpBody::from_stream(chunk_stream))
+        .body(HttpBody::from_stream(bytes))
         .map_err(|_| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, "Could not build stream response."))
 }
 
@@ -2780,8 +2763,10 @@ async fn create_collection<E: NjMuleEngine>(
     let safe_stem = path_sanitizer::file_name(&base_name);
     let file_name = format!("{safe_stem}{}", collection::EXTENSION);
     let saved_path = if save_to_incoming {
-        let target = path_sanitizer::resolve_inside(&engine.directories().downloads, &file_name)
-            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Invalid collection file name: {e}")))?;
+        // A collection of that name already there stays: this one gets a name of its own.
+        let incoming = engine.preferences().effective_incoming_dir(&engine.directories());
+        let target = path_sanitizer::reserve(&incoming, &file_name)
+            .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, format!("Cannot save collection: {e}")))?;
         tokio::fs::write(&target, &bytes)
             .await
             .map_err(|e| ApiError::new(StatusCode::INTERNAL_SERVER_ERROR, format!("Cannot save collection: {e}")))?;
@@ -2923,10 +2908,7 @@ async fn import_download_parts<E: NjMuleEngine>(
                 g.imported_parts = p.imported_parts;
                 g.imported_bytes = p.imported_bytes;
             },
-            |verified| {
-                let ok = handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data));
-                if ok { Ok(()) } else { Err("download no longer accepts imported parts".to_owned()) }
-            },
+            |verified| handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data)),
         );
         // Before the state is locked: a request for it would hold up a thread the engine may need to answer.
         if let Ok(report) = &outcome
@@ -3031,12 +3013,7 @@ async fn scan_local_copies<E: NjMuleEngine>(
                     &cancel,
                     |_| {},
                     |verified| {
-                        let ok = handle.block_on(engine_task.import_download_part(
-                            target.hash,
-                            verified.part,
-                            verified.data,
-                        ));
-                        if ok { Ok(()) } else { Err("skipped".to_owned()) }
+                        handle.block_on(engine_task.import_download_part(target.hash, verified.part, verified.data))
                     },
                 ) {
                     total_scanned_parts = total_scanned_parts.saturating_add(report.scanned_parts);

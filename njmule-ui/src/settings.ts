@@ -70,6 +70,8 @@ export interface Field {
     check?: Check;
     /** Shown in the empty field: a translation key, or words the same in every language. */
     placeholder?: string;
+    /** Values to choose from, each with its name; any other may be typed. */
+    suggestions?: Option[];
     /** Read left to right in every language: paths, addresses and command lines. */
     ltr?: boolean;
     /** A word after the field, such as its unit. */
@@ -91,7 +93,8 @@ export interface Field {
 }
 
 /** A button of a row, which acts rather than sets. */
-export type Action = 'checkUpdate' | 'serverLists' | 'updateIpFilter' | 'testNotifications' | 'migrateEd3kHash';
+export type Action =
+    'checkUpdate' | 'serverLists' | 'updateIpFilter' | 'testNotifications' | 'migrateEd3kHash' | 'copyMcpSetup';
 
 export interface Row {
     /** A translation key, or a word the same in every language such as UDP; empty for none. */
@@ -162,7 +165,18 @@ const FOLDER = {
     columns: 32,
     placeholder: 'nj.settings.defaultDir',
 } as const;
+const MCP_ON: Condition = { key: 'mcp.enabled', values: ['true'] };
 const PROXY_ON: Condition = { key: 'proxy.type', values: ['SOCKS', 'HTTP'] };
+/** Resolvers that answer at a bare address, so that no name is looked up to reach them. */
+export const DOH_RESOLVERS: Option[] = [
+    { value: 'https://1.1.1.1/dns-query', label: 'Cloudflare' },
+    { value: 'https://8.8.8.8/dns-query', label: 'Google' },
+    { value: 'https://9.9.9.9/dns-query', label: 'Quad9' },
+    { value: 'https://94.140.14.14/dns-query', label: 'AdGuard' },
+    { value: 'https://208.67.222.222/dns-query', label: 'OpenDNS' },
+    { value: 'https://76.76.2.11/p0', label: 'Control D' },
+    { value: 'https://185.222.222.222/dns-query', label: 'DNS.SB' },
+];
 const PROXY_DOH_ON: Condition = { key: 'proxy.dohEnabled', values: ['true'] };
 
 function one(field: Field, row: Omit<Row, 'fields'>): Row {
@@ -627,6 +641,7 @@ export const PAGES: Page[] = [
                             grow: true,
                             columns: 32,
                             placeholder: 'https://1.1.1.1/dns-query',
+                            suggestions: DOH_RESOLVERS,
                             enabledWhen: [PROXY_ON, PROXY_DOH_ON],
                             requiredWhen: PROXY_DOH_ON,
                         },
@@ -1024,7 +1039,14 @@ export const PAGES: Page[] = [
             },
             {
                 title: 'nj.mcp.section',
-                rows: [toggle('mcp.enabled', 'nj.mcp.enabled', { hint: 'nj.mcp.enabled.hint' })],
+                rows: [
+                    toggle('mcp.enabled', 'nj.mcp.enabled', { hint: 'nj.mcp.enabled.hint' }),
+                    one(
+                        { key: 'mcp.readOnly', kind: 'switch', enabledWhen: [MCP_ON] },
+                        { label: 'nj.mcp.readOnly', hint: 'nj.mcp.readOnly.hint' },
+                    ),
+                    { label: 'nj.mcp.setup', hint: 'nj.mcp.setup.hint', fields: [], action: 'copyMcpSetup' },
+                ],
             },
         ],
     },

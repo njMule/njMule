@@ -7,6 +7,7 @@ import { computed, nextTick, onActivated, onMounted, ref, shallowRef, watch } fr
 import { answer, api } from '../api/client';
 import { rate } from '../format';
 import { keepLanguage, keptLanguage, LANGUAGES, t } from '../i18n';
+import { mcpEntry, TOKEN_PLACE } from '../mcp';
 import { currentPlatform, type Platform } from '../platform';
 import {
     defaultWords,
@@ -435,6 +436,16 @@ async function migrateEd3kHash(): Promise<void> {
     }
 }
 
+async function copyMcpSetup(): Promise<void> {
+    try {
+        const entry = await mcpEntry(platform.value);
+        await navigator.clipboard.writeText(entry);
+        message(entry.includes(TOKEN_PLACE) ? t('nj.mcp.copiedToken', TOKEN_PLACE) : t('nj.mcp.copied'));
+    } catch (e) {
+        problem((e as Error).message);
+    }
+}
+
 function act(row: Row, action: Action): void {
     switch (action) {
         // Looks now, whatever the mode: the answer opens in its own window.
@@ -452,6 +463,9 @@ function act(row: Row, action: Action): void {
             break;
         case 'migrateEd3kHash':
             void migrateEd3kHash();
+            break;
+        case 'copyMcpSetup':
+            void copyMcpSetup();
             break;
     }
 }

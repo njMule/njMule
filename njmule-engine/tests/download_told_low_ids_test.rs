@@ -75,8 +75,7 @@ async fn should_ask_a_source_taking_direct_callbacks_by_a_datagram() {
 #[tokio::test]
 async fn should_meet_a_source_by_the_server_it_is_on_when_we_are_firewalled_too() {
     for (server, asked) in [(OUR_SERVER, None), (OTHER_SERVER, Some(SocketAddrV4::new(OTHER_SERVER, SERVER_PORT)))] {
-        let mut told = Told::with_id(LOW_ID).await;
-        told.given_servers_introduce_us();
+        let mut told = Told::introduced_by_servers().await;
 
         told.when_another_client_tells_of(on(server, ROUTE)).await;
 
@@ -87,8 +86,7 @@ async fn should_meet_a_source_by_the_server_it_is_on_when_we_are_firewalled_too(
 #[tokio::test]
 async fn should_meet_a_source_by_its_buddy_rather_than_by_its_server_when_it_goes_through_its_router() {
     for (options, by_buddy) in [(0, false), (OPTION_UTP, true), (OPTION_QUIC, true)] {
-        let mut told = Told::with_id(LOW_ID).await;
-        told.given_servers_introduce_us();
+        let mut told = Told::introduced_by_servers().await;
         let mut source = on(OUR_SERVER, Route { buddy: Some(BUDDY), ..ROUTE });
         source.source.crypt_options = options;
 
@@ -111,8 +109,7 @@ async fn should_leave_a_source_no_way_leads_to() {
 
 #[tokio::test]
 async fn should_take_a_source_of_another_server_that_we_met() {
-    let mut told = Told::with_id(LOW_ID).await;
-    told.given_servers_introduce_us();
+    let mut told = Told::introduced_by_servers().await;
     told.given_another_client_told_of(on(OTHER_SERVER, ROUTE)).await;
     told.given_we_met_it().await;
 
@@ -154,9 +151,22 @@ struct Told {
 
 impl Told {
     async fn with_id(our_id: u32) -> Self {
+        Self::start(our_id, false).await
+    }
+
+    // With a LowID, which our servers help to meet others. So from the start: the downloads look at it now and then.
+    async fn introduced_by_servers() -> Self {
+        Self::start(LOW_ID, true).await
+    }
+
+    async fn start(our_id: u32, introduces: bool) -> Self {
         let engine = Engine { kad_running: true, ..Engine::default() };
         let downloads = Downloads::start_with(OURS, our_id, Downloads::settings(), engine);
-        downloads.server.lock().unwrap().server_ip = u32::from(OUR_SERVER);
+        {
+            let mut server = downloads.server.lock().unwrap();
+            server.server_ip = u32::from(OUR_SERVER);
+            server.introduces = introduces;
+        }
         downloads
             .run(|lab| {
                 lab.ours = lab.ours.with_extended_source_exchange();
@@ -169,10 +179,6 @@ impl Told {
         downloads.add(teller.link("told.bin", 5000, FILE)).await;
         let source = ScriptedSource::with_udp_port(TOLD, 0, 0, ROUTE.udp_port).await;
         Self { downloads, teller, asking: None, source, link: None }
-    }
-
-    fn given_servers_introduce_us(&self) {
-        self.server(|server| server.introduces = true);
     }
 
     async fn given_another_client_told_of(&mut self, source: ExtendedSource) {

@@ -111,7 +111,7 @@ Right-click the files chosen, or use the buttons above them:
 |---|---|
 | **Open Folder** | Opens the file's folder in your file manager, with the file selected (one file; in the desktop app on njMule's computer). |
 | **Rename** | Renames the file on disk: see [renaming](#renaming-a-shared-file) (one file). |
-| **Mass rename…** | Batch renames two or more chosen files with prefix/suffix, plain-text or regex find/replace, separator cleanup, case transforms, sequential numbering, live before/after preview and collision checks. |
+| **Mass rename…** | Renames two or more chosen files at once; see [Rename many files](#rename-many-files). |
 | **Comments...** | Your comment and rating of the file: see [comments](#comments-and-ratings) (one file). |
 | **Priority** ▸ | **Very Low**, **Low**, **Normal**, **High**, **Release** or **Auto**. |
 | **PowerShare** ▸ | **Default**, **Auto**, **On** or **Off**; per-file overrides are kept in `powershare.properties` (see [Bandwidth → PowerShare](../settings/bandwidth.mdx#powershare)). |
@@ -134,6 +134,25 @@ are kept as eMule keeps them, so an imported profile keeps its own.
 press **Rename**. The file keeps its hashes and its priority, and others find it under the new name
 once njMule publishes it again. Names that are never shared (such as backup, temporary or hidden
 files) are refused.
+
+### Rename many files
+
+Choose two or more files and **Mass rename…**. The extensions stay as they are, and the list below
+shows each name before and after.
+
+- **All names at once** is one line for all the names: a character they have in common shows as it
+  is, `·` stands for those that differ. What you type, delete or replace there happens at the same
+  place in every name. Places are counted **From the start** or, for names that end alike, **From the
+  end**.
+- **Paste a column** puts each line of the clipboard into the name of the same row, where the cursor
+  is: the titles of the episodes, for example. Pasting several lines into the line does the same.
+  **Original names** takes you back.
+- The rules then apply to the names: find and replace, plain or with a regular expression, a prefix
+  and a suffix, dots and underscores turned into spaces, characters to remove, upper and lower case,
+  a number for each file.
+
+**Rename** is off while two files would get the same name, or one that another file of the same
+folder has.
 
 ### Comments and ratings
 

@@ -59,6 +59,8 @@ pub struct Engine {
     pub kad_running: bool,
     pub kad_asked: Vec<[u8; 16]>,
     pub kad_public_ip: u32,
+    /// Whether the buddies of our sources take no more requests for now.
+    pub kad_relays_full: bool,
     /// The client datagrams sent over Kad's port: where, what, and the user hash that obfuscates them.
     pub kad_sent: Vec<(SocketAddr, njmule_engine::protocol::packet::Packet, Option<[u8; 16]>)>,
     /// The firewalled sources Kad was asked to have call us, and for which file.
@@ -83,8 +85,12 @@ impl KadLink for Kad {
         to: SocketAddr,
         packet: &njmule_engine::protocol::packet::Packet,
         obfuscate_for: Option<[u8; 16]>,
-    ) {
-        self.0.lock().unwrap().kad_sent.push((to, packet.clone(), obfuscate_for));
+    ) -> bool {
+        let mut engine = self.0.lock().unwrap();
+        if !engine.kad_relays_full {
+            engine.kad_sent.push((to, packet.clone(), obfuscate_for));
+        }
+        !engine.kad_relays_full
     }
 
     fn request_callback(

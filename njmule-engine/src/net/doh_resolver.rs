@@ -5,7 +5,7 @@
 //! the system DNS resolver.
 //!
 //! Wire DNS queries (RFC 1035) are sent with `GET` and the `dns` base64url query parameter via
-//! [`crate::net::http_route::client`], so requests automatically honour the configured proxy and bound network
+//! [`crate::net::http_route::dns_client`], so requests automatically honour the configured proxy and bound network
 //! interface. Local names (single-label names, `.local`, `.lan`, `.localhost`, `.internal`, `.home.arpa`) are never
 //! forwarded to an external DoH endpoint.
 
@@ -43,25 +43,6 @@ const HEADER_LEN: usize = 12;
 const MAX_DOMAIN_LEN: usize = 253;
 const MAX_LABEL_LEN: usize = 63;
 const DNS_MESSAGE_MEDIA_TYPE: &str = "application/dns-message";
-
-/// A well-known DoH provider entry.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Provider {
-    pub name: &'static str,
-    pub url: &'static str,
-}
-
-/// Built-in DoH providers. IP-literal endpoints avoid a bootstrap DNS lookup when a proxy does not resolve names
-/// itself.
-pub const PROVIDERS: &[Provider] = &[
-    Provider { name: "Cloudflare", url: "https://1.1.1.1/dns-query" },
-    Provider { name: "Google", url: "https://8.8.8.8/dns-query" },
-    Provider { name: "Quad9", url: "https://9.9.9.9/dns-query" },
-    Provider { name: "Mullvad", url: "https://dns.mullvad.net/dns-query" },
-    Provider { name: "AdGuard", url: "https://dns.adguard-dns.com/dns-query" },
-    Provider { name: "Control D", url: "https://freedns.controld.com/p0" },
-    Provider { name: "OpenDNS", url: "https://doh.opendns.com/dns-query" },
-];
 
 /// Parsed TXT answer records and their minimum TTL.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -308,7 +289,7 @@ pub async fn query(routes: &Routes, doh_url: &str, name: &str, qtype: u16, timeo
     url.query_pairs_mut().append_pair("dns", &encoded);
 
     let deadline = Instant::now().checked_add(timeout).unwrap_or_else(Instant::now);
-    let client = http_route::client(routes)?;
+    let client = http_route::dns_client(routes).await?;
     let mut response = within(deadline, client.get(url).header(ACCEPT, DNS_MESSAGE_MEDIA_TYPE).send())
         .await?
         .map_err(http_failure)?;
@@ -351,6 +332,17 @@ pub async fn lookup(routes: &Routes, doh_url: &str, name: &str, timeout: Duratio
         }
     }
     if any_ok { Ok(addresses) } else { Err(first_error.unwrap_or_else(|| io::Error::other("DoH lookup failed"))) }
+}
+
+/// The addresses of `address`, written `host:port`, looked up as [`resolve_host`] does.
+pub async fn resolve_address(address: &str, routes: &Routes) -> io::Result<Vec<SocketAddr>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, format!("not a host and port: {address}"));
+    let (host, port) = address.trim().rsplit_once(':').ok_or_else(invalid)?;
+    let port = port.parse().map_err(|_| invalid())?;
+    if host.is_empty() {
+        return Err(invalid());
+    }
+    resolve_host(host, port, routes).await
 }
 
 /// Resolves `host:port` using DoH over `routes` when a proxy with DoH is enabled and `host` is not a local name;

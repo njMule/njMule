@@ -113,6 +113,9 @@ impl Network {
             self.upnp.router.clone_from(&router);
             let late = matches!(before, Forwarding::NoRouter | Forwarding::Failed);
             let open = matches!(outcome, Outcome::Forwarded | Outcome::Partly);
+            if open && before != self.upnp.answer {
+                self.reachability.reset();
+            }
             if late && open && !testing {
                 self.check_reach_again();
             }
@@ -131,8 +134,9 @@ impl Network {
         }
         self.user_log(LogLevel::Info, "UPnP: the router answered at last, checking the ports again".to_owned());
         if low_id {
-            let server = self.session.server().cloned();
-            self.with_session(|session, ctx| session.connect(server, ctx));
+            self.with_session(|session, ctx| {
+                session.request_high_id_recheck("the router forwards the port", false, ctx);
+            });
         }
         if kad_firewalled {
             self.recheck_kad();
@@ -219,7 +223,8 @@ impl Network {
                 );
             }
             if self.applied.tcp_port != port || self.applied.udp_port != port {
-                let mut changed = self.preferences();
+                // Those kept, without what a rule of the schedule changes for a while.
+                let mut changed = self.shared.preferences.borrow().clone();
                 changed.tcp_port = port;
                 changed.udp_port = port;
                 let file = self.shared.dirs.config.join(preferences_codec::FILE_NAME);

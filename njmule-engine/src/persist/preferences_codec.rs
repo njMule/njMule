@@ -195,6 +195,7 @@ static KEYS: LazyLock<Vec<Key>> = LazyLock::new(|| {
             |p, v| p.manual_servers_high_priority = v,
         ),
         bool_key("mcp.enabled", |p| p.mcp_enabled, |p, v| p.mcp_enabled = v),
+        bool_key("mcp.readOnly", |p| p.mcp_read_only, |p, v| p.mcp_read_only = v),
         name_key("upload.powerShare", |p| p.power_share.name(), |p, v: PowerShareGlobal| p.power_share = v),
         int_key("upload.powerShareSlotPercent", |p| p.power_share_slot_percent, |p, v| p.power_share_slot_percent = v),
         int_key("upload.powerShareStopCopies", |p| p.power_share_stop_copies, |p, v| p.power_share_stop_copies = v),
@@ -298,6 +299,11 @@ pub fn parse(text: &str) -> Preferences {
     if file_format(&properties) < FILE_FORMAT && former {
         tracing::info!("njMule now installs its new versions on its own (update.mode=INSTALL, formerly NOTIFY)");
         properties.insert("update.mode".to_owned(), UpdateMode::Install.name().to_owned());
+    }
+    // MCP turned on in a version that had no read-only access keeps what it could do.
+    let before_read_only = properties.contains_key(FILE_FORMAT_KEY) && !properties.contains_key("mcp.readOnly");
+    if before_read_only && properties.get("mcp.enabled").is_some_and(|on| boolean(on) == Ok(true)) {
+        properties.insert("mcp.readOnly".to_owned(), "false".to_owned());
     }
     let mut preferences = Preferences::default();
     for key in KEYS.iter() {

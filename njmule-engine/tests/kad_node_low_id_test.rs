@@ -11,9 +11,10 @@ use crate::kad_lab;
 use std::collections::HashSet;
 use std::net::Ipv6Addr;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use kad_lab::{KadLab, PORT, Sent, UdpCheck, ip};
+use njmule_engine::kad::buddy_store::{BuddyEntry, SessionVerdict};
 use njmule_engine::kad::kad_identity::KadIdentity;
 use njmule_engine::kad::kad_node::{self, Buddies, Buddy, BuddyState, KadNode, Settings, Source};
 use njmule_engine::kad::uint128::UInt128;
@@ -217,6 +218,24 @@ impl LowId {
         self.then_a_buddy_request_went_to(near);
     }
 
+    // A node that offered to be our buddy in the last session, which ended with `verdict`.
+    fn given_a_remembered_buddy_at(&mut self, ip: u32, verdict: SessionVerdict) {
+        let entry = BuddyEntry {
+            ip,
+            udp_port: PORT,
+            tcp_port: 4663,
+            user_hash: [0xbb; 16],
+            kad_id: UInt128::ZERO,
+            connect_options: 1,
+            last_offered: 0,
+            last_asked: 0,
+            last_connected: 0,
+        };
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        self.node.buddy_store_mut().note_offer(entry, now);
+        self.node.buddy_store_mut().set_last_session_verdict(verdict);
+    }
+
     fn given_we_serve_a_buddy(&mut self) {
         self.given_a_connected_node();
         self.calls.lock().unwrap().state = BuddyState::Serving;
@@ -334,6 +353,11 @@ impl LowId {
         self.node.received(ip, PORT, &offer.encode(), 0, 0);
     }
 
+    fn when_kad_connects(&mut self) {
+        self.given_a_connected_node();
+        self.tick(1);
+    }
+
     fn when_a_firewalled_node_asks_us_to_be_its_buddy(&mut self, ip: u32, sender_key: u32) {
         let ask = FindBuddy {
             buddy_id: self.buddy_id,
@@ -433,6 +457,10 @@ impl LowId {
         assert_eq!(find_buddy.user_hash, UInt128::from_big_endian(USER));
         assert_eq!(find_buddy.tcp_port, TCP);
         assert_eq!(find_buddy.connect_options, Some(3), "our connect options");
+    }
+
+    fn then_no_buddy_is_asked(&self) {
+        assert!(self.last_sent(kad::FINDBUDDY_REQ).is_none());
     }
 
     fn then_the_offer_is_taken_from(&self, ip: u32) {
@@ -929,4 +957,37 @@ fn should_not_publish_a_firewalled_node_nobody_can_reach_as_a_source() {
 
     low_id.then_no_source_publish_went();
     low_id.then_the_node_is_not_reachable();
+}
+
+#[test]
+fn should_ask_the_remembered_buddies_as_soon_as_kad_connects_after_a_firewalled_session() {
+    let mut low_id = LowId::new();
+    low_id.given_a_remembered_buddy_at(ip(30, 1, 1, 1), SessionVerdict::Firewalled);
+
+    low_id.when_kad_connects();
+
+    low_id.then_a_buddy_request_went_to(ip(30, 1, 1, 1));
+}
+
+#[test]
+fn should_take_the_offer_of_a_remembered_buddy_before_our_udp_port_is_tested() {
+    let mut low_id = LowId::new();
+    low_id.given_a_remembered_buddy_at(ip(30, 1, 1, 1), SessionVerdict::Firewalled);
+    low_id.when_kad_connects();
+
+    low_id.when_the_node_offers_to_be_the_buddy_of_our_complement(ip(30, 1, 1, 1));
+
+    low_id.then_the_offer_is_taken_from(ip(30, 1, 1, 1));
+}
+
+#[test]
+fn should_ask_no_remembered_buddy_before_the_tests_after_a_session_that_was_not_firewalled() {
+    for verdict in [SessionVerdict::Open, SessionVerdict::Unknown] {
+        let mut low_id = LowId::new();
+        low_id.given_a_remembered_buddy_at(ip(30, 1, 1, 1), verdict);
+
+        low_id.when_kad_connects();
+
+        low_id.then_no_buddy_is_asked();
+    }
 }

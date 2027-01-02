@@ -39,6 +39,7 @@ pub fn found_again(known: &SearchResult, found: &SearchResult, add_counts: bool)
         origin: known.origin.clone(),
         spam_rating: known.spam_rating,
         aich_hash: known.aich_hash,
+        aich_disputed: known.aich_disputed,
         names: if merged.len() > 1 { merged } else { Vec::new() },
         name: shown,
     }

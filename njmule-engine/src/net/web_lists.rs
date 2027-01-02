@@ -76,7 +76,7 @@ impl WebLists {
         let deadline = Instant::now().checked_add(self.timeout).unwrap_or_else(Instant::now);
         let first = address(uri)?;
         let mut current = first.clone();
-        let http = http_route::client(&self.routes)?;
+        let http = http_route::client(&self.routes).await?;
         for hop in 0.. {
             self.check(&current).await?;
             // The whole answer, within the size and the time left: the next hop starts after this one is done.
@@ -108,7 +108,7 @@ impl WebLists {
     pub async fn download(&self, uri: &str, part: &Path, size: u64, mut progress: impl FnMut(u64)) -> io::Result<()> {
         let first = address(uri)?;
         let mut current = first.clone();
-        let http = http_route::client(&self.routes)?;
+        let http = http_route::client(&self.routes).await?;
         let mut hops = 0_u32;
         let mut restarted = false;
         loop {

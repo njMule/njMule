@@ -17,9 +17,7 @@ use axum::routing::get;
 use data_encoding::BASE64URL_NOPAD;
 use njmule_engine::config::bind_interface::Binding;
 use njmule_engine::config::proxy_settings::{ProxySettings, ProxyType};
-use njmule_engine::net::doh_resolver::{
-    self, DEFAULT_URL, MAX_URL_LENGTH, PROVIDERS, TYPE_A, TYPE_AAAA, TYPE_TXT, TxtAnswer,
-};
+use njmule_engine::net::doh_resolver::{self, DEFAULT_URL, MAX_URL_LENGTH, TYPE_A, TYPE_AAAA, TYPE_TXT, TxtAnswer};
 use njmule_engine::net::routes::Routes;
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -51,9 +49,6 @@ fn should_validate_doh_urls_requiring_https_except_for_loopback() {
 
     for url in valid {
         then_doh_url_validity_is(url, true);
-    }
-    for provider in PROVIDERS {
-        then_doh_url_validity_is(provider.url, true);
     }
     for url in invalid {
         then_doh_url_validity_is(url, false);
@@ -201,6 +196,26 @@ async fn should_not_fall_back_to_system_dns_when_doh_fails_behind_proxy() {
     // Local names bypass DoH and resolve locally.
     let local = doh_resolver::resolve_host("localhost", 4662, &routes).await.unwrap();
     assert!(local.iter().all(|addr| addr.ip().is_loopback() && addr.port() == 4662));
+}
+
+#[tokio::test]
+async fn should_look_up_the_host_of_an_address_through_doh() {
+    let expected = Ipv4Addr::new(203, 0, 113, 56);
+    let (proxy_port, _) = given_mock_http_proxy_doh_responder(expected).await;
+    let routes = given_routes_with_http_proxy_doh(proxy_port, "http://127.0.0.1:8053/dns-query");
+
+    let found = doh_resolver::resolve_address("node.example.test:4672", &routes).await.unwrap();
+
+    assert_eq!(found, [SocketAddr::from((expected, 4672))]);
+}
+
+#[tokio::test]
+async fn should_take_no_address_without_a_host_or_a_port() {
+    for address in ["", "node.example.test", ":4672", "node.example.test:", "node.example.test:99999"] {
+        let refused = doh_resolver::resolve_address(address, &Routes::direct()).await.unwrap_err();
+
+        assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{address}");
+    }
 }
 
 fn then_doh_url_validity_is(url: &str, expected: bool) {

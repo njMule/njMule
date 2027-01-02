@@ -8,10 +8,15 @@
 use std::fmt;
 use std::io;
 use std::net::Ipv4Addr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use crate::config::bind_interface::Binding;
 use crate::config::proxy_settings::ProxySettings;
+use crate::net::socks5::{self, Socks5Error};
+
+// How long a proxy may take to tell its version.
+const ASKING: Duration = Duration::from_secs(10);
 
 type Read<T> = Arc<dyn Fn() -> T + Send + Sync>;
 
@@ -19,6 +24,8 @@ type Read<T> = Arc<dyn Fn() -> T + Send + Sync>;
 pub struct Routes {
     proxy: Read<ProxySettings>,
     binding: Read<Binding>,
+    // The address of the SOCKS proxy last asked, and whether it speaks version 4 alone.
+    asked: Arc<Mutex<Option<(String, u16, bool)>>>,
 }
 
 impl Routes {
@@ -31,7 +38,7 @@ impl Routes {
         proxy: impl Fn() -> ProxySettings + Send + Sync + 'static,
         binding: impl Fn() -> Binding + Send + Sync + 'static,
     ) -> Self {
-        Self { proxy: Arc::new(proxy), binding: Arc::new(binding) }
+        Self { proxy: Arc::new(proxy), binding: Arc::new(binding), asked: Arc::default() }
     }
 
     /// The proxy of the preferences now.
@@ -54,6 +61,26 @@ impl Routes {
                 format!("the network interface {choice} is not available"),
             )),
         }
+    }
+
+    /// Whether the SOCKS proxy chosen now speaks version 4 alone; asked once for each proxy.
+    pub async fn is_socks4(&self) -> bool {
+        let proxy = self.proxy();
+        let known = self.asked.lock().unwrap_or_else(PoisonError::into_inner).clone();
+        if let Some((_, _, old)) = known.filter(|(host, port, _)| (host, *port) == (&proxy.host, proxy.port)) {
+            return old;
+        }
+        let Ok(local) = self.local_address() else {
+            return false;
+        };
+        let old = match socks5::open(&proxy, local, ASKING).await {
+            Ok(_) => false,
+            Err(Socks5Error::NotVersion5) => true,
+            // It may answer the next time.
+            Err(_) => return false,
+        };
+        *self.asked.lock().unwrap_or_else(PoisonError::into_inner) = Some((proxy.host, proxy.port, old));
+        old
     }
 
     /// Whether our IPv6 address may be told to peers: not while njMule keeps to an interface of its own, such as a

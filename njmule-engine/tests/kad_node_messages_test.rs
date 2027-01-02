@@ -17,7 +17,7 @@ use njmule_engine::api::kad_search_info::Kind;
 use njmule_engine::api::search_result::Media;
 use njmule_engine::kad::kad_contact;
 use njmule_engine::kad::kad_identity::KadIdentity;
-use njmule_engine::kad::kad_node::{self, FileResult, KadEvent, KadNode, SearchHandle, Settings, Source};
+use njmule_engine::kad::kad_node::{self, FileResult, KadEvent, KadNode, KeyCounts, SearchHandle, Settings, Source};
 use njmule_engine::kad::kad_publisher::Node;
 use njmule_engine::kad::keywords;
 use njmule_engine::kad::uint128::UInt128;
@@ -987,6 +987,15 @@ impl Messages {
         self.receive_with(ip, &hello.encode(false).unwrap(), 0, sender_key);
     }
 
+    // Each from another node: one that pings again at once is not heard.
+    fn when_a_ping_comes_with_each_state_of_our_key(&mut self) {
+        let [valid, wrong, missing, plain] = [44, 45, 46, 47].map(|network| ip(network, 1, 1, 1));
+        self.receive_with(valid, &kad_messages::ping(), self.identity.verify_key(valid), 7);
+        self.receive_with(wrong, &kad_messages::ping(), self.identity.verify_key(wrong) ^ 1, 7);
+        self.receive_with(missing, &kad_messages::ping(), 0, 7);
+        self.receive_with(plain, &kad_messages::ping(), 0, 0);
+    }
+
     fn receive(&mut self, ip: u32, packet: &Packet) {
         self.receive_with(ip, packet, 0, 0);
     }
@@ -1917,4 +1926,13 @@ fn should_not_look_up_our_own_id_twice_at_once() {
 
     messages.then_our_own_id_is_looked_up_once();
     messages.then_the_node_is_not_ready();
+}
+
+#[test]
+fn should_count_the_packets_by_the_state_of_our_key() {
+    let mut messages = Messages::new();
+
+    messages.when_a_ping_comes_with_each_state_of_our_key();
+
+    assert_eq!(messages.node.key_counts(), KeyCounts { valid: 1, wrong: 1, missing: 1, unencrypted: 1 });
 }

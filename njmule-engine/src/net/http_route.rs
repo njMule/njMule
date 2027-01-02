@@ -24,6 +24,9 @@ use crate::config::proxy_settings::ProxyType;
 use crate::net::routes::Routes;
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+// The versions of HTTP as TLS names them (RFC 7301).
+const HTTP_1: &[u8] = b"http/1.1";
+const HTTP_2: &[u8] = b"h2";
 
 /// Whether `host` names this computer's loopback interface (`127.0.0.0/8`, `::1`, `localhost`, or `*.localhost`).
 pub fn is_loopback_host(host: &Host<&str>) -> bool {
@@ -53,7 +56,16 @@ pub fn is_loopback_url(address: &str) -> bool {
 
 /// A client on the route chosen now; a client for each use, as the route may have changed since the last one. An error
 /// while the interface chosen is gone.
-pub fn client(routes: &Routes) -> io::Result<Client> {
+pub async fn client(routes: &Routes) -> io::Result<Client> {
+    build_client(on_route(routes).await?, &[HTTP_1])
+}
+
+/// As [`client`], for DNS over HTTPS: some resolvers take HTTP/2 alone, which RFC 8484 recommends at least.
+pub async fn dns_client(routes: &Routes) -> io::Result<Client> {
+    build_client(on_route(routes).await?, &[HTTP_2, HTTP_1])
+}
+
+async fn on_route(routes: &Routes) -> io::Result<ClientBuilder> {
     let local = routes.local_address()?;
     let mut builder = Client::builder()
         .redirect(redirect::Policy::none())
@@ -68,6 +80,9 @@ pub fn client(routes: &Routes) -> io::Result<Client> {
     let at = match proxy.kind {
         ProxyType::None => None,
         ProxyType::Http => Some(format!("http://{host}:{}", proxy.port)),
+        ProxyType::Socks if proxy.user.is_empty() && routes.is_socks4().await => {
+            Some(format!("socks4a://{host}:{}", proxy.port))
+        }
         // The proxy looks the name up, as for the other connections.
         ProxyType::Socks if proxy.user.is_empty() => Some(format!("socks5h://{host}:{}", proxy.port)),
         ProxyType::Socks => Some(format!(
@@ -80,7 +95,7 @@ pub fn client(routes: &Routes) -> io::Result<Client> {
     if let Some(at) = at {
         builder = builder.proxy(Proxy::all(at).map_err(io::Error::other)?);
     }
-    build_client(builder)
+    Ok(builder)
 }
 
 /// A client for a device of this computer's LAN, such as the router's web server: straight, never through the proxy,
@@ -93,6 +108,7 @@ pub fn lan_client(timeout: Duration) -> io::Result<Client> {
             .timeout(timeout)
             .user_agent(format!("{}/{}", nj_mule_info::NAME, nj_mule_info::version()))
             .no_proxy(),
+        &[HTTP_1],
     )
 }
 
@@ -104,6 +120,7 @@ pub fn direct_client(connect_timeout: Duration) -> io::Result<Client> {
             .connect_timeout(connect_timeout)
             .user_agent(format!("{}/{}", nj_mule_info::NAME, nj_mule_info::version()))
             .no_proxy(),
+        &[HTTP_1],
     )
 }
 
@@ -137,9 +154,9 @@ fn bundled_tls_client_config(provider: Arc<rustls::crypto::CryptoProvider>) -> i
         .with_no_client_auth())
 }
 
-fn build_client(builder: ClientBuilder) -> io::Result<Client> {
+fn build_client(builder: ClientBuilder, versions: &[&[u8]]) -> io::Result<Client> {
     let mut tls = tls_client_config()?;
-    tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+    tls.alpn_protocols = versions.iter().map(|version| version.to_vec()).collect();
     builder
         .tls_backend_preconfigured(tls)
         .build()
@@ -162,7 +179,7 @@ mod tests {
     fn bundled_tls_fallback_builds_a_working_http_client() -> io::Result<()> {
         install_tls();
         let mut tls = bundled_tls_client_config(Arc::new(rustls::crypto::ring::default_provider()))?;
-        tls.alpn_protocols = vec![b"http/1.1".to_vec()];
+        tls.alpn_protocols = vec![HTTP_1.to_vec()];
         assert!(Client::builder().no_proxy().tls_backend_preconfigured(tls).build().is_ok());
         Ok(())
     }
