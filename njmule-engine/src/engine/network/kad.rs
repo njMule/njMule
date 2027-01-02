@@ -39,6 +39,7 @@ use crate::kad::kad_socket::{Incoming, KadSocket, Keys};
 use crate::kad::uint128::UInt128;
 use crate::net::relay_keeper::{Level, RelayKeeper};
 use crate::net::routes::Routes;
+use crate::net::shared_port::GuestPort;
 use crate::net::tcp_connector;
 use crate::peer::buddy_link::{self, BuddyAction, BuddyLink, Relay};
 use crate::peer::buddy_relay_budget::{BuddyRelayBudget, RelayRequest};
@@ -398,9 +399,23 @@ impl Network {
     /// Starts Kad unless it runs, on the UDP port of the preferences; a port another program holds is tried again
     /// later.
     pub(super) fn start_kad(&mut self) {
-        if self.kad.running.is_some() {
-            return;
+        if self.kad.running.is_none() {
+            self.open_kad();
+            self.settle_ed3k_port();
         }
+    }
+
+    pub(super) fn kad_is_wanted(&self) -> bool {
+        self.kad.wanted
+    }
+
+    /// The client UDP port for a guest, while it is `port`.
+    pub(super) fn client_port_for_guest(&self, port: u16) -> Option<GuestPort> {
+        let running = self.kad.running.as_ref().filter(|running| running.socket.port() == port)?;
+        running.socket.for_guest().ok()
+    }
+
+    fn open_kad(&mut self) {
         let local = match &self.binding {
             Binding::Missing(_) => {
                 self.user_log(LogLevel::Warning, "Kad waits for the network interface to come back".to_owned());
@@ -410,6 +425,9 @@ impl Network {
             Binding::Any => None,
         };
         let preferences = self.preferences();
+        if self.ed3k_lets_go_of(preferences.udp_port) {
+            return;
+        }
         // If the server UDP socket happened to take the port Kad now wants, move it off first.
         if self.udp.as_ref().is_some_and(|udp| udp.port() == preferences.udp_port) {
             if let Some(relay) = self.server_relay.take() {
@@ -617,6 +635,7 @@ impl Network {
         running.node.close();
         running.relay.close();
         tokio::spawn(running.socket.close());
+        self.settle_ed3k_port();
     }
 
     /// Stops Kad for a new network interface and hands its socket over, for the rebinding to wait until it left its

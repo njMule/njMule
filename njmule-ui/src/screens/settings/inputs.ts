@@ -25,6 +25,7 @@ const MAX_TEXT = 4096;
 const MAX_LIST_ADDRESS = 2048;
 export const MAX_IP_FILTER_LISTS = 16;
 export const MAX_WHITELIST = 16_384;
+export const MAX_INDEX_NODES = 4096;
 export const MAX_WEBHOOK_URL = 2048;
 export const MAX_NIGHT_HOURS = 13;
 
@@ -208,6 +209,14 @@ function listLines(text: string): string[] {
 /** The first line of {@code text} that is not the http or https address of a list, if any. */
 export function invalidListEntry(text: string): string | undefined {
     return listLines(text).find((l) => l.length > MAX_LIST_ADDRESS || !isWebAddress(l));
+}
+
+// An ed3k:node link with the ID of the node and an address; the engine checks these.
+const NODE_LINK = /^ed3k:node\?(?=(.*&)?id=[0-9a-f]{32}(&|$))(?=(.*&)?ep=[^&]+)/i;
+
+/** The first line of {@code text} that is no link to an ed3k node. */
+export function invalidNodeLink(text: string): string | undefined {
+    return listLines(text).find((l) => !NODE_LINK.test(l));
 }
 
 /** Whether {@code text} names no more lists than a filter takes. */
@@ -595,6 +604,19 @@ export function checkRules(
                 tip: (text) => {
                     const entry = invalidShareExcludeEntry(text);
                     return entry === undefined ? hint : `${hint}\n${t('nj.settings.shareExcludeInvalid', entry)}`;
+                },
+            };
+        }
+        case 'indexNodes': {
+            const hint = t('nj.settings.ed3k.indexNodesHint');
+            return {
+                allowed: lineChar,
+                max: MAX_INDEX_NODES,
+                hint,
+                valid: (text) => invalidNodeLink(text) === undefined,
+                tip: (text) => {
+                    const link = invalidNodeLink(text);
+                    return link === undefined ? hint : `${hint}\n${t('nj.settings.ed3k.indexNodesInvalid', link)}`;
                 },
             };
         }

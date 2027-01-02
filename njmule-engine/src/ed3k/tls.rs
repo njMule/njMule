@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use quinn::crypto::rustls::{QuicClientConfig, QuicServerConfig};
 use quinn::{ClientConfig, Connection, ServerConfig, TransportConfig, VarInt};
+use rand::RngExt;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{AlwaysResolvesClientRawPublicKeys, Resumption};
 use rustls::crypto::ring::{kx_group, sign};
@@ -60,11 +61,25 @@ impl Expected {
     }
 }
 
+const INDEX_IDLE: Duration = Duration::from_secs(300);
+const INDEX_PING: Duration = Duration::from_secs(240);
+const INDEX_PING_OFTEN: Duration = Duration::from_secs(60);
+
 /// Makes the TLS and QUIC configuration of both sides from our node key.
 pub(crate) struct Tls {
     provider: Arc<CryptoProvider>,
     ours: Arc<CertifiedKey>,
     transport: Arc<TransportConfig>,
+}
+
+/// How long a connection we open may be silent (§4.1, §11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Keeping {
+    Usual,
+    /// With an index node: longer, as it has many; `pinged` more often, for a router in front of us to keep it open.
+    Index {
+        pinged: bool,
+    },
 }
 
 impl Tls {
@@ -74,7 +89,7 @@ impl Tls {
         let pkcs8 = key.pkcs8();
         let signing = sign::any_eddsa_type(&PrivatePkcs8KeyDer::from(pkcs8.as_slice())).map_err(io::Error::other)?;
         let ours = CertifiedKey::new(vec![CertificateDer::from(spki(&key.public_key_bytes()))], signing);
-        Ok(Self { provider: Arc::new(provider), ours: Arc::new(ours), transport: Arc::new(transport()?) })
+        Ok(Self { provider: Arc::new(provider), ours: Arc::new(ours), transport: Arc::new(transport(Keeping::Usual)?) })
     }
 
     pub(crate) fn server(&self) -> io::Result<ServerConfig> {
@@ -93,7 +108,7 @@ impl Tls {
         Ok(server)
     }
 
-    pub(crate) fn client(&self, expected: Expected) -> io::Result<ClientConfig> {
+    pub(crate) fn client(&self, expected: Expected, keeping: Keeping) -> io::Result<ClientConfig> {
         let verifier = Arc::new(RawKeys { provider: self.provider.clone(), expected: Some(expected) });
         let mut tls = rustls::ClientConfig::builder_with_provider(self.provider.clone())
             .with_protocol_versions(&[&rustls::version::TLS13])
@@ -106,7 +121,10 @@ impl Tls {
         tls.resumption = Resumption::disabled();
         let crypto = QuicClientConfig::try_from(tls).map_err(io::Error::other)?;
         let mut client = ClientConfig::new(Arc::new(crypto));
-        client.transport_config(self.transport.clone());
+        client.transport_config(match keeping {
+            Keeping::Usual => self.transport.clone(),
+            Keeping::Index { .. } => Arc::new(transport(keeping)?),
+        });
         Ok(client)
     }
 }
@@ -129,12 +147,20 @@ fn raw_key(spki: &[u8]) -> Option<[u8; 32]> {
     Some(key)
 }
 
-fn transport() -> io::Result<TransportConfig> {
+fn transport(keeping: Keeping) -> io::Result<TransportConfig> {
+    let (idle, ping) = match keeping {
+        Keeping::Usual => (IDLE_TIMEOUT, PING_INTERVAL),
+        Keeping::Index { pinged } => {
+            // Varied, for the clients of an index node not to ping at once.
+            let share = rand::rng().random_range(0.9..1.1);
+            (INDEX_IDLE, if pinged { INDEX_PING_OFTEN } else { INDEX_PING }.mul_f64(share))
+        }
+    };
     let mut transport = TransportConfig::default();
     transport
-        .max_idle_timeout(Some(IDLE_TIMEOUT.try_into().map_err(io::Error::other)?))
+        .max_idle_timeout(Some(idle.try_into().map_err(io::Error::other)?))
         // Connections nobody uses are closed by their owner after the idle time (see `node`).
-        .keep_alive_interval(Some(PING_INTERVAL))
+        .keep_alive_interval(Some(ping))
         .max_concurrent_bidi_streams(VarInt::from_u32(MAX_BIDI_STREAMS))
         .max_concurrent_uni_streams(VarInt::from_u32(0))
         .datagram_receive_buffer_size(None)

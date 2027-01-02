@@ -18,6 +18,7 @@ use crate::config::shared_files_visibility::SharedFilesVisibility;
 use crate::config::update_channel::UpdateChannel;
 use crate::config::update_install_time::UpdateInstallTime;
 use crate::config::update_mode::UpdateMode;
+use crate::ed3k::links;
 use crate::files::disk_load_limiter;
 use crate::files::share_exclude::ShareExcludeFilter;
 use crate::security::ip_whitelist;
@@ -47,6 +48,7 @@ pub const MAX_BACKUP_COPIES: u32 = 50;
 pub const DEFAULT_IP_FILTER_LEVEL: u32 = 127;
 pub const MAX_IP_FILTER_LEVEL: u32 = 255;
 pub const MAX_IP_FILTER_WHITELIST: usize = 16_384;
+const MAX_INDEX_NODES: usize = 4_096;
 pub const MAX_IP_FILTER_LISTS: usize = 16;
 pub const MAX_IP_FILTER_UPDATE_DAYS: u32 = 365;
 pub const DEFAULT_IP_FILTER_UPDATE_DAYS: u32 = 7;
@@ -211,6 +213,10 @@ pub struct Preferences {
     pub ed3k_udp_port: u16,
     /// Whether nodes of `ed3k` help with downloads.
     pub ed3k_joint_downloads: bool,
+    /// The `ed3k:node` links of index nodes to use besides the `ed3k` network, one on each line, the preferred first.
+    pub ed3k_index_nodes: String,
+    /// Whether the index node the connected eD2K server names is used too.
+    pub ed3k_server_index_node: bool,
 }
 
 /// Defaults of a fresh installation, with njMule's own ports.
@@ -307,11 +313,19 @@ impl Default for Preferences {
             ed3k_enabled: false,
             ed3k_udp_port: 0,
             ed3k_joint_downloads: true,
+            ed3k_index_nodes: String::new(),
+            ed3k_server_index_node: false,
         }
     }
 }
 
 impl Preferences {
+    /// The UDP port `ed3k` is looked for at by clients that know us from eD2K: the number of the TCP port, unless another
+    /// is set.
+    pub fn ed3k_port(&self) -> u16 {
+        if self.ed3k_udp_port == 0 { self.tcp_port } else { self.ed3k_udp_port }
+    }
+
     /// These preferences with their texts stripped, or the first reason, naming its field, why they cannot be.
     pub fn validated(mut self) -> Result<Self, String> {
         self.nick = strip(&self.nick).to_owned();
@@ -408,6 +422,13 @@ impl Preferences {
             crate::upload::power_share::MAX_SLOT_PERCENT,
         )?;
         range("powerShareStopCopies", self.power_share_stop_copies, 0, crate::upload::power_share::MAX_STOP_COPIES)?;
+        self.ed3k_index_nodes = strip(&self.ed3k_index_nodes).to_owned();
+        if too_long(&self.ed3k_index_nodes, MAX_INDEX_NODES) {
+            return Err(format!("ed3kIndexNodes must be at most {MAX_INDEX_NODES} characters"));
+        }
+        if let Some(invalid) = links::invalid_node_link(&self.ed3k_index_nodes) {
+            return Err(format!("ed3kIndexNodes: not an ed3k:node link: {invalid}"));
+        }
         self.power_share_keywords = strip(&self.power_share_keywords).to_owned();
         if too_long(&self.power_share_keywords, crate::upload::power_share::MAX_KEYWORDS_LEN) {
             return Err(format!(

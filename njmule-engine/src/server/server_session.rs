@@ -109,6 +109,8 @@ pub enum Notice {
     Updated(Server),
     CallbackRequested(CallbackRequested),
     ServerNatConfig(ServerNatTags),
+    /// The `ed3k:node` link of the index node the server runs, if it does.
+    IndexNode(Option<String>),
     LowIdHolePunchInfo(HolePunchInfo),
     LowIdHolePunchFail(HolePunchFail),
     NatCallbackRequested(NatCallbackRequested),
@@ -703,6 +705,9 @@ impl ServerSession {
                     tags.push(string(server_tag::DESCRIPTION, &server_list::without_control(description)));
                 }
                 self.update(number, &tags, ctx);
+                if in_session {
+                    ctx.notices.push(Notice::IndexNode(ident.index_node));
+                }
                 if let Ok(natt) = ServerNatTags::decode_from_server_ident(packet)
                     && natt != ServerNatTags::default()
                 {

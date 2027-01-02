@@ -114,6 +114,7 @@ async fn should_drop_the_control_characters_from_the_server() {
         port: played.port(),
         name: Some("Evil\r\n6.6.6.6:4661,0,Injected".to_owned()),
         description: Some("bad\u{0}description".to_owned()),
+        index_node: None,
     };
 
     played

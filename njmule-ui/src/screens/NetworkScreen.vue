@@ -32,6 +32,13 @@ const testShown = ref(false);
 const portTest = ref<InstanceType<typeof PortTestPane> | null>(null);
 const ed3k = ref<Schemas['Ed3kStatus'] | null>(null);
 const ed3kEnabled = computed(() => preferences.value['ed3k.enabled'] === 'true');
+const ed3kState = computed(() => {
+    if (!ed3k.value?.running) {
+        return t('nj.ed3k.off');
+    }
+    const key = ed3k.value.sharesUdpPort ? 'nj.ed3k.runningShared' : 'nj.ed3k.running';
+    return t(key, String(ed3k.value.udpPort));
+});
 
 async function refreshEd3k(): Promise<void> {
     if (!ed3kEnabled.value) {
@@ -222,9 +229,7 @@ async function testPorts(): Promise<void> {
                     <div>
                         <div class="card-title">ed3k</div>
                         <div class="card-headline">
-                            <Icon :name="ed3k?.running ? 'CHECK_CIRCLE' : 'HOURGLASS'" />{{
-                                ed3k?.running ? t('nj.ed3k.running', String(ed3k.udpPort)) : t('nj.ed3k.off')
-                            }}
+                            <Icon :name="ed3k?.running ? 'CHECK_CIRCLE' : 'HOURGLASS'" />{{ ed3kState }}
                         </div>
                     </div>
                 </div>
@@ -232,6 +237,11 @@ async function testPorts(): Promise<void> {
                     <div dir="ltr">{{ t('nj.ed3k.nodeId', ed3k.nodeId.slice(0, 12)) }}</div>
                     <div>{{ t('nj.ed3k.connections', String(ed3k.connections), String(ed3k.contacts)) }}</div>
                     <div>{{ t('nj.ed3k.nat', reached(ed3k.v4Nat), reached(ed3k.v6Nat)) }}</div>
+                    <div v-if="ed3k.relays > 0">{{ t('nj.ed3k.relays', String(ed3k.relays)) }}</div>
+                    <div v-if="ed3k.relayedNodes > 0">{{ t('nj.ed3k.relayed', String(ed3k.relayedNodes)) }}</div>
+                    <div v-if="ed3k.indexNode !== null" dir="auto">
+                        {{ t('nj.ed3k.indexNode', ed3k.indexNode.split('@')[1] ?? ed3k.indexNode) }}
+                    </div>
                     <div>{{ t('nj.ed3k.shared', String(ed3k.sharedFiles), String(ed3k.filesToHash)) }}</div>
                     <div>{{ t('nj.ed3k.transferred', size(ed3k.downloaded), size(ed3k.uploaded)) }}</div>
                 </div>

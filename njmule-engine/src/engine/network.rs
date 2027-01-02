@@ -352,6 +352,9 @@ pub enum ConnectError {
 enum Tick {
     Ping,
     Save,
+    // The `ed3k` node listens at another port, or at none for Kad to take the one it had.
+    Ed3kPortChanged,
+    Ed3kLeftPort,
     // The wait for the identification of a client we said hello to is over.
     ProbeOver(LinkId),
     Search(Timer),
@@ -598,6 +601,8 @@ pub struct Network {
     kad: KadSide,
     // The `ed3k` node, while it runs.
     ed3k: Option<Handle>,
+    // The `ed3k` index node of the server we are connected to, as it names it.
+    server_index_node: Option<String>,
     default_lists: bool,
     automatic_connections: bool,
     probe_ipv6: bool,
@@ -836,6 +841,7 @@ pub async fn start(
         peer_events: peers_in,
         kad: KadSide::new(kad_in),
         ed3k: None,
+        server_index_node: None,
         upnp: forwarding::Upnp::new(switches.upnp),
         gluetun: forwarding::Gluetun::default(),
         default_lists: switches.default_lists,
@@ -1600,6 +1606,7 @@ impl Network {
                 self.downloads.server_connected();
             }
             Notice::Disconnected { server, reason } => {
+                self.server_index_node = None;
                 self.set_context(ServerContext::default());
                 self.introducer_changed();
                 self.stop_pinging();
@@ -1638,6 +1645,7 @@ impl Network {
                 self.publish(EngineEvent::ServerMessage { server: info, text: line });
             }
             Notice::Updated(server) => self.server_updated(&server),
+            Notice::IndexNode(link) => self.server_index_node = link,
             Notice::CallbackRequested(request) => self.callback_requested(&request, preferences),
             Notice::ServerNatConfig(_)
             | Notice::LowIdHolePunchInfo(_)
@@ -1746,6 +1754,8 @@ impl Network {
             Tick::Gluetun(run, update) => self.gluetun_updated(run, update),
             Tick::KadUdpCheckEnded(ip, asked) => self.kad_udp_check_ended(ip, asked),
             Tick::KadStart => self.kad_start_again(),
+            Tick::Ed3kPortChanged => self.restart_forwarding(),
+            Tick::Ed3kLeftPort => self.ed3k_left_port(),
             Tick::ServerUdpMoved(udp) => {
                 self.attach_udp(udp);
                 if self.kad.wanted {

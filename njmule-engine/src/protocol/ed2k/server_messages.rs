@@ -197,11 +197,18 @@ pub struct ServerIdent {
     pub port: u16,
     pub name: Option<String>,
     pub description: Option<String>,
+    /// The `ed3k:node` link of the index node it runs.
+    pub index_node: Option<String>,
 }
 
 impl ServerIdent {
     pub fn encode(&self) -> Result<Packet, EncodeError> {
-        let tags: Vec<Tag> = [(server_tag::SERVERNAME, &self.name), (server_tag::DESCRIPTION, &self.description)]
+        let told = [
+            (server_tag::SERVERNAME, &self.name),
+            (server_tag::DESCRIPTION, &self.description),
+            (server_tag::ED3K, &self.index_node),
+        ];
+        let tags: Vec<Tag> = told
             .into_iter()
             .filter_map(|(id, value)| value.as_ref().map(|v| Tag::String { name: TagName::id(id), value: v.clone() }))
             .collect();
@@ -224,6 +231,7 @@ impl ServerIdent {
             port,
             name: tags::string_value(&tags, server_tag::SERVERNAME).map(str::to_owned),
             description: tags::string_value(&tags, server_tag::DESCRIPTION).map(str::to_owned),
+            index_node: tags::string_value(&tags, server_tag::ED3K).map(str::to_owned),
         })
     }
 }

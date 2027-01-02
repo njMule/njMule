@@ -119,6 +119,8 @@ Takes part in the [ed3k network](../network/ed3k.mdx) next to eD2K and Kad.
 | Option | Default | What it does |
 | --- | --- | --- |
 | **Join the ed3k network too (experimental)** | Off | Runs a node that publishes your shared files, answers other nodes and looks for files. Key `ed3k.enabled`. Also in the web interface. |
-| **ed3k UDP port** | `0` (automatic) | The port of the node. `0` takes the number of the TCP port, where clients of both networks look for you, or any free port when it is taken. Key `ed3k.udpPort`. Also in the web interface. |
+| **ed3k UDP port** | `0` (automatic) | The port of the node. `0` takes the number of the TCP port, where clients of both networks look for you, or any free port when another program holds it. The same number as the eD2K UDP port is [shared](../network/ed3k.mdx#one-port-for-all) with eD2K and Kad. Key `ed3k.udpPort`. Also in the web interface. |
 | **Download from ed3k nodes too** | On | ed3k nodes fill in blocks of your eD2K downloads, each checked as it arrives. Key `ed3k.jointDownloads`. Also in the web interface. |
+| **Index nodes** | empty | `ed3k:node` links, one per line, the preferred first. Your files are published and searched at the first one that answers, besides the ed3k network: see [Index nodes](../network/ed3k.mdx#index-nodes). Key `ed3k.indexNodes`. Also in the web interface. |
+| **Use the index node of the eD2K server** | Off | When the server you are connected to runs an index node, it is used after those of your list. Key `ed3k.serverIndexNode`. Also in the web interface. |
 | **Show eD2K clients that you are on ed3k** | — | Changes your eD2K user hash into one derived from your ed3k node ID. You lose the credits other clients keep for you; takes effect at the next start. |

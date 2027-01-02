@@ -16,6 +16,7 @@ use tokio::sync::oneshot;
 use crate::ed3k::dht::Dht;
 use crate::ed3k::exchange::Fault;
 use crate::ed3k::identity::NodeId;
+use crate::ed3k::limit::PerMinute;
 use crate::ed3k::lock;
 use crate::ed3k::node::{Node, Peer};
 use crate::ed3k::socket::Probe;
@@ -28,7 +29,6 @@ const ANSWER_WAIT: Duration = Duration::from_secs(10);
 const PROBE_WAIT: Duration = Duration::from_secs(5);
 const FORWARD_WAIT: Duration = Duration::from_secs(3);
 const FORWARD_TRIES: usize = 3;
-const MINUTE: Duration = Duration::from_secs(60);
 const SITE_MEMORY: Duration = Duration::from_secs(60 * 60);
 const NO_PROBER_AGAIN: Duration = Duration::from_secs(30);
 const NO_PROBER_MOST: Duration = Duration::from_secs(60 * 60);
@@ -45,7 +45,7 @@ pub struct Reach {
     // Sites asked within the hour, when the next test of each family is due, and the wait after one without a prober.
     asked: Mutex<HashMap<SiteGroup, Instant>>,
     due: Mutex<[(Option<Instant>, Duration); 2]>,
-    served: Mutex<HashMap<(Role, HostGroup), Vec<Instant>>>,
+    served: Mutex<PerMinute<(Role, HostGroup)>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -142,18 +142,7 @@ impl Reach {
 
     // Counts one more of a kind from a host; false beyond `most` in a minute.
     fn may(&self, role: Role, ip: IpAddr, most: usize) -> bool {
-        let now = Instant::now();
-        let mut served = lock(&self.served);
-        served.retain(|_, times| {
-            times.retain(|at| now.saturating_duration_since(*at) < MINUTE);
-            !times.is_empty()
-        });
-        let times = served.entry((role, HostGroup::of(ip))).or_default();
-        let may = times.len() < most;
-        if may {
-            times.push(now);
-        }
-        may
+        lock(&self.served).may((role, HostGroup::of(ip)), most, Instant::now())
     }
 
     /// Answers a `ReachTest`: one that names a target is for us to probe, any other for us to pass on.

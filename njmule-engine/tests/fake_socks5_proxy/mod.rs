@@ -2,17 +2,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A loopback SOCKS5 test proxy that grants UDP ASSOCIATE and relays datagrams both ways.
-//! It may require username/password authentication or refuse the command, recording every request.
+//! It may require username/password authentication or refuse the command, recording every request. Its relay may let
+//! in only those it was made to send to, as a home router does.
 
 #![allow(dead_code, clippy::unwrap_used, clippy::indexing_slicing, clippy::arithmetic_side_effects)]
 
-use std::io::{Read, Write};
+use std::collections::HashSet;
+use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, SocketAddrV4, TcpListener, TcpStream, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::thread;
 
 use njmule_engine::config::proxy_settings::{ProxySettings, ProxyType};
 use njmule_engine::net::socks5_udp;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Relaying {
+    Refused,
+    Anyone,
+    AnswersOnly,
+}
 
 pub struct FakeSocks5Proxy {
     port: u16,
@@ -23,20 +32,25 @@ pub struct FakeSocks5Proxy {
 impl FakeSocks5Proxy {
     /// A proxy that relays UDP for anyone.
     pub fn start() -> Self {
-        Self::new("", "", true)
+        Self::new("", "", Relaying::Anyone)
+    }
+
+    /// A proxy whose relay is as a router: what comes from an address and port not written to before is dropped.
+    pub fn as_a_router() -> Self {
+        Self::new("", "", Relaying::AnswersOnly)
     }
 
     /// A proxy that relays UDP for `user` and `password` only.
     pub fn with_login(user: &str, password: &str) -> Self {
-        Self::new(user, password, true)
+        Self::new(user, password, Relaying::Anyone)
     }
 
     /// A proxy that does not support UDP ASSOCIATE.
     pub fn refusing_udp() -> Self {
-        Self::new("", "", false)
+        Self::new("", "", Relaying::Refused)
     }
 
-    fn new(user: &str, password: &str, grants: bool) -> Self {
+    fn new(user: &str, password: &str, relaying: Relaying) -> Self {
         let server = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let port = server.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -49,7 +63,7 @@ impl FakeSocks5Proxy {
                 controls_by.lock().unwrap().push(control.try_clone().unwrap());
                 let (seen, user, password) = (Arc::clone(&seen_by), user.clone(), password.clone());
                 thread::spawn(move || {
-                    serve(control, &seen, &user, &password, grants);
+                    serve(control, &seen, &user, &password, relaying);
                     seen.lock().unwrap().push("ended".to_owned());
                 });
             }
@@ -107,7 +121,7 @@ fn serve(
     seen: &Arc<Mutex<Vec<String>>>,
     user: &str,
     password: &str,
-    grants: bool,
+    relaying: Relaying,
 ) -> Option<()> {
     byte(&mut control)?;
     let count = usize::from(byte(&mut control)?);
@@ -120,7 +134,7 @@ fn serve(
     }
     bytes(&mut control, 10)?;
     seen.lock().unwrap().push("associate".to_owned());
-    if !grants {
+    if relaying == Relaying::Refused {
         control.write_all(&[5, 7, 0, 1, 0, 0, 0, 0, 0, 0]).ok()?;
         return None;
     }
@@ -129,7 +143,7 @@ fn serve(
     control.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, high, low]).ok()?;
     let client_ip = control.peer_addr().ok()?.ip();
     let noted = Arc::clone(seen);
-    thread::spawn(move || relay_datagrams(&relay, client_ip, &noted));
+    thread::spawn(move || relay_datagrams(&relay, client_ip, &noted, relaying));
     // The association lasts as long as this connection.
     let mut ignored = [0; 64];
     while matches!(control.read(&mut ignored), Ok(read) if read > 0) {}
@@ -150,10 +164,18 @@ fn logged_in(control: &mut TcpStream, seen: &Mutex<Vec<String>>, user: &str, pas
 
 // The client's datagrams carry a header naming their destination; the others go to the client behind one that names
 // their sender.
-fn relay_datagrams(relay: &UdpSocket, client_ip: std::net::IpAddr, seen: &Mutex<Vec<String>>) {
+fn relay_datagrams(relay: &UdpSocket, client_ip: std::net::IpAddr, seen: &Mutex<Vec<String>>, relaying: Relaying) {
     let mut buffer = vec![0; 64 * 1024];
     let mut client: Option<SocketAddr> = None;
-    while let Ok((length, from)) = relay.recv_from(&mut buffer) {
+    let mut written_to = HashSet::new();
+    // Windows tells of a datagram nobody took by failing the next read.
+    while let Ok((length, from)) = relay.recv_from(&mut buffer).or_else(|e| match e.kind() {
+        ErrorKind::ConnectionReset => Ok((0, SocketAddr::from((Ipv4Addr::UNSPECIFIED, 0)))),
+        _ => Err(e),
+    }) {
+        if length == 0 {
+            continue;
+        }
         if (client.is_none() && from.ip() == client_ip) || client == Some(from) {
             client = Some(from);
             let to = SocketAddr::from((
@@ -161,7 +183,10 @@ fn relay_datagrams(relay: &UdpSocket, client_ip: std::net::IpAddr, seen: &Mutex<
                 u16::from_be_bytes([buffer[8], buffer[9]]),
             ));
             seen.lock().unwrap().push(format!("relay to {to}"));
+            written_to.insert(to);
             let _ = relay.send_to(&buffer[10..length], to);
+        } else if relaying == Relaying::AnswersOnly && !written_to.contains(&from) {
+            seen.lock().unwrap().push(format!("dropped from {from}"));
         } else if let (Some(client), SocketAddr::V4(from)) = (client, from) {
             let wrapped = socks5_udp::wrap(SocketAddrV4::new(*from.ip(), from.port()), &buffer[..length]);
             let _ = relay.send_to(&wrapped, client);

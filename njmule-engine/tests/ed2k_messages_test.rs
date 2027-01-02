@@ -430,7 +430,14 @@ fn should_round_trip_a_server_status() {
 
 #[test]
 fn should_round_trip_a_server_identity() {
-    let sent = ServerIdent { hash: HASH, ip: ip("9.8.7.6"), port: 4661, name: Some("name".into()), description: None };
+    let sent = ServerIdent {
+        hash: HASH,
+        ip: ip("9.8.7.6"),
+        port: 4661,
+        name: Some("name".into()),
+        description: None,
+        index_node: Some("ed3k:node?id=1".into()),
+    };
 
     assert_eq!(ServerIdent::decode(&sent.encode().unwrap()), Ok(sent));
 }

@@ -17,6 +17,7 @@ use tokio::task::JoinSet;
 
 use crate::ed3k::exchange::Fault;
 use crate::ed3k::identity::{NodeId, RoutingId};
+use crate::ed3k::index::IndexNodes;
 use crate::ed3k::kad::{BUCKET_K, Ed3kRoutingTable, FamilyRoutingTable};
 use crate::ed3k::lock;
 use crate::ed3k::lookup::{Found, Goal, MAX_CONTACTS, Walk, diverse};
@@ -77,13 +78,14 @@ pub struct Dht {
     // The records of a router; a leaf keeps none.
     records: Option<Mutex<RecordStore>>,
     lookups: Semaphore,
+    index: Arc<IndexNodes>,
     // Contacts dropped for not answering, for a rejoin of an emptied table.
     dropped: Mutex<Vec<(NodeId, SocketAddr)>>,
 }
 
 impl Dht {
     /// `router` keeps records for the network, as its most reachable nodes do.
-    pub fn new(node: Arc<Node>, router: bool) -> Self {
+    pub fn new(node: Arc<Node>, index: Arc<IndexNodes>, router: bool) -> Self {
         let mut secret = [0; 32];
         rand::rng().fill_bytes(&mut secret);
         let table = Ed3kRoutingTable::new(node.id(), node.is_named_network(), Instant::now());
@@ -92,6 +94,7 @@ impl Dht {
             table: Mutex::new(table),
             records: router.then(|| Mutex::new(RecordStore::new(secret))),
             lookups: Semaphore::new(MAX_LOOKUPS),
+            index,
             dropped: Mutex::default(),
         }
     }
@@ -107,6 +110,11 @@ impl Dht {
 
     pub fn contacts(&self) -> usize {
         lock(&self.table).total_contacts()
+    }
+
+    /// Whether there is anybody to ask for records.
+    pub fn can_look_up(&self) -> bool {
+        self.contacts() > 0 || self.index.current().is_some()
     }
 
     /// The routers known in a family.
@@ -165,7 +173,8 @@ impl Dht {
         [false, true].into_iter().filter(|ipv6| self.node.speaks(*ipv6))
     }
 
-    /// Looks `target` up in every family we speak, each on its own (§10.4); `also` are more nodes to start from.
+    /// Looks `target` up in every family we speak, each on its own (§10.4); `also` are more nodes to start from. A
+    /// search goes to the index node in use too.
     pub async fn lookup(
         self: &Arc<Self>,
         target: [u8; 16],
@@ -173,7 +182,15 @@ impl Dht {
         also: &[(NodeId, SocketAddr)],
     ) -> Vec<Outcome> {
         let walks = self.families().map(|ipv6| self.lookup_in(ipv6, target, &operation, also));
-        futures_util::future::join_all(walks).await
+        let indexed = async {
+            match operation {
+                Operation::Search(..) => self.index.search(&self.request(target, &operation)).await,
+                Operation::Find | Operation::Store(..) => None,
+            }
+        };
+        let (mut outcomes, indexed) = tokio::join!(futures_util::future::join_all(walks), indexed);
+        outcomes.extend(indexed);
+        outcomes
     }
 
     async fn lookup_in(
@@ -236,7 +253,8 @@ impl Dht {
         u32::from(self.node.speaks(false)) | (u32::from(self.node.speaks(true)) << 1)
     }
 
-    fn request(&self, target: [u8; 16], operation: &Operation) -> KadRequest {
+    /// The request for an operation under `target`.
+    pub fn request(&self, target: [u8; 16], operation: &Operation) -> KadRequest {
         let (kind, search, store) = match operation {
             Operation::Find => (KadKind::None, None, None),
             Operation::Search(kind, query) => (*kind, Some(query.clone()), None),

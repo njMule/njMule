@@ -858,6 +858,7 @@ async fn should_take_the_name_the_server_gives_itself() {
             port: server.port(),
             name: Some("Scripted".to_owned()),
             description: None,
+            index_node: None,
         }
         .encode()
         .unwrap()])
@@ -883,6 +884,7 @@ async fn should_tell_when_the_server_hangs_up() {
             port: server.port(),
             name: Some("Scripted".to_owned()),
             description: None,
+            index_node: None,
         }
         .encode()
         .unwrap()])

@@ -20,13 +20,21 @@ is off, njMule opens no port and sends nothing for it.
 Open **Options → Connection → ed3k (experimental)** and turn on **Join the ed3k network too**. njMule then:
 
 - makes the key of your node and listens on a UDP port, the number of your eD2K TCP port unless you choose
-  another; with UPnP on, the router is asked to forward it;
+  another; with UPnP on, the router is asked to forward it. When eD2K and Kad use that very UDP port, all three
+  [share it](#one-port-for-all);
 - fetches the public [list of nodes](#joining-the-network) when it knows too few;
 - reads your shared files once to compute their BLAKE3 hashes, at the pace of **Hashing disk load**;
 - publishes them on the network, by the words of their names and by their eD2K hash.
 
 The **ed3k** card of the **Network** screen shows the nodes you are connected to, whether others reach
-you, and what was downloaded and uploaded.
+you, the relays and the index node in use, and what was downloaded and uploaded.
+
+### One port for all
+
+Clients of both networks look for your ed3k node at the number of your eD2K **TCP** port. If you set
+**UDP** to the same number in [Connection](../settings/connection.mdx), or a VPN gives you a single port, eD2K,
+Kad and ed3k use that UDP port together: one port to forward, and nothing else to set. njMule tells the
+datagrams of ed3k by a key of their own. While Kad is disconnected the ed3k node keeps the port by itself.
 
 ## What it does for you
 
@@ -59,6 +67,41 @@ also press **Import nodes…** on the ed3k card and paste:
 
 eD2K sources whose user hash shows that they speak ed3k are tried as well.
 
+## Behind a router
+
+A router that does not forward the port keeps other nodes out. njMule finds out by asking nodes to call it, over
+IPv4 and IPv6 apart. While nobody gets through:
+
+- it holds places at two **relays**, nodes of different networks that others reach, and names them in what it
+  publishes;
+- a node that wants a file from you asks one of your relays to tell you. Both of you then send to each other at the
+  same moment, which opens both routers (*hole punching*), and connect directly. The relay carries this signal
+  only, never files;
+- a node that has you in its queue can call you back the same way.
+
+It does not work when both routers give each connection a new port (*symmetric* ones, as some mobile networks
+do). Forwarding the port, by hand or with UPnP, is still the better way.
+
+When others do reach you, your node is a relay for up to 16 of those behind routers.
+
+## Index nodes
+
+An **index node** holds the records of many nodes, as an eD2K server does for its clients. None is needed: the ed3k
+network works without them. One helps while the network is small, and finds at once what was published there.
+
+- **Index nodes**, in **Options → Connection → ed3k (experimental)**, takes `ed3k:node` links, one per line. njMule
+  uses the first one that answers, and moves on to the next when it does not.
+- **Use the index node of the eD2K server** (off by default) also uses the one the server you are connected to says
+  it runs, after those of your list.
+
+Your files are published and searched there **besides** the ed3k network, never in its place. Whoever runs an index
+node sees what you publish and search there, as whoever runs an eD2K server does.
+
+## Through a proxy
+
+With a SOCKS 5 proxy set, the datagrams of ed3k go through its UDP relay like those of eD2K and Kad, and wait until it
+answers. The relay carries IPv4 only. See [what goes through the proxy](../settings/proxy.mdx#what-goes-through-the-proxy).
+
 ## Being recognised by eD2K clients
 
 **Show eD2K clients that you are on ed3k** replaces your eD2K user hash with one derived from your ed3k node
@@ -69,8 +112,6 @@ you, and the change takes effect at the next start. Anyone can then tell that bo
 
 - njMule uses the network as a *leaf*: it searches, publishes, downloads and uploads, but does not store
   records for other nodes.
-- Behind a router that does not forward the port, you can download but other nodes cannot reach you to
-  download from you: relays and hole punching are not there yet.
 - Only complete files are uploaded over ed3k, not running downloads.
 - Files no publisher gave an eD2K hash for cannot be downloaded.
 
@@ -83,10 +124,11 @@ Everything is in `ed3k/` under the [configuration folder](../data/files.mdx):
 | `node.key` | The key of your node. Who has it can pass for you: keep it private |
 | `kad.dat` | The nodes met |
 | `roots.dat`, `trees/` | The BLAKE3 hashes of your shared files |
-| `published.dat` | When each record is due again |
+| `published.dat` | When each record is due again, on the network and at the index node |
 | `pairs.dat` | Which BLAKE3 hash was proven, or refuted, for an eD2K file |
 | `node-sources.txt` | The sources of node lists you added |
 
 `GET /api/v1/ed3k` tells how the node stands, `POST /api/v1/ed3k/nodes` joins through nodes,
 `POST /api/v1/ed3k/migrate-hash` derives the user hash, and `POST /api/v1/downloads` takes `ed3k:file`
-links. The options are `ed3k.enabled`, `ed3k.udpPort` and `ed3k.jointDownloads`.
+links. The options are `ed3k.enabled`, `ed3k.udpPort`, `ed3k.jointDownloads`, `ed3k.indexNodes` and
+`ed3k.serverIndexNode`.

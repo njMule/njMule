@@ -6,6 +6,8 @@
 //! - [`obfs`], [`transport`], [`wire`]: obfuscated datagrams, budgets and links, frames and messages.
 //! - [`node`]: QUIC connections with other nodes over one UDP port, and [`exchange`]s on them.
 //! - [`kad`], [`nat`]: the routing table, and how other nodes see us.
+//! - [`relay`], [`punch`]: reaching nodes behind routers, and being reached there.
+//! - [`index`]: nodes that hold records as a server does, asked besides the Kad network.
 //! - [`transfer`], [`coexistence`]: file transfers, and downloads shared with eD2K.
 //! - [`session`]: the running node in the engine.
 
@@ -18,6 +20,7 @@ pub mod download;
 pub mod exchange;
 pub mod host;
 pub mod identity;
+pub mod index;
 pub mod kad;
 pub mod limit;
 pub mod links;
@@ -28,8 +31,10 @@ pub mod node;
 pub mod obfs;
 pub mod pairs;
 pub mod publish;
+pub mod punch;
 pub mod reach;
 pub mod records;
+pub mod relay;
 pub mod search;
 pub mod session;
 pub mod shares;
