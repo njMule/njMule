@@ -2403,13 +2403,15 @@ impl Network {
         self.save_seen_files(now);
     }
 
-    // Who had a slot when njMule stopped is called once a network is there, and only then may be overwritten.
+    // Who had a slot when njMule stopped is called once a network is there and the shared files are known, as only those
+    // that want one of them are, and only then may be overwritten.
     fn follow_upload_slots(&mut self, now: Instant) {
         if !self.preferences().save_upload_queue_wait_time {
             return;
         }
         if !self.slots_recalled {
-            if self.session.id().is_none() && !self.kad.is_connected() {
+            let connected = self.session.id().is_some() || self.kad.is_connected();
+            if !connected || !self.shares_read_once() {
                 return;
             }
             self.slots_recalled = true;

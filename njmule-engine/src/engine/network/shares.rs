@@ -271,6 +271,11 @@ impl Network {
         });
     }
 
+    /// Whether the shared folders were read since the start: until then no file is known to be shared.
+    pub(super) fn shares_read_once(&self) -> bool {
+        self.shares.first_scan_logged
+    }
+
     /// A shared folder changed: a scan follows once the changes stop for a moment.
     pub(super) fn shares_watched(&mut self) {
         self.shares.changed_scan = Some(later(WATCH_DELAY));
