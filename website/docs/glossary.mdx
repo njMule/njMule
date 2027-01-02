@@ -80,6 +80,17 @@ shared file goes to the clients that download it and to Kad, where it is called 
 shows the comments of a download's sources and those found on Kad. See
 [Transfers](desktop/transfers.mdx).
 
+### Collection
+
+A file ending in `.emulecollection` that lists other files by their links, to download them together.
+Its author can sign it. See [Shared files](desktop/shared-files.mdx).
+
+### Confidence
+
+What njMule makes of a file from everything it knows: its content against its name, the names and
+AICH hashes others give it, ratings and your own rules. It only warns. See
+[Search](desktop/search.mdx#fake-file-warnings-and-seen-file-index).
+
 ### Credits
 
 What a client earned with you by uploading to you. In your upload queue, its waiting time is
@@ -203,6 +214,12 @@ See [HighID and LowID](#highid-and-lowid).
 
 ## M
 
+### MCP
+
+Model Context Protocol, by which AI assistants ask njMule what it is doing and, if you let them, act
+on it. Off by default, and read-only once on. See
+[Remote control](server/remote-control.mdx#model-context-protocol-mcp).
+
 ### Magnet link
 
 A link starting with `magnet:?`. njMule takes those that carry an eD2K hash (`urn:ed2k:` or
@@ -262,6 +279,11 @@ what is known about it in `001.part.met`, the format eMule uses. See [Files](dat
 
 njMule keeps all its data in a `data` folder next to the programs when an empty `portable.flag`
 file lies beside them. See [Portable mode](data/portable.mdx).
+
+### PowerShare
+
+Upload slots kept for a file, chosen by you or because few complete copies of it are around, so that
+it spreads sooner. See [Bandwidth](settings/bandwidth.mdx).
 
 ### Preview
 
